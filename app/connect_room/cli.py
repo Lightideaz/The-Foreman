@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import traceback
@@ -141,7 +142,7 @@ def cmd_init(room_dir: Path, args: argparse.Namespace) -> list[str]:
     deny = _clean_list(getattr(args, "deny", []), "--deny")
     text = store.read_text(TEMPLATES / "room.toml")
     for key, value in {"@@NAME@@": room_dir.name, "@@REPO@@": str(repo), "@@BASE@@": args.base,
-                       "@@AGENT@@": args.agent}.items():
+                       "@@AGENT@@": resolve_agent(args.agent)}.items():
         text = text.replace(key, config.toml_str(value))
     text = _set_list(text, "default_commands", verify_cmds)
     text = _set_list(text, "protected_paths", protected)
@@ -392,7 +393,17 @@ def _antigravity_grants(repo: Path) -> dict | None:
 
 
 LINKS = {"python": "https://www.python.org/downloads/", "git": "https://git-scm.com/downloads",
-         "agent": "https://antigravity.google/"}
+         "agent": "https://antigravity.google/",
+         "docker": "https://docs.docker.com/desktop/setup/install/windows-install/"}
+
+
+def resolve_agent(command: str) -> str:
+    """The default agy path, or agy found on PATH when the default is missing (a winget install may live
+    elsewhere). A path the user chose is returned unchanged."""
+    if command != DEFAULT_AGENT or Path(command).exists():
+        return command
+    found = shutil.which("agy")
+    return found or command
 
 
 class _Results(list):
@@ -460,15 +471,38 @@ def _check_agent(res: _Results, agent_cfg: dict) -> None:
             "" if same else "It probably works; rerun the acceptance tests in docs/ACCEPTANCE-TESTS.md to be sure")
 
 
-def machine_checks(agent_command: str = DEFAULT_AGENT) -> list[dict]:
-    """Checks that need no room: Python, Git, the agent binary and its version."""
+def _check_docker(res: _Results, timeout: float = 8) -> None:
+    """Optional: Docker is needed only by projects whose tests need services."""
+    docker = shutil.which("docker")
+    if not docker:
+        res.add("INFO", "docker", "Docker not found (optional: only for projects whose tests need services)",
+                "Install Docker Desktop if your tests need a database or other services", LINKS["docker"])
+        return
+    try:
+        r = subprocess.run([docker, "info", "--format", "{{.ServerVersion}}"], capture_output=True, text=True,
+                           timeout=timeout, stdin=subprocess.DEVNULL)
+        version = r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        version = ""
+    if version:
+        res.add("OK", "docker", f"docker engine {version} running")
+    else:
+        res.add("WARN", "docker", "docker is installed but its engine is not running",
+                "Start Docker Desktop and wait until it says the engine is running", LINKS["docker"])
+
+
+def machine_checks(agent_command: str = DEFAULT_AGENT, docker: bool = True) -> list[dict]:
+    """Checks that need no room: Python, Git, the agent binary and its version, and Docker (optional)."""
     res = _Results()
     _check_tools(res)
-    _check_agent(res, {"command": agent_command, "args_prefix": [], "tested_version": _template_tested_version()})
+    _check_agent(res, {"command": resolve_agent(agent_command), "args_prefix": [],
+                       "tested_version": _template_tested_version()})
     res.add("INFO", "agent_sign_in", "agy sign-in is not checked (every known check costs a model call)",
             "If agy has never run on this machine, run `agy` once in a terminal and sign in")
     if proc.antigravity_ide_running():
         res.add("INFO", "ide", "Antigravity IDE is running: keep its agent idle on a repo during dispatches")
+    if docker:
+        _check_docker(res)
     return res
 
 

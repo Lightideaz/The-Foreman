@@ -10,7 +10,7 @@ from pathlib import Path
 from helpers import PY, TOOL_HOME, RoomCase, make_repo, run_cli
 
 from connect_room import cli, config
-from foreman_ui import commands, server, stacks
+from foreman_ui import commands, server, setup, stacks
 from foreman_ui.commands import Commands, InvalidInput
 
 
@@ -313,6 +313,34 @@ class LiveServerTests(unittest.TestCase):
         self.assertEqual((r.status, d["version"], d["license"]), (200, __version__, "MIT License"))
         self.assertTrue(d["copyright"].startswith("© ") and d["changelog"] and d["released"])
 
+    def test_setup_api_and_new_static_files(self):
+        saved = server.PREFS
+        server.PREFS = Path(self._tmp.name) / "ui-prefs.json"
+        try:
+            r, body = self.request("GET", "/api/setup")
+            d = json.loads(body)
+            self.assertEqual(r.status, 200, d)
+            self.assertEqual([s["id"] for s in d["catalog"]], [1, 2, 3, 4, 5, 6, 7])
+            self.assertEqual(d["total"], 7)
+            r, body = self.request("POST", "/api/setup", body={"step": 5, "mark": "marked"})
+            self.assertEqual(json.loads(body)["steps"][4]["done"], "marked")
+            self.assertEqual(server.load_prefs()["setup"], {"5": "marked"})
+            r, _ = self.request("POST", "/api/setup", body={"step": 2, "mark": "skipped"})
+            self.assertEqual(r.status, 400)
+            r, body = self.request("POST", "/api/setup", body={"reset": True})
+            self.assertEqual(server.load_prefs()["setup"], {})
+            r, body = self.request("POST", "/api/prefs", body={"lang": "ar"})
+            r, body = self.request("GET", f"/?t={self.srv.token}", token_header=False)
+            self.assertIn(b'<html lang="ar" dir="rtl">', body)
+        finally:
+            server.PREFS = saved
+        for path, ctype in (("i18n/ar.json", "application/json"), ("logos/git.svg", "image/svg+xml")):
+            r, _ = self.request("GET", f"/static/{path}?t={self.srv.token}", token_header=False)
+            self.assertEqual((r.status, r.getheader("Content-Type").split(";")[0]), (200, ctype), path)
+        for path in ("logos/ATTRIBUTION.md", "i18n/../server.py", "setup/README.txt", "other/x.json"):
+            r, _ = self.request("GET", f"/static/{path}?t={self.srv.token}", token_header=False)
+            self.assertEqual(r.status, 404, path)
+
     def test_detect_reads_a_repository(self):
         repo = make_repo(Path(self._tmp.name) / "detect")
         (repo / "go.mod").write_text("module x\n", encoding="utf-8")
@@ -404,24 +432,189 @@ class AboutTests(unittest.TestCase):
 
 
 class PrefsTests(unittest.TestCase):
-    def test_theme_preference_round_trip(self):
+    def test_preferences_round_trip_and_validation(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "ui-prefs.json"
-            self.assertEqual(server.load_prefs(path), {"theme": "system"})
-            self.assertEqual(server.save_prefs({"theme": "dark", "extra": 1}, path), {"theme": "dark"})
-            self.assertEqual(server.load_prefs(path), {"theme": "dark"})
-            path.write_text('{"theme": "neon"}', encoding="utf-8")
-            self.assertEqual(server.load_prefs(path), {"theme": "system"})
+            default = {"theme": "system", "lang": "en", "setup": {}}
+            self.assertEqual(server.load_prefs(path), default)
+            saved = server.save_prefs({"theme": "dark", "extra": 1}, path)
+            self.assertEqual(saved, {"theme": "dark", "lang": "en", "setup": {}})
+            self.assertEqual(server.save_prefs({"lang": "ar"}, path)["theme"], "dark")   # merged, not replaced
+            self.assertEqual(server.save_prefs({"setup": {"4": "marked", "9": "marked", "1": "skipped"}}, path)["setup"],
+                             {"4": "marked"})
+            self.assertEqual(server.load_prefs(path), {"theme": "dark", "lang": "ar", "setup": {"4": "marked"}})
+            path.write_text('{"theme": "neon", "lang": "fr"}', encoding="utf-8")
+            self.assertEqual(server.load_prefs(path), default)
             path.write_text("not json", encoding="utf-8")
-            self.assertEqual(server.load_prefs(path), {"theme": "system"})
-            with self.assertRaises(InvalidInput):
-                server.save_prefs({"theme": '" onload="x'}, path)
+            self.assertEqual(server.load_prefs(path), default)
+            for bad in ({"theme": '" onload="x'}, {"lang": "fr"}, {}, {"nothing": 1}):
+                with self.assertRaises(InvalidInput, msg=bad):
+                    server.save_prefs(bad, path)
 
-    def test_theme_attribute_is_fixed_text(self):
+    def test_html_attributes_are_fixed_text(self):
         self.assertEqual(server.theme_attr("dark"), b' data-theme="dark"')
-        self.assertEqual(server.theme_attr("light"), b' data-theme="light"')
         self.assertEqual(server.theme_attr("system"), b"")
         self.assertEqual(server.theme_attr('"><script>'), b"")
+        self.assertEqual(server.html_attrs({"lang": "ar", "theme": "light"}), b' lang="ar" dir="rtl" data-theme="light"')
+        self.assertEqual(server.html_attrs({"lang": '"><x', "theme": "x"}), b' lang="en" dir="ltr"')
+
+
+def check(level, name, text=""):
+    return {"level": level, "check": name, "text": text}
+
+
+GOOD_CHECKS = [check("OK", "python", "python 3.12.4"), check("OK", "git", "git version 2.55.0"),
+               check("WARN", "agent_version", "agent 1.5.14 (tested with 1.5.12)"), check("OK", "docker", "docker engine 29.1 running")]
+
+
+def room_row(tasks=None, error=None):
+    return {"name": "app", "error": error, "status": None if error else {"tasks": tasks or {}}}
+
+
+class SetupStepTests(unittest.TestCase):
+    def status(self, checks, rooms=(), marks=None):
+        return {s["id"]: s for s in setup.statuses(list(checks), list(rooms), marks or {})["steps"]}
+
+    def test_catalog_commands_and_links(self):
+        cat = setup.catalog()
+        self.assertEqual([s["id"] for s in cat], [1, 2, 3, 4, 5, 6, 7])
+        for step in cat:
+            if step.get("command"):
+                m = re.fullmatch(r"winget install --id (\S+) -e", step["command"])
+                self.assertTrue(m and setup.WINGET_ID.match(m.group(1)), step)
+            if step.get("url"):
+                self.assertTrue(step["url"].startswith("https://"), step)
+            if step.get("logo"):
+                self.assertTrue((TOOL_HOME / "foreman_ui" / "static" / "logos" / step["logo"]).is_file(), step)
+        ids = {s["key"]: s.get("command") for s in cat}
+        self.assertEqual(ids["agy"], "winget install --id Google.AntigravityCLI -e")
+        self.assertEqual(ids["git"], "winget install --id Git.Git -e")
+
+    def test_probes_verify_steps(self):
+        st = self.status(GOOD_CHECKS, [room_row({"ACCEPTED": 1})])
+        self.assertEqual({i: st[i]["done"] for i in (1, 2, 3, 6, 7)}, {i: "verified" for i in (1, 2, 3, 6, 7)})
+        self.assertEqual(st[1]["detail"], "3.12.4")
+        self.assertEqual((st[4]["done"], st[4]["chip"], st[4]["detail"]), (None, "signin", "1.5.14"))
+        self.assertEqual((st[5]["done"], st[5]["chip"]), (None, "todo"))
+
+    def test_sign_in_needs_the_users_tick(self):
+        st = self.status(GOOD_CHECKS, marks={"4": "marked"})
+        self.assertEqual((st[4]["done"], st[4]["chip"]), ("marked", "ready"))
+        missing = [c for c in GOOD_CHECKS if c["check"] != "agent_version"] + [check("FAIL", "agent", "not found")]
+        self.assertEqual(self.status(missing)[4]["chip"], "missing")
+        self.assertEqual(self.status(missing, marks={"4": "marked"})[4]["chip"], "checkfail")
+
+    def test_failed_and_optional_checks(self):
+        checks = [check("FAIL", "python"), check("FAIL", "git"), check("WARN", "docker", "not running")]
+        st = self.status(checks)
+        self.assertEqual((st[1]["chip"], st[2]["chip"], st[3]["chip"]), ("missing", "missing", "notrunning"))
+        st = self.status([check("INFO", "docker", "Docker not found")], marks={"3": "skipped", "1": "marked"})
+        self.assertEqual((st[3]["done"], st[3]["chip"]), ("skipped", "skipped"))
+        self.assertEqual(self.status([check("INFO", "docker")])[3]["chip"], "optional")
+        self.assertEqual(self.status([check("FAIL", "python")], marks={"1": "marked"})[1]["chip"], "checkfail")
+
+    def test_project_and_task_steps(self):
+        self.assertIsNone(self.status([], [room_row(error="bad room")])[6]["done"])
+        st = self.status([], [room_row({"DRAFT": 2})])
+        self.assertEqual((st[6]["done"], st[7]["done"]), ("verified", None))
+        self.assertEqual(self.status([], [room_row({"REJECTED": 1})])[7]["done"], "verified")
+
+    def test_progress_and_current_step(self):
+        view = setup.statuses(GOOD_CHECKS, [], {})
+        self.assertEqual((view["current"], view["done"], view["total"]), (4, 3, 7))
+        view = setup.statuses(GOOD_CHECKS, [room_row({"ACCEPTED": 1})], {"4": "marked", "5": "marked"})
+        self.assertEqual((view["current"], view["done"]), (None, 7))
+
+    def test_marks_are_validated(self):
+        self.assertEqual(setup.clean_marks({"1": "marked", "3": "skipped", "2": "skipped", "x": "marked", "8": "marked",
+                                            "5": "verified"}), {"1": "marked", "3": "skipped"})
+        self.assertEqual(setup.clean_marks("nope"), {})
+        marks = setup.apply_mark({}, 5, "marked")
+        self.assertEqual(setup.apply_mark(marks, 5, None), {})
+        for step, mark in ((9, "marked"), ("5", "marked"), (5, "verified"), (5, "skipped")):
+            with self.assertRaises(ValueError, msg=(step, mark)):
+                setup.apply_mark({}, step, mark)
+
+    def test_illustrations_are_found_by_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            (folder / "step-2.png").write_bytes(b"x")
+            (folder / "step-5.webp").write_bytes(b"x")
+            (folder / "step-5.png").write_bytes(b"x")
+            (folder / "other.png").write_bytes(b"x")
+            self.assertEqual(setup.illustrations(folder), {2: "step-2.png", 5: "step-5.webp"})
+
+
+class CatalogTests(unittest.TestCase):
+    STATIC = TOOL_HOME / "foreman_ui" / "static"
+
+    def load(self, lang):
+        return json.loads((self.STATIC / "i18n" / f"{lang}.json").read_text(encoding="utf-8"))
+
+    def test_catalogs_match(self):
+        en, ar = self.load("en"), self.load("ar")
+        self.assertEqual(set(en), set(ar))
+        for key in en:
+            self.assertEqual(set(re.findall(r"\{(\w+)\}", en[key])), set(re.findall(r"\{(\w+)\}", ar[key])), key)
+            self.assertTrue(ar[key].strip(), key)
+
+    def test_every_key_used_exists(self):
+        en = self.load("en")
+        html = (self.STATIC / "index.html").read_text(encoding="utf-8")
+        js = (self.STATIC / "app.js").read_text(encoding="utf-8")
+        used = set(re.findall(r'data-t(?:-aria)?="([^"]+)"', html))
+        used |= set(re.findall(r'\bt\("([a-z0-9_.]+)"', js))
+        used |= set(re.findall(r'"((?:theme|status|badge|machine|greet|stat|unit|gs|act|task)\.[A-Za-z0-9_.]+)"', js))
+        used |= {f"gs.{key}.{part}" for key in ("python", "git", "docker", "agy", "manager", "project", "task")
+                 for part in ("title", "why")}
+        used |= {f"gs.chip.{chip}" for chip in ("ready", "missing", "signin", "notrunning", "optional", "skipped", "todo",
+                                                "checkfail")}
+        used |= {f"task.{s}" for s in ("DRAFT", "RUNNING", "AWAITING_REVIEW", "REWORK_READY", "ACCEPTED", "REJECTED")}
+        prefixes = {f"gs.{s['key']}" for s in setup.STEPS}   # STEP_TEXT bases; full keys are added above
+        missing = sorted(k for k in used - prefixes if k not in en)
+        self.assertEqual(missing, [])
+        steps = {s["key"] for s in setup.STEPS}
+        self.assertEqual(steps, {"python", "git", "docker", "agy", "manager", "project", "task"})
+
+    def test_no_hard_coded_copy_in_markup(self):
+        html = (self.STATIC / "index.html").read_text(encoding="utf-8")
+        body = re.sub(r"<(script|style|svg)[\s\S]*?</\1>", "", html.split("<body", 1)[1])
+        texts = [t.strip() for t in re.findall(r">([^<>]+)<", body) if t.strip()]
+        allowed = {"1", "2", "3", "4", "N", "Foreman.cmd", "room.toml", "LOCAL · 127.0.0.1", "—", "0", "2", "00:00",
+                   "01", "02", "03", "04", "Inter", "IBM Plex Mono", "Doto", "Google Antigravity CLI", "OFL 1.1",
+                   "PSF", "MIT", "™"}
+        self.assertEqual([x for x in texts if x not in allowed], [])
+
+
+class MachineCheckTests(unittest.TestCase):
+    def test_docker_probe(self):
+        from unittest import mock
+        res = cli._Results()
+        with mock.patch.object(cli.shutil, "which", return_value=None):
+            cli._check_docker(res)
+        self.assertEqual((res[-1]["level"], res[-1]["check"]), ("INFO", "docker"))
+        self.assertTrue(res[-1]["url"].startswith("https://"))
+        ran = mock.Mock(returncode=0, stdout="29.1.0\n")
+        with mock.patch.object(cli.shutil, "which", return_value="docker.exe"), \
+             mock.patch.object(cli.subprocess, "run", return_value=ran) as run:
+            cli._check_docker(res)
+        self.assertEqual((res[-1]["level"], res[-1]["text"]), ("OK", "docker engine 29.1.0 running"))
+        self.assertEqual(run.call_args[0][0][:2], ["docker.exe", "info"])
+        stopped = mock.Mock(returncode=1, stdout="")
+        with mock.patch.object(cli.shutil, "which", return_value="docker.exe"), \
+             mock.patch.object(cli.subprocess, "run", return_value=stopped):
+            cli._check_docker(res)
+        self.assertEqual(res[-1]["level"], "WARN")
+
+    def test_agent_found_on_path_when_default_is_missing(self):
+        from unittest import mock
+        missing = str(Path(tempfile.gettempdir()) / "no-such-agy.exe")
+        with mock.patch.object(cli, "DEFAULT_AGENT", missing), \
+             mock.patch.object(cli.shutil, "which", return_value=r"C:\Tools\agy.exe"):
+            self.assertEqual(cli.resolve_agent(missing), r"C:\Tools\agy.exe")
+            self.assertEqual(cli.resolve_agent(r"D:\custom\agy.exe"), r"D:\custom\agy.exe")
+        with mock.patch.object(cli, "DEFAULT_AGENT", missing), mock.patch.object(cli.shutil, "which", return_value=None):
+            self.assertEqual(cli.resolve_agent(missing), missing)
 
 
 class NeutralityTests(unittest.TestCase):

@@ -181,3 +181,90 @@ non-Windows support.
 2. Fonts: option B (bundled IBM Plex subsets).
 3. Folder dialog: `tkinter` in a child process; a pasted path is the fallback.
 4. 1.2: new look (sidebar layout, light and dark following Windows), replacing the light-coffee identity.
+
+## 7. Get started page (1.3)
+
+A calm "Get started" page takes a new user from a fresh clone to a first delegated task without other docs.
+It replaces today's **Setup** page (its checks move into steps 1–4) and reuses the **New room** wizard in step 6.
+
+### 7.1 Layout
+
+- Page header, then a progress panel: "Step *n* of 7", seven segments (done = green, current = filled,
+  future = hairline), and a quiet **Start over** link.
+- One vertical list of accordion cards. Only the current step is open; done steps collapse to one line with
+  a green check and either **VERIFIED BY CHECK** (and the detected version) or **MARKED DONE BY YOU**; future
+  steps are dimmed but readable and can be opened to peek.
+- Open card: one "why" sentence, the install command in a monospace box with a copy button that turns into
+  "Copied", a quiet "Official download page ↗" link, then **Check again** (where a probe exists) and a
+  checkbox **I've done this**. Right column: a 16:9 illustration slot (radius 20 px) showing the step number
+  until an image is dropped in at `foreman_ui/static/setup/step-N.png` (no layout change).
+- Ticking a step or a passing check opens the next step with a short height transition and scrolls it into
+  view (no motion under `prefers-reduced-motion`).
+- Keyboard: Tab reaches each step header; ↑ ↓ Home End move between headers; Enter/Space opens. Headers are
+  buttons with `aria-expanded`; bodies are regions.
+
+### 7.2 Steps, checks and commands
+
+Install commands were checked against the winget catalog on 2026-11-21.
+
+| # | Step | Automatic check (`room.py check --json`) | Install command | Official page |
+|---|---|---|---|---|
+| 1 | Python 3.11+ | version ≥ 3.11 | `winget install --id Python.Python.3.13 -e` | python.org/downloads/windows |
+| 2 | Git | `git --version` | `winget install --id Git.Git -e` | git-scm.com/downloads/win |
+| 3 | Docker Desktop *(optional)* | **new probe:** `docker` on PATH, then `docker info` (engine running) | `winget install --id Docker.DockerDesktop -e` | docs.docker.com/desktop/setup/install/windows-install |
+| 4 | Antigravity CLI (agy) + sign-in | installed + version (existing); **sign-in has no check** that costs nothing, so it is ticked by the user | `winget install --id Google.AntigravityCLI -e`, then run `agy` once in a terminal | antigravity.google |
+| 5 | Connect your manager agent | none (ticked) | "Copy agent instructions"; paste into `CLAUDE.md`, `AGENTS.md` or custom instructions | — |
+| 6 | Add your first project | a room exists (`list --json`) | embedded wizard → `init` → `doctor` | — |
+| 7 | Your first task | some room has a dispatched round | an example sentence to say to the manager | — |
+
+- `check` also looks for `agy` on PATH when the default `~/.gemini/bin/agy.exe` is missing (a winget install
+  may live elsewhere).
+- Chips: Ready · Missing · Needs sign-in · Not running (Docker installed but stopped) · Optional · Skipped.
+- Docker can be skipped ("My tests don't need it"); skipped counts as done.
+- Step 5's text names `--room <your-room>` until a room exists; after step 6 the copy fills the real name.
+- The UI still never downloads or runs an installer and never sees a password or token.
+
+### 7.3 State
+
+`app/ui-prefs.json` (git-ignored) gains `"setup": {"steps": {"1": "verified" | "marked" | "skipped"}}`.
+The server validates it (step ids 1–7, those three values only). "Start over" clears it. Automatic results
+are recomputed on every visit, so a passing check always wins and a failing one never hides behind an old tick.
+
+### 7.4 Languages
+
+- An **English / العربية** switch in the sidebar for the whole UI (not only this page), saved in
+  `ui-prefs.json`; the page reloads in the new language. Arabic uses the Segoe UI system font (Inter has no
+  Arabic). Output that comes from `room.py` (doctor lines, errors) and the agent instructions stay English. All copy moves to `static/i18n/en.json` and `static/i18n/ar.json`; JS reads strings by key.
+- Arabic sets `dir="rtl"`; commands, paths, versions and the agent instructions stay LTR (`<bdi>`/isolated
+  boxes). Latin digits in both languages.
+- Arabic text never uses letter-spacing or the uppercase mono style (it breaks letter joining); chips and
+  labels switch to the sans font.
+
+### 7.5 Logos
+
+Prerequisite cards show the tool's logo at 30 px, from these sources, kept unmodified apart from size (details and
+exact changes in `static/logos/ATTRIBUTION.md`):
+
+| Tool | Source | Terms |
+|---|---|---|
+| Python | python.org "Python logo" (two-colour mark) | PSF Trademark Usage Policy: allowed to refer to Python, unmodified |
+| Git | git-scm.com/downloads/logos (Jason Long) | CC BY 3.0, attribution |
+| Docker | docker.com brand resources (or Simple Icons `docker`, CC0 path data) | Docker brand guidelines; trademark of Docker Inc. |
+| Antigravity CLI | **none in Simple Icons**; Google's brand terms restrict product logos | use a neutral terminal glyph unless you provide an asset Google allows |
+
+### 7.6 Files and tests
+
+- `foreman_ui/setup.py` (new, pure): step catalog (ids, probes, commands, URLs), status mapping from
+  `check`/`list` JSON, prefs validation. Tests: each probe result → step status; verified beats marked;
+  skipped only for optional steps; catalog sanity (winget id format, https URLs, every string key present
+  in both catalogs).
+- `connect_room/cli.py`: Docker probe and the `agy`-on-PATH fallback in `check`, with tests.
+- Static: `index.html` (page + language switch), `app.js` (stepper, i18n), `app.css` (stepper, RTL rules),
+  `i18n/*.json`, `logos/*`, `setup/` (illustration slots).
+
+### 7.7 Decisions (2026-11-21)
+
+1. Built in the current look (light and dark), not the earlier light-coffee tokens.
+2. Version 1.3.0. One language switch for the whole UI; Arabic in Segoe UI (system font).
+3. Logos: Python (python.org), Git (git-scm.com), Docker (Simple Icons); a neutral terminal glyph for agy.
+4. Step illustrations drop in as `static/setup/step-N.png` or `.webp`; the server lists the ones that exist.

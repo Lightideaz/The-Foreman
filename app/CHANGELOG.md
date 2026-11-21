@@ -2,6 +2,13 @@
 
 The highlights of each release. The About page in the local UI shows this file.
 
+## 1.3.0 — 2026-11-21
+
+- Get started: a seven-step guide from a fresh clone to your first delegated task, checking itself where it can.
+- English and Arabic, right to left, with a language switch in the sidebar.
+- An optional Docker check, and agy found on PATH after a winget install.
+- Logos for Python, Git and Docker, and slots for step illustrations.
+
 ## 1.2.0 — 2026-11-21
 
 - New look: a calm desktop-app layout with a sidebar, stat cards and hairline panels.

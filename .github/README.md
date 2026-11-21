@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.2.0-3A3A37?style=flat-square&labelColor=1C1C1A" alt="Version 1.2.0">
+  <img src="https://img.shields.io/badge/version-1.3.0-3A3A37?style=flat-square&labelColor=1C1C1A" alt="Version 1.3.0">
   <img src="https://img.shields.io/badge/license-MIT-3A3A37?style=flat-square&labelColor=1C1C1A" alt="MIT License">
   <img src="https://img.shields.io/badge/python-3.11%2B-3A3A37?style=flat-square&labelColor=1C1C1A" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/platform-Windows-3A3A37?style=flat-square&labelColor=1C1C1A" alt="Windows">
@@ -124,7 +124,7 @@ The Foreman automates the relay and keeps the human-grade checks:
 # 1. Get the tool
 git clone <this repository> C:\Tools\the-foreman
 cd C:\Tools\the-foreman
-python -m unittest discover -s app\tests      # 114 tests, about two minutes
+python -m unittest discover -s app\tests      # 128 tests, about two minutes
 ```
 
 The folder holds three things:
@@ -143,10 +143,12 @@ C:\Tools\the-foreman\
 Double-click **`Foreman.cmd`** in the tool folder. It starts the UI in the background, without a console
 window. (From a terminal: `python app\foreman_ui.py`, which also prints the page address.)
 
-Your browser opens The Foreman's control panel. It checks this computer (Python, Git, agy) and links each
-missing piece to its official download page. **Add a project** walks you through the rest: pick the
-project folder, confirm the test commands and executor rules it suggests from your stack, and it runs
-`init` and `doctor` for you, with a plain fix for anything that needs attention. It also shows every
+Your browser opens The Foreman's control panel at **Get started**: seven steps, in English or Arabic, from
+a fresh clone to your first delegated task. It checks this computer (Python, Git, Docker, agy) and gives
+each missing piece its `winget` command and official download page. Then it connects your manager agent
+and adds your first project: pick the folder, confirm the test commands and executor rules it suggests
+from your stack, and it runs `init` and `doctor` for you, with a plain fix for anything that needs
+attention. Each step checks itself where it can, and your progress is saved. The UI also shows every
 room, its running round and the last round's evidence, and lets you pause a room, stop a round or open a
 report.
 

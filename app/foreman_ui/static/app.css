@@ -464,6 +464,106 @@ ol.steps b { color: var(--text); }
 .run-text span { font-size: 11.5px; color: var(--pill-muted); letter-spacing: 0.06em; }
 .run-time { font-family: var(--dots); font-weight: 700; font-size: 26px; letter-spacing: 0.04em; }
 
+/* ---------------------------------------------------------------- boot, direction helpers */
+.booting .app { visibility: hidden; }
+.ltr { direction: ltr; unicode-bidi: isolate; text-align: left; }
+.rtl-only { display: none; }
+[dir="rtl"] .rtl-only { display: block; }
+[dir="rtl"] .flip { transform: scaleX(-1); }
+.link-btn { font: inherit; font-size: 13px; background: none; border: 0; color: var(--muted); cursor: pointer; padding: 2px 4px; }
+.link-btn:hover { color: var(--text); text-decoration: underline; }
+
+/* Arabic: letter-spacing and the uppercase mono style break letter joining, so labels use the sans font. */
+[dir="rtl"] body { font-family: "Segoe UI", "Segoe UI Variable Text", Tahoma, var(--sans); letter-spacing: 0; }
+[dir="rtl"] .chip, [dir="rtl"] .stat-label, [dir="rtl"] .nav-label, [dir="rtl"] .eyebrow, [dir="rtl"] .facts .label,
+[dir="rtl"] .cmd-label, [dir="rtl"] .gs-title small, [dir="rtl"] .slot small, [dir="rtl"] .status-meta {
+  font-family: "Segoe UI", Tahoma, sans-serif; letter-spacing: 0; text-transform: none; }
+[dir="rtl"] .chip { font-size: 12px; }
+[dir="rtl"] .stat-value.word { font-family: "Segoe UI", Tahoma, sans-serif; font-weight: 600; font-size: 24px; }
+[dir="rtl"] h1, [dir="rtl"] h2, [dir="rtl"] h3 { letter-spacing: 0; }
+[dir="rtl"] .kv .val { text-align: left; }
+[dir="rtl"] .check-item .why { text-align: left; }
+[dir="rtl"] .room > :not(.room-head) { margin-left: 0; margin-right: 52px; }
+[dir="rtl"] .run-pill { left: calc(50% - 124px); }
+
+/* ---------------------------------------------------------------- get started */
+.gs-progress { gap: 12px; }
+.gs-progress-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.gs-progress-top b { font-size: 14.5px; }
+.gs-segments { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+.gs-segments span { height: 6px; border-radius: var(--r-pill); background: var(--line); transition: background 0.3s; }
+.gs-segments span.done { background: var(--good); }
+.gs-segments span.current { background: var(--bar); }
+.gs-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.gs-step { border: 1px solid var(--line); background: var(--card); border-radius: var(--r-card); overflow: hidden;
+  transition: opacity 0.2s, border-color 0.2s; }
+.gs-step.future { opacity: 0.62; }
+.gs-step.future:hover, .gs-step.future:focus-within { opacity: 1; }
+.gs-step.open { border-color: var(--line-strong); }
+.gs-head { width: 100%; display: flex; align-items: center; gap: 14px; padding: 14px 18px; background: none; border: 0;
+  font: inherit; color: var(--text); cursor: pointer; text-align: start; }
+.gs-head:hover { background: var(--hover); }
+.gs-head:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: var(--r-card); }
+.gs-head .num { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line-strong); color: var(--muted); flex: none;
+  display: inline-flex; align-items: center; justify-content: center; font-family: var(--mono); font-size: 12px; }
+.gs-head .num svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.gs-step.open .num { background: var(--primary-bg); color: var(--primary-text); border-color: transparent; }
+.gs-step.done .num { background: var(--good-bg); color: var(--good); border-color: transparent; }
+.gs-head .logo { width: 30px; height: 30px; flex: none; object-fit: contain; }
+.gs-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.gs-title b { font-size: 15.5px; font-weight: 590; }
+.gs-title small { font-size: 12px; color: var(--muted); font-family: var(--mono); letter-spacing: 0.06em; text-transform: uppercase; }
+.gs-title small.verified-note { color: var(--good); }
+.gs-head .chev { width: 18px; height: 18px; color: var(--faint); transition: transform 0.2s; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.gs-step.open .gs-head .chev { transform: rotate(180deg); }
+.gs-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.28s ease; }
+.gs-step.open .gs-body { grid-template-rows: 1fr; }
+.gs-body > div { overflow: hidden; min-height: 0; }
+.gs-step:not(.open) .gs-body > div { visibility: hidden; }
+.gs-inner { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 340px); gap: 24px; padding: 4px 18px 20px; padding-inline-start: 60px; }
+.gs-text { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.why { font-size: 14.5px; color: var(--text-2); line-height: 1.6; }
+.cmd-label { font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); font-family: var(--mono); margin-bottom: -4px; }
+.cmd { display: flex; align-items: center; gap: 10px; background: var(--sunken); border: 1px solid var(--line); border-radius: 10px;
+  padding: 8px 8px 8px 14px; direction: ltr; }
+.cmd code { flex: 1; background: none; border: 0; padding: 0; font-size: 13px; color: var(--text); overflow-wrap: anywhere; text-align: left; }
+.cmd.prose { direction: inherit; }
+.cmd.prose code { font-family: var(--sans); font-size: 13.5px; line-height: 1.6; text-align: start; }
+[dir="rtl"] .cmd.prose code { font-family: "Segoe UI", Tahoma, sans-serif; }
+.copy { font: inherit; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 7px;
+  border: 1px solid var(--line-strong); background: var(--raised); color: var(--text-2); cursor: pointer; flex: none; }
+.copy svg, .pill-btn svg, .quiet svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.copy:hover { color: var(--text); background: var(--hover); }
+.copy.copied { color: var(--good); border-color: transparent; background: var(--good-bg); }
+.quiet { font-size: 13px; color: var(--muted); }
+.quiet a { color: var(--text-2); display: inline-flex; align-items: center; gap: 4px; }
+.quiet svg.ext { width: 12px; height: 12px; }
+.step-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding-top: 2px; }
+.tick { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--text-2); cursor: pointer; }
+.tick input { width: 16px; height: 16px; accent-color: var(--good); margin: 0; }
+.slot { position: relative; aspect-ratio: 16 / 9; border-radius: 20px; background: var(--sunken); border: 1px solid var(--line);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--faint);
+  align-self: start; overflow: hidden; }
+.slot .big { font-family: var(--dots); font-weight: 700; font-size: 60px; line-height: 1; color: var(--line-strong); }
+.slot small { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; }
+.slot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.slot.has-image .big, .slot.has-image small { visibility: hidden; }
+.instructions { margin: 0; background: var(--sunken); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
+  font-family: var(--mono); font-size: 12px; line-height: 1.6; color: var(--text-2); white-space: pre-wrap; max-height: 132px;
+  overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+.wizard-wrap { display: flex; flex-direction: column; gap: 16px; }
+.wizard-host .wizard-wrap { gap: 12px; }
+.wizard-host .panel.wizard { padding: 16px; background: var(--sunken); }
+
+@media (max-width: 900px) {
+  .gs-inner { grid-template-columns: 1fr; padding-inline-start: 18px; }
+  .slot { max-width: 420px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gs-body, .gs-head .chev, .gs-segments span, .gs-step { transition: none; }
+}
+
 /* ---------------------------------------------------------------- dialogs */
 .dialog { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); color: var(--text);
   padding: 0; width: min(860px, calc(100vw - 32px)); max-height: calc(100vh - 48px); box-shadow: 0 16px 48px rgba(0, 0, 0, 0.3); }

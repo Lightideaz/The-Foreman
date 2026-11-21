@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"{{THEME_ATTR}}>
+<html{{HTML_ATTRS}}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="/static/app.css?t={{TOKEN}}">
 <script src="/static/app.js?t={{TOKEN}}" defer></script>
 </head>
-<body>
+<body class="booting">
 <div class="app">
 
 <!-- ============================================================ Sidebar -->
@@ -18,52 +18,56 @@
     <span class="brand-mark" aria-hidden="true">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a8 8 0 0 1 16 0"></path><path d="M2 14h20v3H2z"></path><path d="M12 6V3"></path></svg>
     </span>
-    <span class="brand-name">The Foreman</span>
+    <span class="brand-name" data-t="app.name"></span>
     <span class="tag mono" id="version-tag"></span>
-    <button type="button" class="icon-btn" id="theme-btn" data-action="theme" aria-label="Theme: follow Windows" title="Theme: follow Windows">
+    <button type="button" class="icon-btn" id="theme-btn" data-action="theme">
       <svg viewBox="0 0 24 24" aria-hidden="true" id="theme-icon"></svg>
     </button>
   </div>
 
-  <nav class="nav" aria-label="Main">
+  <nav class="nav" data-t-aria="nav.main">
     <a href="#rooms" data-view="rooms">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-3.5v-6h-6v6H5.5A1.5 1.5 0 0 1 4 19z"></path></svg>
-      <span>Home</span><kbd>1</kbd>
+      <span data-t="nav.home"></span><kbd>1</kbd>
     </a>
-    <a href="#setup" data-view="setup">
+    <a href="#start" data-view="start">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="m8.5 12.2 2.4 2.4 4.6-4.9"></path></svg>
-      <span>Setup</span><kbd>2</kbd>
+      <span data-t="nav.start"></span><kbd>2</kbd>
     </a>
     <a href="#guide" data-view="guide">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h10.5a3 3 0 0 1 3 3V20H8a3 3 0 0 1-3-3z"></path><path d="M5 17a3 3 0 0 1 3-3h10.5"></path></svg>
-      <span>Guide</span><kbd>3</kbd>
+      <span data-t="nav.guide"></span><kbd>3</kbd>
     </a>
   </nav>
 
   <div class="nav-section">
-    <div class="nav-label mono">Rooms</div>
+    <div class="nav-label mono" data-t="nav.rooms"></div>
     <div class="nav" id="side-rooms"></div>
-    <nav class="nav" aria-label="Rooms actions">
+    <nav class="nav" data-t-aria="nav.rooms_actions">
       <a href="#add" data-view="add">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>
-        <span>New room</span><kbd>N</kbd>
+        <span data-t="nav.new_room"></span><kbd>N</kbd>
       </a>
     </nav>
   </div>
 
   <div class="side-foot">
-    <nav class="nav" aria-label="About and quit">
-    <a href="#about" data-view="about">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 11v5"></path><path d="M12 7.8v.2"></path></svg>
-      <span>About</span><kbd>4</kbd>
-    </a>
-    <button type="button" class="nav-btn" data-action="quit">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v8"></path><path d="M6.6 7.4a7.5 7.5 0 1 0 10.8 0"></path></svg>
-      <span>Quit</span>
-    </button>
+    <nav class="nav" data-t-aria="nav.foot">
+      <button type="button" class="nav-btn" data-action="lang" data-t-aria="nav.lang_label">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="M3.5 12h17"></path><path d="M12 3.5a13 13 0 0 1 0 17"></path><path d="M12 3.5a13 13 0 0 0 0 17"></path></svg>
+        <span data-t="nav.lang" class="lang-name"></span>
+      </button>
+      <a href="#about" data-view="about">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 11v5"></path><path d="M12 7.8v.2"></path></svg>
+        <span data-t="nav.about"></span><kbd>4</kbd>
+      </a>
+      <button type="button" class="nav-btn" data-action="quit">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v8"></path><path d="M6.6 7.4a7.5 7.5 0 1 0 10.8 0"></path></svg>
+        <span data-t="nav.quit"></span>
+      </button>
     </nav>
     <div class="status-card" id="status-card">
-      <div class="status-line"><span class="dot neutral" id="status-dot"></span><span id="status-text">Checking this computer…</span></div>
+      <div class="status-line"><span class="dot neutral" id="status-dot"></span><span id="status-text" data-t="status.checking"></span></div>
       <div class="status-keys" id="status-keys"></div>
       <div class="status-meta mono" id="status-meta">LOCAL · 127.0.0.1</div>
     </div>
@@ -73,19 +77,17 @@
 <!-- ============================================================ Main -->
 <div class="main">
 
-<div id="offline" class="banner crit" hidden>
-  The Foreman UI has stopped. Start it again with <code>Foreman.cmd</code>.
-</div>
+<div id="offline" class="banner crit" hidden data-t="offline.stopped"></div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <!-- ------------------------------------------------------------ Home -->
 <main id="view-rooms" class="view">
   <header class="page-head">
     <div>
-      <h1 id="greeting">Welcome back</h1>
-      <p class="sub">Double-click <kbd>Foreman.cmd</kbd> any time. Your manager agent runs the work; you watch it here.</p>
+      <h1 id="greeting"></h1>
+      <p class="sub"><span data-t="home.sub_before"></span> <kbd>Foreman.cmd</kbd> <span data-t="home.sub_after"></span></p>
     </div>
-    <span class="chip good">Local only</span>
+    <span class="chip good" data-t="home.local"></span>
   </header>
 
   <div class="stats" id="stats"></div>
@@ -94,35 +96,35 @@
     <div class="stack">
       <section class="panel" aria-labelledby="rooms-title">
         <div class="panel-head">
-          <h2 id="rooms-title">Rooms <span class="count mono" id="room-count"></span></h2>
-          <a class="link" href="#add">New room</a>
+          <h2 id="rooms-title"><span data-t="home.rooms"></span> <span class="count mono" id="room-count"></span></h2>
+          <a class="link" href="#add" data-t="home.new_room"></a>
         </div>
-        <div id="room-list" class="room-list"><p class="muted pad">Loading rooms…</p></div>
+        <div id="room-list" class="room-list"><p class="muted pad" data-t="home.loading"></p></div>
       </section>
       <section class="panel" aria-labelledby="activity-title">
-        <div class="panel-head"><h2 id="activity-title">Recent activity</h2><span class="muted small">All rooms</span></div>
-        <div id="activity" class="activity"><p class="muted">Nothing yet.</p></div>
+        <div class="panel-head"><h2 id="activity-title" data-t="home.activity"></h2><span class="muted small" data-t="home.all_rooms"></span></div>
+        <div id="activity" class="activity"><p class="muted" data-t="home.nothing"></p></div>
       </section>
     </div>
 
     <div class="board-side">
       <section class="panel">
-        <div class="panel-head"><h2>This machine</h2><span id="machine-chip"></span></div>
-        <div id="machine-rows" class="kv-list"><p class="muted">Checking…</p></div>
+        <div class="panel-head"><h2 data-t="home.machine"></h2><span id="machine-chip"></span></div>
+        <div id="machine-rows" class="kv-list"><p class="muted" data-t="home.checking"></p></div>
       </section>
       <section class="panel promo">
-        <div class="panel-head"><h2>Your manager agent</h2><span class="chip info">Setup</span></div>
-        <p class="muted small">Claude Code, Codex CLI or any agent with a terminal. Copy its instructions once, then talk to it as usual.</p>
+        <div class="panel-head"><h2 data-t="home.manager"></h2><span class="chip info" data-t="home.manager_tag"></span></div>
+        <p class="muted small" data-t="home.manager_text"></p>
         <label class="field compact" id="agent-room-field" hidden>
-          <span>Room</span>
+          <span data-t="home.room_label"></span>
           <select id="agent-room"></select>
         </label>
         <div class="panel-foot"><button type="button" class="pill-btn" data-action="copy-instructions">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"></path><path d="m13 6 6 6-6 6"></path></svg>Copy instructions</button></div>
+          <svg class="flip" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"></path><path d="m13 6 6 6-6 6"></path></svg><span data-t="home.copy"></span></button></div>
       </section>
       <section class="panel" id="evidence">
-        <div class="panel-head"><h2>Last round evidence</h2><span id="evidence-chip"></span></div>
-        <div id="evidence-body" class="ev-body"><p class="muted">No rounds yet.</p></div>
+        <div class="panel-head"><h2 data-t="home.evidence"></h2><span id="evidence-chip"></span></div>
+        <div id="evidence-body" class="ev-body"><p class="muted" data-t="home.no_rounds"></p></div>
       </section>
     </div>
   </div>
@@ -134,16 +136,16 @@
     <div class="room-title">
       <span class="tile big" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"></path></svg></span>
       <div>
-        <p class="eyebrow mono">Room</p>
-        <h1 id="room-title-name">Room</h1>
-        <p class="sub mono" id="room-title-path"></p>
+        <p class="eyebrow mono" data-t="page.room"></p>
+        <h1 id="room-title-name"></h1>
+        <p class="sub mono ltr" id="room-title-path"></p>
       </div>
     </div>
     <span id="room-title-chip"></span>
   </header>
 
   <div id="room-missing" class="panel" hidden>
-    <div class="empty-state"><span>This room no longer exists in the rooms folder.</span><a class="btn" href="#rooms">Back to Home</a></div>
+    <div class="empty-state"><span data-t="page.room_missing"></span><a class="btn" href="#rooms" data-t="page.back_home"></a></div>
   </div>
 
   <div id="room-content">
@@ -151,86 +153,92 @@
     <div class="board">
       <div class="stack">
         <section class="panel">
-          <div class="panel-head"><h2>Current task</h2><span id="room-task-chip"></span></div>
+          <div class="panel-head"><h2 data-t="page.current_task"></h2><span id="room-task-chip"></span></div>
           <div id="room-task" class="rows"></div>
           <div id="room-actions" class="actions"></div>
         </section>
         <section class="panel">
-          <div class="panel-head"><h2>Activity</h2><span class="muted small">This room</span></div>
+          <div class="panel-head"><h2 data-t="page.activity"></h2><span class="muted small" data-t="page.this_room"></span></div>
           <div id="room-activity" class="activity"></div>
         </section>
       </div>
       <div class="board-side">
         <section class="panel">
-          <div class="panel-head"><h2>Last round evidence</h2><span id="room-evidence-chip"></span></div>
+          <div class="panel-head"><h2 data-t="home.evidence"></h2><span id="room-evidence-chip"></span></div>
           <div id="room-evidence" class="ev-body"></div>
         </section>
         <section class="panel">
-          <div class="panel-head"><h2>Settings</h2><span class="muted small">room.toml</span></div>
+          <div class="panel-head"><h2 data-t="page.settings"></h2><span class="muted small mono">room.toml</span></div>
           <div id="room-settings" class="kv-list mono-values"></div>
         </section>
         <section class="panel promo">
-          <div class="panel-head"><h2>Manager instructions</h2></div>
-          <p class="muted small">Paste these into this project's agent instructions (CLAUDE.md, AGENTS.md or GEMINI.md).</p>
+          <div class="panel-head"><h2 data-t="page.instructions"></h2></div>
+          <p class="muted small" data-t="page.instructions_text"></p>
           <div class="panel-foot"><button type="button" class="pill-btn" data-action="copy-room-instructions">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"></path><path d="m13 6 6 6-6 6"></path></svg>Copy instructions</button></div>
+            <svg class="flip" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"></path><path d="m13 6 6 6-6 6"></path></svg><span data-t="home.copy"></span></button></div>
         </section>
       </div>
     </div>
   </div>
 </main>
 
-<!-- ------------------------------------------------------------ Setup -->
-<main id="view-setup" class="view" hidden>
+<!-- ------------------------------------------------------------ Get started -->
+<main id="view-start" class="view" hidden>
   <header class="page-head">
     <div>
-      <h1>Setup</h1>
-      <p class="sub">What The Foreman needs on this computer. Nothing is installed for you: each fix links to the official download page.</p>
+      <h1 data-t="gs.title"></h1>
+      <p class="sub" data-t="gs.sub"></p>
     </div>
-    <div class="head-actions"><button type="button" class="btn ghost" data-action="recheck">Run checks again</button></div>
   </header>
-  <div id="setup-list" class="grid"></div>
-  <section class="panel">
-    <div class="panel-head"><h2>Where things live</h2></div>
-    <div id="paths" class="kv-list mono-values"></div>
+  <section class="panel gs-progress" aria-labelledby="gs-progress-text">
+    <div class="gs-progress-top">
+      <b id="gs-progress-text" data-t="gs.loading"></b>
+      <button type="button" class="link-btn" data-action="gs-reset" data-t="gs.reset"></button>
+    </div>
+    <div class="gs-segments" id="gs-segments" role="progressbar" aria-valuemin="0" aria-valuemax="7"></div>
   </section>
+  <ol class="gs-steps" id="gs-steps"></ol>
 </main>
 
 <!-- ------------------------------------------------------------ Guide -->
 <main id="view-guide" class="view" hidden>
   <header class="page-head">
     <div>
-      <h1>Guide</h1>
-      <p class="sub">How The Foreman splits the work between you, your manager agent and the executor.</p>
+      <h1 data-t="guide.title"></h1>
+      <p class="sub" data-t="guide.sub"></p>
     </div>
   </header>
   <div class="grid two">
     <section class="panel">
-      <div class="panel-head"><h2>How it works</h2></div>
+      <div class="panel-head"><h2 data-t="guide.how"></h2></div>
       <ol class="steps">
-        <li><b>Your manager agent writes a task.</b> Scope, acceptance criteria and the commands that prove it.</li>
-        <li><b>The executor builds it in a sandbox.</b> On its own branch, with no network.</li>
-        <li><b>The manager reads the diff and verifies.</b> Your test commands, run by The Foreman.</li>
-        <li><b>Only then is it accepted.</b> One commit on your base branch. Nothing is pushed.</li>
+        <li><b data-t="guide.s1_b"></b> <span data-t="guide.s1"></span></li>
+        <li><b data-t="guide.s2_b"></b> <span data-t="guide.s2"></span></li>
+        <li><b data-t="guide.s3_b"></b> <span data-t="guide.s3"></span></li>
+        <li><b data-t="guide.s4_b"></b> <span data-t="guide.s4"></span></li>
       </ol>
     </section>
     <section class="panel">
-      <div class="panel-head"><h2>The daily loop</h2><span class="muted small">run by the manager</span></div>
-      <pre class="code" id="loop-commands"></pre>
+      <div class="panel-head"><h2 data-t="guide.loop"></h2><span class="muted small" data-t="guide.loop_note"></span></div>
+      <pre class="code ltr" id="loop-commands"></pre>
     </section>
     <section class="panel">
-      <div class="panel-head"><h2>Safe to do from here</h2></div>
+      <div class="panel-head"><h2 data-t="guide.safe"></h2></div>
       <ul class="plain">
-        <li><b>Pause room</b> blocks new rounds. A running round continues.</li>
-        <li><b>Stop round</b> ends a running round. Partial work is snapshotted; nothing is deleted.</li>
-        <li><b>Run doctor</b> checks a room and explains each problem.</li>
+        <li><b data-t="guide.safe1_b"></b> <span data-t="guide.safe1"></span></li>
+        <li><b data-t="guide.safe2_b"></b> <span data-t="guide.safe2"></span></li>
+        <li><b data-t="guide.safe3_b"></b> <span data-t="guide.safe3"></span></li>
       </ul>
     </section>
     <section class="panel">
-      <div class="panel-head"><h2>Read more</h2></div>
+      <div class="panel-head"><h2 data-t="guide.more"></h2></div>
       <div id="docs" class="kv-list mono-values"></div>
     </section>
   </div>
+  <section class="panel">
+    <div class="panel-head"><h2 data-t="guide.where"></h2></div>
+    <div id="paths" class="kv-list mono-values"></div>
+  </section>
 </main>
 
 <!-- ------------------------------------------------------------ About -->
@@ -241,71 +249,73 @@
         <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a8 8 0 0 1 16 0"></path><path d="M2 14h20v3H2z"></path><path d="M12 6V3"></path></svg>
       </span>
       <div class="about-title">
-        <p class="eyebrow mono">About</p>
-        <h1>The Foreman</h1>
-        <p class="sub">A supervised workbench for two AI agents: one that thinks, one that builds.</p>
+        <p class="eyebrow mono" data-t="about.eyebrow"></p>
+        <h1 data-t="app.name"></h1>
+        <p class="sub" data-t="about.tagline"></p>
         <div class="chips">
           <span class="chip neutral" id="about-released" hidden></span>
-          <span class="chip neutral">MIT License</span>
-          <span class="chip neutral">Windows 10 &amp; 11</span>
+          <span class="chip neutral" data-t="about.mit"></span>
+          <span class="chip neutral" data-t="about.windows"></span>
         </div>
       </div>
     </div>
     <div class="about-version">
-      <span class="stat-label">Version</span>
+      <span class="stat-label" data-t="about.version"></span>
       <span class="about-version-num" id="about-version">—</span>
-      <span class="stat-note">Latest release</span>
+      <span class="stat-note" data-t="about.latest"></span>
     </div>
   </section>
 
   <div class="stats">
     <div class="stat">
-      <span class="stat-label">Dependencies</span>
-      <div class="stat-row"><span class="stat-value">0</span><span class="stat-unit">packages</span></div>
-      <span class="stat-note">Python standard library only</span>
+      <span class="stat-label" data-t="about.deps"></span>
+      <div class="stat-row"><span class="stat-value">0</span><span class="stat-unit" data-t="about.packages"></span></div>
+      <span class="stat-note" data-t="about.stdlib"></span>
     </div>
     <div class="stat">
-      <span class="stat-label">Network calls</span>
-      <div class="stat-row"><span class="stat-value">0</span><span class="stat-unit">requests</span></div>
-      <span class="stat-note">Nothing leaves this computer</span>
+      <span class="stat-label" data-t="about.network"></span>
+      <div class="stat-row"><span class="stat-value">0</span><span class="stat-unit" data-t="about.requests"></span></div>
+      <span class="stat-note" data-t="about.local"></span>
     </div>
     <div class="stat">
-      <span class="stat-label">Agents</span>
-      <div class="stat-row"><span class="stat-value">2</span><span class="stat-unit">seats</span></div>
-      <span class="stat-note">One thinks, one builds</span>
+      <span class="stat-label" data-t="about.agents"></span>
+      <div class="stat-row"><span class="stat-value">2</span><span class="stat-unit" data-t="about.seats"></span></div>
+      <span class="stat-note" data-t="about.seats_note"></span>
     </div>
   </div>
 
   <section class="panel">
-    <div class="panel-head"><h2>How a task flows</h2><span class="muted small">Evidence at every step</span></div>
+    <div class="panel-head"><h2 data-t="about.flow"></h2><span class="muted small" data-t="about.flow_note"></span></div>
     <ol class="flow">
-      <li><span class="flow-num mono">01</span><b>Brief</b><span>Your manager agent writes the task: scope, criteria and the commands that prove it.</span></li>
-      <li><span class="flow-num mono">02</span><b>Build</b><span>The executor works on its own branch, in a sandbox with no network.</span></li>
-      <li><span class="flow-num mono">03</span><b>Verify</b><span>The manager reads the diff; The Foreman runs your tests on the exact branch head.</span></li>
-      <li><span class="flow-num mono">04</span><b>Accept</b><span>One commit on your base branch. Nothing is ever pushed.</span></li>
+      <li><span class="flow-num mono">01</span><b data-t="about.brief"></b><span data-t="about.brief_text"></span></li>
+      <li><span class="flow-num mono">02</span><b data-t="about.build"></b><span data-t="about.build_text"></span></li>
+      <li><span class="flow-num mono">03</span><b data-t="about.verify"></b><span data-t="about.verify_text"></span></li>
+      <li><span class="flow-num mono">04</span><b data-t="about.accept"></b><span data-t="about.accept_text"></span></li>
     </ol>
   </section>
 
   <div class="about-grid">
     <section class="panel" aria-labelledby="changelog-title">
-      <div class="panel-head"><h2 id="changelog-title">Release notes</h2><span class="muted small">Highlights only</span></div>
-      <ol class="timeline" id="changelog"></ol>
+      <div class="panel-head"><h2 id="changelog-title" data-t="about.notes"></h2><span class="muted small" data-t="about.highlights"></span></div>
+      <p class="muted small rtl-only" data-t="about.notes_english"></p>
+      <ol class="timeline ltr" id="changelog"></ol>
     </section>
 
     <div class="stack">
       <section class="panel">
-        <div class="panel-head"><h2>This release</h2></div>
+        <div class="panel-head"><h2 data-t="about.release"></h2></div>
         <div class="kv-list" id="about-facts"></div>
       </section>
       <section class="panel">
-        <div class="panel-head"><h2>Credits</h2><span class="muted small">With thanks</span></div>
+        <div class="panel-head"><h2 data-t="about.credits"></h2><span class="muted small" data-t="about.thanks"></span></div>
         <div class="credits">
-          <div class="credit"><div><b>Inter</b><span>Interface typeface · The Inter Project Authors</span></div><span class="chip neutral">OFL 1.1</span></div>
-          <div class="credit"><div><b>IBM Plex Mono</b><span>Paths, commands and labels · IBM Corp.</span></div><span class="chip neutral">OFL 1.1</span></div>
-          <div class="credit"><div><b>Doto</b><span>Dot-matrix numbers · The Doto Project Authors</span></div><span class="chip neutral">OFL 1.1</span></div>
-          <div class="credit"><div><b>Python standard library</b><span>The whole runtime · Python Software Foundation</span></div><span class="chip neutral">PSF</span></div>
-          <div class="credit"><div><b>Google Antigravity CLI</b><span>The executor seat · installed separately by you</span></div><span class="chip neutral">Not bundled</span></div>
-          <div class="credit"><div><b>Icons and interface</b><span>Drawn for The Foreman · Lightideaz.com</span></div><span class="chip neutral">MIT</span></div>
+          <div class="credit"><div><b>Inter</b><span data-t="about.cr_inter"></span></div><span class="chip neutral">OFL 1.1</span></div>
+          <div class="credit"><div><b>IBM Plex Mono</b><span data-t="about.cr_plex"></span></div><span class="chip neutral">OFL 1.1</span></div>
+          <div class="credit"><div><b>Doto</b><span data-t="about.cr_doto"></span></div><span class="chip neutral">OFL 1.1</span></div>
+          <div class="credit"><div><b data-t="about.cr_stdlib_name"></b><span data-t="about.cr_stdlib"></span></div><span class="chip neutral">PSF</span></div>
+          <div class="credit"><div><b>Google Antigravity CLI</b><span data-t="about.cr_agy"></span></div><span class="chip neutral" data-t="about.cr_not_bundled"></span></div>
+          <div class="credit"><div><b data-t="about.cr_logos_name"></b><span data-t="about.cr_logos"></span></div><span class="chip neutral">™</span></div>
+          <div class="credit"><div><b data-t="about.cr_icons_name"></b><span data-t="about.cr_icons"></span></div><span class="chip neutral">MIT</span></div>
         </div>
       </section>
     </div>
@@ -316,7 +326,7 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a8 8 0 0 1 16 0"></path><path d="M2 14h20v3H2z"></path><path d="M12 6V3"></path></svg>
     </span>
     <p class="legal" id="about-legal"></p>
-    <p class="legal faint">Made for people who delegate to AI agents and still want evidence.</p>
+    <p class="legal faint" data-t="about.made_for"></p>
   </footer>
 </main>
 
@@ -324,67 +334,71 @@
 <main id="view-add" class="view" hidden>
   <header class="page-head">
     <div>
-      <h1>New room</h1>
-      <p class="sub">Four short steps. You confirm every setting before anything is written.</p>
+      <h1 data-t="wiz.title"></h1>
+      <p class="sub" data-t="wiz.sub"></p>
     </div>
-    <div class="head-actions"><a class="btn ghost" href="#rooms">Cancel</a></div>
+    <div class="head-actions"><a class="btn ghost" href="#rooms" data-t="wiz.cancel"></a></div>
   </header>
+  <div id="wizard-home">
+  <div id="wizard" class="wizard-wrap">
   <ol class="stepper" id="stepper">
-    <li data-step="1">Folder</li>
-    <li data-step="2">Stack</li>
-    <li data-step="3">Review</li>
-    <li data-step="4">Create</li>
+    <li data-step="1" data-t="wiz.s1"></li>
+    <li data-step="2" data-t="wiz.s2"></li>
+    <li data-step="3" data-t="wiz.s3"></li>
+    <li data-step="4" data-t="wiz.s4"></li>
   </ol>
 
   <section class="panel wizard" data-step-panel="1">
-    <div class="panel-head"><h2>Which project?</h2></div>
-    <p class="muted small">Choose the project's git working copy. The Foreman only reads files here; it runs nothing.</p>
+    <div class="panel-head"><h2 data-t="wiz.which"></h2></div>
+    <p class="muted small" data-t="wiz.which_text"></p>
     <div class="row-inline">
-      <button type="button" class="btn ghost" data-action="browse">Browse…</button>
-      <input id="folder" class="input mono grow" type="text" placeholder="D:\Code\my-app" autocomplete="off" spellcheck="false" aria-label="Project folder">
-      <button type="button" class="btn ghost" data-action="detect">Use this folder</button>
+      <button type="button" class="btn ghost" data-action="browse" data-t="wiz.browse"></button>
+      <input id="folder" class="input mono grow ltr" type="text" placeholder="D:\Code\my-app" autocomplete="off" spellcheck="false" data-t-aria="wiz.folder">
+      <button type="button" class="btn ghost" data-action="detect" data-t="wiz.use"></button>
     </div>
     <div id="folder-msg" class="rows"></div>
     <div id="folder-fields" class="grid two" hidden>
-      <label class="field"><span>Room name</span><input id="room-name" class="input mono" type="text" autocomplete="off" spellcheck="false"><small class="muted">Lower-case letters, digits and dashes.</small></label>
-      <label class="field"><span>Base branch</span><input id="base-branch" class="input mono" type="text" autocomplete="off" spellcheck="false"><small class="muted">Accepted work lands here as one commit. Nothing is ever pushed.</small></label>
+      <label class="field"><span data-t="wiz.name"></span><input id="room-name" class="input mono ltr" type="text" autocomplete="off" spellcheck="false"><small class="muted" data-t="wiz.name_note"></small></label>
+      <label class="field"><span data-t="wiz.base"></span><input id="base-branch" class="input mono ltr" type="text" autocomplete="off" spellcheck="false"><small class="muted" data-t="wiz.base_note"></small></label>
     </div>
-    <div class="wizard-nav"><span></span><button type="button" class="btn primary" data-action="to-step-2" disabled>Next</button></div>
+    <div class="wizard-nav"><span></span><button type="button" class="btn primary" data-action="to-step-2" disabled data-t="wiz.next"></button></div>
   </section>
 
   <section class="panel wizard" data-step-panel="2" hidden>
-    <div class="panel-head"><h2>What we found</h2></div>
+    <div class="panel-head"><h2 data-t="wiz.found"></h2></div>
     <div id="stack-chips" class="chips"></div>
-    <h3>How the manager proves work <span class="muted small">verify commands</span></h3>
-    <p class="muted small">These run on your computer, outside the sandbox, when the manager runs <code>verify</code> after reading the diff.</p>
+    <h3><span data-t="wiz.proves"></span> <span class="muted small" data-t="wiz.proves_tag"></span></h3>
+    <p class="muted small" data-t="wiz.proves_text"></p>
     <div id="verify-list" class="checklist"></div>
-    <button type="button" class="btn ghost small" data-action="add-verify">+ Add a command</button>
-    <h3>Extra commands the executor may not run <span class="muted small">deny rules</span></h3>
-    <p class="muted small">Git writes, network tools, shells and common package managers are always blocked. These add the ones your stack uses.</p>
+    <button type="button" class="btn ghost small" data-action="add-verify" data-t="wiz.add_cmd"></button>
+    <h3><span data-t="wiz.deny"></span> <span class="muted small" data-t="wiz.deny_tag"></span></h3>
+    <p class="muted small" data-t="wiz.deny_text"></p>
     <div id="deny-list" class="checklist"></div>
-    <h3>Paths that need your approval to change <span class="muted small">protected paths</span></h3>
-    <p class="muted small">A change here is flagged as a warning in the round's report.</p>
+    <h3><span data-t="wiz.protect"></span> <span class="muted small" data-t="wiz.protect_tag"></span></h3>
+    <p class="muted small" data-t="wiz.protect_text"></p>
     <div id="protect-list" class="checklist"></div>
-    <button type="button" class="btn ghost small" data-action="add-protect">+ Add a path</button>
-    <div class="wizard-nav"><button type="button" class="btn ghost" data-action="to-step-1">Back</button><button type="button" class="btn primary" data-action="to-step-3">Next</button></div>
+    <button type="button" class="btn ghost small" data-action="add-protect" data-t="wiz.add_path"></button>
+    <div class="wizard-nav"><button type="button" class="btn ghost" data-action="to-step-1" data-t="wiz.back"></button><button type="button" class="btn primary" data-action="to-step-3" data-t="wiz.next"></button></div>
   </section>
 
   <section class="panel wizard" data-step-panel="3" hidden>
-    <div class="panel-head"><h2>Review</h2></div>
+    <div class="panel-head"><h2 data-t="wiz.review"></h2></div>
     <dl id="review" class="review"></dl>
     <div id="review-warnings"></div>
-    <div class="wizard-nav"><button type="button" class="btn ghost" data-action="to-step-2">Back</button><button type="button" class="btn primary" data-action="create">Create room and check it</button></div>
+    <div class="wizard-nav"><button type="button" class="btn ghost" data-action="to-step-2" data-t="wiz.back"></button><button type="button" class="btn primary" data-action="create" data-t="wiz.create"></button></div>
   </section>
 
   <section class="panel wizard" data-step-panel="4" hidden>
-    <div class="panel-head"><h2 id="create-title">Creating the room…</h2></div>
+    <div class="panel-head"><h2 id="create-title" data-t="wiz.creating"></h2></div>
     <div id="create-output" class="rows"></div>
     <div id="doctor-output" class="checks"></div>
     <div class="wizard-nav" id="create-nav" hidden>
-      <button type="button" class="btn ghost" data-action="to-step-3">Back</button>
-      <span class="row-inline"><button type="button" class="btn ghost" data-action="copy-new-instructions">Copy agent instructions</button><a class="btn primary" href="#rooms">Go to rooms</a></span>
+      <button type="button" class="btn ghost" data-action="to-step-3" data-t="wiz.back"></button>
+      <span class="row-inline"><button type="button" class="btn ghost" data-action="copy-new-instructions" data-t="wiz.copy"></button><a class="btn primary" href="#rooms" id="wizard-done" data-t="wiz.go"></a></span>
     </div>
   </section>
+  </div>
+  </div>
 </main>
 
 </div>
@@ -398,8 +412,8 @@
 
 <dialog id="panel" class="dialog" aria-labelledby="panel-title">
   <div class="dialog-head">
-    <h2 id="panel-title">Report</h2>
-    <button type="button" class="btn ghost small" data-action="close-panel">Close</button>
+    <h2 id="panel-title" data-t="dlg.report"></h2>
+    <button type="button" class="btn ghost small" data-action="close-panel" data-t="dlg.close"></button>
   </div>
   <div id="panel-body" class="dialog-body"></div>
 </dialog>
@@ -408,8 +422,8 @@
   <div class="ask-form">
     <h2 id="ask-title"></h2>
     <p id="ask-text" class="muted small"></p>
-    <label class="field"><span>Reason <span class="muted small">written to the room's log</span></span><input id="ask-reason" class="input" type="text" maxlength="300" autocomplete="off"></label>
-    <div class="wizard-nav"><button type="button" class="btn ghost" data-action="ask-cancel">Cancel</button><button type="button" class="btn primary" id="ask-ok" data-action="ask-ok">OK</button></div>
+    <label class="field"><span><span data-t="dlg.reason"></span> <span class="muted small" data-t="dlg.reason_note"></span></span><input id="ask-reason" class="input" type="text" maxlength="300" autocomplete="off"></label>
+    <div class="wizard-nav"><button type="button" class="btn ghost" data-action="ask-cancel" data-t="dlg.cancel"></button><button type="button" class="btn primary" id="ask-ok" data-action="ask-ok" data-t="dlg.ok"></button></div>
   </div>
 </dialog>
 </body>

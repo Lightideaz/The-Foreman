@@ -19,43 +19,67 @@ from urllib.parse import parse_qs, urlsplit
 
 from connect_room import __version__
 
-from . import stacks
+from . import setup, stacks
 from .commands import DEFAULT_ROOMS_DIR, TOOL_HOME, Commands, InvalidInput, console_python, run, suggest_room_name, task_id
 
 STATIC = Path(__file__).with_name("static")
 PICK_FOLDER = Path(__file__).with_name("pick_folder.py")
-STATIC_NAME = re.compile(r"^(fonts/)?[A-Za-z0-9][A-Za-z0-9._-]*\.(css|js|woff2)$")
+STATIC_NAME = re.compile(r"^((fonts|i18n|logos|setup)/)?[A-Za-z0-9][A-Za-z0-9._-]*\.(css|js|woff2|json|svg|png|webp)$")
 TYPES = {"html": "text/html; charset=utf-8", "css": "text/css; charset=utf-8",
-         "js": "text/javascript; charset=utf-8", "woff2": "font/woff2", "json": "application/json; charset=utf-8"}
+         "js": "text/javascript; charset=utf-8", "woff2": "font/woff2", "json": "application/json; charset=utf-8",
+         "svg": "image/svg+xml", "png": "image/png", "webp": "image/webp"}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; "
        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 MAX_BODY = 64 * 1024
 TOKEN_HEADER = "X-Foreman-Token"
 PREFS = TOOL_HOME / "ui-prefs.json"
 THEMES = ("system", "light", "dark")
+LANGS = ("en", "ar")
 
 
-def load_prefs(path: Path = PREFS) -> dict:
+def load_prefs(path: Path | None = None) -> dict:
     """UI preferences kept beside the app (a new port each launch means browser storage would forget them)."""
+    path = path or PREFS
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = {}
-    theme = data.get("theme") if isinstance(data, dict) else None
-    return {"theme": theme if theme in THEMES else "system"}
+    if not isinstance(data, dict):
+        data = {}
+    theme, lang = data.get("theme"), data.get("lang")
+    return {"theme": theme if theme in THEMES else "system", "lang": lang if lang in LANGS else "en",
+            "setup": setup.clean_marks(data.get("setup"))}
 
 
-def save_prefs(prefs: dict, path: Path = PREFS) -> dict:
-    theme = prefs.get("theme")
-    if theme not in THEMES:
-        raise InvalidInput(f"theme must be one of {', '.join(THEMES)}")
-    clean = {"theme": theme}
-    path.write_text(json.dumps(clean) + "\n", encoding="utf-8")
-    return clean
+def save_prefs(changes: dict, path: Path | None = None) -> dict:
+    """Merge validated changes (theme, lang, setup) into the saved preferences."""
+    path = path or PREFS
+    prefs = load_prefs(path)
+    if not changes or not set(changes) & {"theme", "lang", "setup"}:
+        raise InvalidInput("nothing to save: send theme, lang or setup")
+    if "theme" in changes:
+        if changes["theme"] not in THEMES:
+            raise InvalidInput(f"theme must be one of {', '.join(THEMES)}")
+        prefs["theme"] = changes["theme"]
+    if "lang" in changes:
+        if changes["lang"] not in LANGS:
+            raise InvalidInput(f"lang must be one of {', '.join(LANGS)}")
+        prefs["lang"] = changes["lang"]
+    if "setup" in changes:
+        prefs["setup"] = setup.clean_marks(changes["setup"])
+    path.write_text(json.dumps(prefs) + "\n", encoding="utf-8")
+    return prefs
 
 
 def theme_attr(theme: str) -> bytes:
     return f' data-theme="{theme}"'.encode("ascii") if theme in ("light", "dark") else b""
+
+
+def html_attrs(prefs: dict) -> bytes:
+    """lang, dir and data-theme for <html>, from fixed values only."""
+    lang = prefs.get("lang") if prefs.get("lang") in LANGS else "en"
+    return (f' lang="{lang}" dir="{"rtl" if lang == "ar" else "ltr"}"'.encode("ascii")
+            + theme_attr(prefs.get("theme", "system")))
 
 
 def same_token(given: str | None, token: str) -> bool:
@@ -250,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
         if ext in ("html", "css", "js"):
             data = data.replace(b"{{TOKEN}}", self.server.token.encode("ascii"))
         if name == "index.html":
-            data = data.replace(b"{{THEME_ATTR}}", theme_attr(load_prefs()["theme"]))
+            data = data.replace(b"{{HTML_ATTRS}}", html_attrs(load_prefs()))
         self._send(200, data, TYPES[ext])
 
     # ------------------------------------------------------------------ API
@@ -364,6 +388,28 @@ class Handler(BaseHTTPRequestHandler):
     def api_prefs(self, query: dict, body: dict) -> dict:
         return save_prefs(body)
 
+    def _setup_view(self, marks: dict) -> dict:
+        check = self._room_json(self.server.commands.check())
+        rooms = self._room_json(self.server.commands.list())
+        checks = check["data"] if isinstance(check["data"], list) else []
+        room_rows = rooms["data"] if isinstance(rooms["data"], list) else []
+        return {"catalog": setup.catalog(), "checks": checks, "images": setup.illustrations(STATIC / "setup"),
+                **setup.statuses(checks, room_rows, marks)}
+
+    def api_setup(self, query: dict, body: dict) -> dict:
+        return self._setup_view(load_prefs()["setup"])
+
+    def api_setup_mark(self, query: dict, body: dict) -> dict:
+        if body.get("reset") is True:
+            marks: dict = {}
+        else:
+            try:
+                marks = setup.apply_mark(load_prefs()["setup"], body.get("step"), body.get("mark"))
+            except ValueError as exc:
+                raise InvalidInput(str(exc)) from None
+        save_prefs({"setup": marks})
+        return self._setup_view(marks)
+
     def api_heartbeat(self, query: dict, body: dict) -> dict:
         return {"ok": True}
 
@@ -387,6 +433,8 @@ ROUTES = {
     ("POST", "/api/stop"): Handler.api_stop,
     ("POST", "/api/open-folder"): Handler.api_open_folder,
     ("POST", "/api/prefs"): Handler.api_prefs,
+    ("GET", "/api/setup"): Handler.api_setup,
+    ("POST", "/api/setup"): Handler.api_setup_mark,
     ("POST", "/api/heartbeat"): Handler.api_heartbeat,
     ("POST", "/api/quit"): Handler.api_quit,
 }
