@@ -699,6 +699,97 @@ This produces one commit per task. Each project's commit-message convention for 
 
 ---
 
+## 15. Executor inner loop (design for 1.4 — awaiting the owner's approval, not built yet)
+
+### 15.1 Why
+The executor never sees a real test run: its sandbox has no network, no user profile and no services, so package managers and database tests fail there (§11). Today the manager (Claude) becomes the test runner: it runs `verify`, reads the failure, writes feedback and dispatches again, on its own quota. The inner loop moves that loop to the executor's quota: after a round, The Foreman runs the verify commands **inside a locked-down container**, and on **code** failures continues the same agy conversation with the failing output, up to N times, before the manager is involved.
+
+### 15.2 What does not change
+- The executor's permissions: same settings, same sandbox, same deny list. The executor gains no tool, no network, no path.
+- The host never runs unreviewed code. `verify.room_run` keeps its meaning; the loop never runs anything on the host.
+- The manager still reviews the final diff and runs the accept gate. Nothing is merged automatically.
+
+### 15.3 Configuration (room.toml; off unless the room sets it)
+
+```toml
+[verify]
+inner_loop        = 0           # N > 0 enables the loop: at most N fix iterations per round (max 5)
+inner_loop_minutes = 30         # total time budget for all iterations of one round
+
+[container]                     # required when inner_loop > 0
+engine     = "docker"
+image      = "<registry>/<image>@sha256:<digest>"   # pinned by digest; doctor warns on a tag
+workdir    = "/work"
+user       = "1000:1000"        # never root
+memory     = "4g"
+cpus       = 2
+pids_limit = 512
+deps_volume = ""                # optional read-only volume with installed dependencies (§15.5)
+env        = {}                 # the only environment the container gets (no host variables)
+services   = []                 # e.g. [{ name = "db", image = "postgres@sha256:…", env = { … } }]
+```
+
+### 15.4 Loop algorithm
+
+```
+after step 15 of dispatch (§8), when inner_loop > 0:
+ eligible only if: run COMPLETED · executor DONE · snapshot COMMITTED or NO_CHANGES ·
+                   no SCOPE_VIOLATION, PROTECTED_PATH, SENSITIVE_FILES, AGENT_COMMITTED, FAN_OUT_USED,
+                   CLAIM_MISMATCH (these need the manager)          else stopped_because = "not_eligible"
+ k = 0
+ loop:
+   container verify of the snapshot commit (§15.5) → rows with failure classes (§8)
+   all passed                          → stopped_because = "passed"
+   any environment or timeout class    → stopped_because = "environment"   (code cannot fix it)
+   k == N                              → stopped_because = "max_iterations"
+   budget spent                        → stopped_because = "budget"
+   same failure signature as k-1       → stopped_because = "no_progress"
+   k += 1
+   prompt = failing commands + failure excerpts (classify.failure_excerpt, ≤ 80 lines each,
+            ≤ 6,000 characters in all), fenced and labelled as test output, plus:
+            "fix the code; do not skip, delete or weaken tests unless the task asks for it"
+   agy --conversation <same id> … (same settings, sandbox, model, remaining budget as --print-timeout)
+   parse · checks · snapshot "room(T): round n fix k"   (any new check warning → stopped_because = "checks")
+```
+
+Each iteration is recorded under `rounds/<n>/inner/<k>/` (prompt.md, agy-stdout.jsonl, agy-stderr.log, container-verify-*.log). Iterations do not count against `max_rounds`. Warning `TESTS_CHANGED_IN_LOOP` is raised when a fix iteration modifies a test file, and the review brief lists each iteration's diff.
+
+### 15.5 Container verify
+1. `git archive <snapshot sha>` → a tar of **tracked files only** at exactly the reviewed-to-be commit (no `.git`, no hooks, no untracked or ignored files, no host `node_modules`).
+2. Services: `docker network create --internal foreman-<room>-<task>-<n>`; each declared service starts on it with `--pull never`. With no services the verify container uses `--network none`.
+3. `docker create --pull never --network none|<internal> --cap-drop ALL --security-opt no-new-privileges --pids-limit … --memory … --cpus … --user … --read-only --tmpfs /tmp --tmpfs <workdir>:exec [--mount type=volume,src=<deps_volume>,dst=…,readonly] --env <only container.env> <image> <shell> -c "<verify command>"`, then `docker cp - <id>:<workdir>` from the archive, then `docker start -a` with the verify timeout; `docker rm -f` always. One container per command; output captured by room.py into the round folder.
+4. Never passed: `--privileged`, the Docker socket, any bind mount of a host path, host environment variables, `--network host`, a published port.
+5. Images are never pulled during a loop (`--pull never`). `room.py container prepare` (user-run) pulls the pinned images and, if the room uses `deps_volume`, fills it by running the room's install command **on the base branch's committed lockfile only** (reviewed code), with network, in the same kind of container. Task-branch code never runs with network.
+6. Cleanup: containers, the internal network and tmpfs go away after each command; containers carry a `foreman.room` label so `doctor` can find leftovers.
+
+### 15.6 Threat model
+
+Assets: the user's Windows account and files (credentials, SSH keys, browser data), the network (exfiltration), the repository and its history, The Foreman's records, the user's Docker environment, both agents' quotas.
+
+| # | Threat | Mitigation | Residual risk |
+|---|--------|-----------|---------------|
+| T1 | Unreviewed agent code runs on the host | The loop runs code only in the container; `room_run` is unchanged | none new |
+| T2 | Code escapes the container | Docker Desktop runs containers in a WSL2 VM; no privileges, all capabilities dropped, no-new-privileges, non-root user, no socket, no host mounts | A kernel or Docker escape reaches the VM and, from it, possibly the host. The container is a strong safeguard, **not a guaranteed boundary** (P7) |
+| T3 | Secrets are read | No host env, no host mounts, tracked files only; the snapshot already refuses sensitive files | Secrets committed to the repo are visible, as they already are to the executor |
+| T4 | Exfiltration over the network | `--network none`, or an `--internal` network that only reaches the declared services; no pulls during the loop | A declared service image with its own outbound behaviour cannot reach out either (internal network) |
+| T5 | Write-back or persistence on the host | No bind mounts; results come back only as captured output; containers removed; deps volume read-only | Docker images and volumes persist by design; `doctor` lists `foreman.room` leftovers |
+| T6 | Resource abuse (fork bomb, mining, disk fill) | pids, memory and CPU limits, tmpfs, per-command timeout, total budget | The machine can be slow during a loop |
+| T7 | Prompt injection through test output fed back to the executor | Excerpts trimmed, fenced and labelled as data; the executor's permissions do not change, so injected text can only make it do what it could already do | A wasted iteration; the manager reviews the final diff |
+| T8 | The executor games the tests (skips, deletes or weakens them) | Prompt rule; `TESTS_CHANGED_IN_LOOP`; review-brief risk hunks; per-iteration diffs | Subtle weakening still needs the manager's review |
+| T9 | Quota or time runaway | N ≤ 5, time budget, stop on environment class, stop on no progress | Up to N extra executor runs per round (the executor's quota) |
+| T10 | Supply chain of the images | Images pinned by digest; `--pull never` in the loop; doctor warns on tags | A pinned image the user chose can still be malicious |
+| T11 | Dependency install scripts | Run only by `container prepare`, user-triggered, on the base branch's reviewed lockfile, in a container | Same trust as a developer installing dependencies |
+
+### 15.7 Records (additive)
+`run.json` gains `inner_loop: {max, budget_minutes, iterations: [{k, verify: {status, failure_class, failure_classes, commands}, agent: {exit_code, conversation_id, model, duration_s, usage}, snapshot_sha, files, warnings}], stopped_because, container: {image, network}}`. When the loop ends with a pass, `verify` gets `source: "container"` and `head` = the last snapshot.
+
+### 15.8 Open decisions for the owner
+1. **Accept gate:** may a container pass of exactly the branch head satisfy the verify gate (no host `verify T` needed), or must the host run stay mandatory?
+2. **Dependencies:** `deps_volume` filled by `container prepare` (above), or an image the owner builds with dependencies baked in (simpler, no network step in The Foreman at all)?
+3. **Defaults:** `inner_loop = 2`, `inner_loop_minutes = 30` for rooms that opt in?
+
+---
+
 ## Appendix A — Gemini preamble (`prompts/gemini-preamble.md`)
 
 ```text
