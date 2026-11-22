@@ -136,16 +136,20 @@ def accept(room: Room, tid: str, message: str, skip_gate_reason: str | None = No
         dirty = gitops.dirty_entries(repo)
         if dirty:
             raise Refused("working tree is not clean: " + "; ".join(dirty[:10]))
-        if gitops.rev(repo, base) != task["base_sha"]:
-            raise Refused(f"{base} moved since {tid} started (it was {task['base_sha'][:7]}); integrate by hand")
+        cmds = _verify_cmds(room, tid)
         if gitops.has_diff(repo, task["base_sha"], branch):
-            if _verify_cmds(room, tid):
+            if cmds:
+                # the gate is on the head the manager reviewed, before any rebase
                 evidence = passing_verification(room, task, gitops.rev(repo, branch))
                 if evidence is None and not skip_gate_reason:
                     raise Refused(f"no passing verification of the current {branch} head. Review the diff, "
                                   f"run `verify {tid}`, then accept (or --skip-verify-gate \"<reason>\")")
                 if evidence is None:
                     room.event("verify_gate_skipped", tid, task["rounds"], reason=skip_gate_reason)
+        lines: list[str] = []
+        if gitops.rev(repo, base) != task["base_sha"]:
+            lines += _rebase_for_accept(room, task, base, branch, cmds, skip_gate_reason)
+        if gitops.has_diff(repo, task["base_sha"], branch):
             gitops.switch(repo, base)
             result = gitops.squash_merge(repo, branch, message)
             if not result["ok"]:
@@ -163,7 +167,46 @@ def accept(room: Room, tid: str, message: str, skip_gate_reason: str | None = No
         st["open_task"] = None
         room.save_state(st)
         room.event("task_accepted", tid, task["rounds"], commit=commit)
-    return [f"{tid} accepted: {note} on {base}; branch {branch} kept. Nothing was pushed."]
+    return lines + [f"{tid} accepted: {note} on {base}; branch {branch} kept. Nothing was pushed."]
+
+
+def _rebase_for_accept(room: Room, task: dict, base: str, branch: str, cmds: list[str],
+                       skip_gate_reason: str | None) -> list[str]:
+    """The base moved during the task: keep the reviewed head on a backup branch, rebase the task branch
+    onto the new base, and verify the rebased head before the squash. Refuses on conflicts or a failure."""
+    repo, tid = room.repo, task["id"]
+    old_head, old_base, new_base = gitops.rev(repo, branch), task["base_sha"], gitops.rev(repo, base)
+    backup = f"{branch}-pre-rebase-{old_head[:7]}"
+    if not gitops.branch_exists(repo, backup):
+        gitops.run(repo, "branch", backup, old_head)
+    result = gitops.rebase(repo, base)
+    if not result["ok"]:
+        room.event("rebase_refused", tid, task["rounds"], conflicts=result["conflicts"], backup=backup)
+        detail = (f"conflicts in: {', '.join(result['conflicts'])}" if result["conflicts"]
+                  else result["output"].strip()[-600:])
+        raise Refused(f"{base} moved since {tid} started and {branch} does not rebase cleanly onto it "
+                      f"({detail}). Nothing changed: the rebase was aborted and {branch} is as it was. "
+                      f"Rework the task on the new base, or integrate by hand")
+    new_head = gitops.rev(repo, branch)
+    task["base_sha"] = new_base
+    task.setdefault("rebases", []).append({"ts": store.now_iso(), "from_base": old_base, "to_base": new_base,
+                                           "old_head": old_head, "new_head": new_head, "backup": backup})
+    room.save_task(task)
+    room.event("rebased", tid, task["rounds"], from_base=old_base, to_base=new_base, old_head=old_head,
+               new_head=new_head, backup=backup)
+    lines = [f"{base} had moved: rebased {branch} onto {new_base[:7]} (reviewed head kept as {backup})"]
+    if not cmds or not gitops.has_diff(repo, new_base, branch):
+        return lines
+    if skip_gate_reason:
+        room.event("verify_gate_skipped", tid, task["rounds"], reason=skip_gate_reason, after="rebase")
+        return lines + ["verification of the rebased head skipped (--skip-verify-gate)"]
+    status, verify_lines = _verify_head(room, task, cmds, rebased_from=old_head)
+    verify_lines.pop()
+    if status != "PASSED":
+        raise Refused("\n".join(lines + verify_lines + [
+            f"the rebased head failed verification, so nothing was merged. {tid} stays AWAITING_REVIEW on the "
+            f"rebased {branch}; the reviewed head is kept as {backup}"]))
+    return lines + verify_lines
 
 
 def reject(room: Room, tid: str, reason: str, stash: bool) -> list[str]:
@@ -238,35 +281,49 @@ def unpause(room: Room) -> list[str]:
 def manual_verify(room: Room, tid: str) -> list[str]:
     with locked(room, f"verify {tid}"):
         task = room.load_task(tid)
-        n = task["rounds"]
-        if n == 0:
+        if task["rounds"] == 0:
             raise Refused(f"{tid} has not been dispatched yet")
         cmds = _verify_cmds(room, tid)
         if not cmds:
             raise Refused(f"{tid} has no verify commands")
-        rdir = room.round_dir(tid, n)
-        k = 1 + len(list(rdir.glob("verify-manual-*.json")))
-        gitops.settle_stat_dirty(room.repo)
-        head, clean = gitops.rev(room.repo), not gitops.dirty_entries(room.repo)
-        results = verify.run_room(cmds, room.repo, room.config["verify"]["timeout_minutes"], rdir,
-                                  prefix=f"verify-manual-{k}", rerun_failed=room.config["verify"]["rerun_failed"])
-        ok = all(r["room_exit_code"] == 0 and not r["timed_out"] for r in results)
-        status = "PASSED" if ok else "FAILED"
-        store.write_json(rdir / f"verify-manual-{k}.json", {
-            "ts": store.now_iso(), "head": head, "tree_clean": clean, "status": status, "commands": results,
-            **verify.failure_summary(results)})
-        room.event("manual_verify", tid, n, status=status, head=head, tree_clean=clean)
-        run = store.read_json(rdir / "run.json", default=None)
-        if isinstance(run, dict) and run.get("run_status") != "ROOM_ERROR":
-            review.write(room, tid, n, run, store.read_json(rdir / f"verify-manual-{k}.json"))
-    lines = [f"{tid} manual verify #{k}: {status}" + ("" if clean else " (tree was dirty: does not count for accept)")]
+        status, lines = _verify_head(room, task, cmds)
+    if lines[-1] == "ok-clean":
+        lines[-1] = f"next: accept {tid} -m \"<message>\""
+    else:
+        lines.pop()
+    return lines
+
+
+def _verify_head(room: Room, task: dict, cmds: list[str], rebased_from: str | None = None) -> tuple[str, list[str]]:
+    """Run the verify commands on the current tree (caller holds the lock) and record verify-manual-<k>.
+    Returns the status and printable lines; the last line is "ok-clean" or "" for the caller."""
+    tid, n = task["id"], task["rounds"]
+    rdir = room.round_dir(tid, n)
+    k = 1 + len(list(rdir.glob("verify-manual-*.json")))
+    gitops.settle_stat_dirty(room.repo)
+    head, clean = gitops.rev(room.repo), not gitops.dirty_entries(room.repo)
+    results = verify.run_room(cmds, room.repo, room.config["verify"]["timeout_minutes"], rdir,
+                              prefix=f"verify-manual-{k}", rerun_failed=room.config["verify"]["rerun_failed"])
+    ok = all(r["room_exit_code"] == 0 and not r["timed_out"] for r in results)
+    status = "PASSED" if ok else "FAILED"
+    record = {"ts": store.now_iso(), "head": head, "tree_clean": clean, "status": status, "commands": results,
+              **verify.failure_summary(results)}
+    if rebased_from:
+        record["rebased_from"] = rebased_from
+    store.write_json(rdir / f"verify-manual-{k}.json", record)
+    room.event("manual_verify", tid, n, status=status, head=head, tree_clean=clean,
+               **({"rebased_from": rebased_from} if rebased_from else {}))
+    run = store.read_json(rdir / "run.json", default=None)
+    if isinstance(run, dict) and run.get("run_status") != "ROOM_ERROR":
+        review.write(room, tid, n, run, record)
+    what = "verify of the rebased head" if rebased_from else "manual verify"
+    lines = [f"{tid} {what} #{k}: {status}" + ("" if clean else " (tree was dirty: does not count for accept)")]
     lines += [f"  [{render.verify_tag(r)}] {r['command']}"
               f" (exit {r['room_exit_code']}, {r['duration_s']}s, log {r['log']})"
               + (f" - {r['failure_evidence']}" if r.get("failure_evidence") and r.get("failure_class") != "flaky" else "")
               for r in results]
-    if ok and clean:
-        lines.append(f"next: accept {tid} -m \"<message>\"")
-    return lines
+    lines.append("ok-clean" if ok and clean else "")
+    return status, lines
 
 
 def recover(room: Room, holder: dict | None) -> None:

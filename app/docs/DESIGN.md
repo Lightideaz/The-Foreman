@@ -489,7 +489,11 @@ Environment and timeout failures are never re-run. The verify block (and each `v
 
 **`accept T -m "<message>"`**
 1. Requires `AWAITING_REVIEW`, a clean tree, and HEAD on `room/T`.
-2. Refuses (exit 3) if `base_branch` moved since `base_sha`. The invariant should prevent this; if it happens, Claude resolves it manually.
+2. **Rebase on accept** (1.4). If `base_branch` moved since `base_sha` (another task or a hand commit landed), after the verify gate below passes on the **reviewed** head:
+   - the reviewed head is kept on a backup branch `room/T-…-pre-rebase-<sha7>`;
+   - `git rebase <base>` runs on the task branch (hooks run; The Foreman is the committer). On a conflict the rebase is aborted, the branch is exactly as before, and accept refuses (exit 3) naming the conflicting files;
+   - `base_sha` becomes the new base; `task-state.json` gains `rebases[] {ts, from_base, to_base, old_head, new_head, backup}` and the event `rebased` is logged;
+   - the verify commands run again on the rebased head (`verify-manual-<k>.json` with `rebased_from`). A failure refuses the accept: nothing is merged, the task stays `AWAITING_REVIEW` on the rebased branch. With `--skip-verify-gate` this run is skipped and logged.
 3. **Verify gate.** If the branch has changes and the task has verify commands, `accept` requires a **passing verification of exactly the current branch head**. Either of these counts:
    - a `verify-manual-*.json` with `tree_clean: true`;
    - a `run.json` verify block with `status: PASSED`.

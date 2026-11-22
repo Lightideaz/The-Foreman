@@ -172,5 +172,22 @@ def squash_merge(repo: Path, branch: str, message: str, timeout: float = 300) ->
     return {"ok": False, "sha": None, "output": output[-4000:]}
 
 
+def rebase(repo: Path, onto: str, timeout: float = 300) -> dict:
+    """Rebase the current branch onto `onto` (hooks run; The Foreman is the committer). On a conflict the
+    rebase is aborted, so the branch is exactly as before, and the conflicting paths are returned."""
+    try:
+        r = run(repo, "rebase", onto, extra=SNAPSHOT_IDENTITY, timeout=timeout, check=False)
+        ok, output = r.returncode == 0, r.stdout + r.stderr
+    except GitError as exc:
+        ok, output = False, str(exc)
+    if ok:
+        settle_stat_dirty(repo)
+        return {"ok": True, "conflicts": [], "output": ""}
+    conflicts = [p for p in run(repo, "diff", "--name-only", "--diff-filter=U", check=False).stdout.splitlines() if p]
+    if operation_in_progress(repo) == "rebase":
+        run(repo, "rebase", "--abort", check=False)
+    return {"ok": False, "conflicts": conflicts, "output": output[-4000:]}
+
+
 def stash_leftovers(repo: Path, message: str) -> None:
     run(repo, "stash", "push", "-u", "-m", message)
