@@ -14,6 +14,7 @@ extra_allow     = []        # e.g. ["command(regex:^<exact command>$)"]; see PRO
 Files and spec sections to read, by repo path.
 
 ## Requirements
+Number them R1, R2, ... and the executor must map each to its files and test names (checked by The Foreman).
 
 ## Do not
 

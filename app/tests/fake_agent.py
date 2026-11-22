@@ -163,6 +163,13 @@ def main(argv):
         else:
             em.write("src/greet.js", "// tried again\n")
         em.result(answer(summary="fix attempt" if fixing else "first try", commands=[]))
+    elif scenario == "reqmap":
+        em.write("src/greet.js", "exports.greet = n => `Hi ${n}`\n")
+        em.write("src/greet.test.js", "test('greets the user by name', () => {})\n")
+        em.result(answer(commands=run_verify(em, cmds), requirement_map=[
+            {"id": "R1", "files": ["./src/greet.js", "src/greet.test.js"], "tests": ["greets the user by name"]},
+            {"id": "r2", "files": ["src/other.js"], "tests": ["a test nobody wrote"]},
+            {"id": "R9", "files": [], "tests": []}]))
     elif scenario == "risky":
         em.write("src/greet.js", "// TODO handle errors\ntry { run() } catch (e) {}\n")
         em.write("src/greet.test.js", "it.skip('greets', () => {})\n")

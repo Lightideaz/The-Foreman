@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from . import reqmap
 from .errors import ConfigError
 
 STREAM_FORMAT = "stream-json"
@@ -112,7 +113,8 @@ SANDBOX_COMMANDS_TEXT = [
 def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict, body: str,
                  verify_cmds: list[str], allow_rules: list[str], feedback: str | None = None,
                  previous: str | None = None, model: str = "sandbox", fan_out: bool = False,
-                 continuation: dict | None = None, lessons: list[str] | None = None) -> str:
+                 continuation: dict | None = None, lessons: list[str] | None = None,
+                 requirement_ids: list[str] | None = None) -> str:
     allowed = meta.get("allowed_paths") or []
     lines = [
         "## Task metadata",
@@ -123,6 +125,8 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
         "- Verification commands (run after your last edit):",
     ]
     lines += [f"  - {c}" for c in verify_cmds] if verify_cmds else ["  - (none)"]
+    if requirement_ids:
+        lines.append(reqmap.prompt_line(requirement_ids))
     if fan_out:
         lines.append("- Subagents and workflows: allowed by this room (say in your summary what each one did)")
     if model == "sandbox":
@@ -322,7 +326,8 @@ def quota_exhausted(parsed: dict, stderr_text: str, exit_code: int | None) -> st
 def validate_result(obj: Any) -> list[str]:
     if not isinstance(obj, dict):
         return ["the result is not a JSON object"]
-    problems = [f"unexpected key {k!r}" for k in obj if k not in REQUIRED_KEYS and k != "blocked_reason"]
+    problems = [f"unexpected key {k!r}" for k in obj
+                if k not in REQUIRED_KEYS and k not in ("blocked_reason", "requirement_map")]
     problems += [f"missing key {k!r}" for k in REQUIRED_KEYS if k not in obj]
     if obj.get("status") not in RESULT_STATUSES:
         problems.append("status must be DONE, BLOCKED or FAILED")
@@ -341,6 +346,12 @@ def validate_result(obj: Any) -> list[str]:
         value = obj.get(key, [])
         if not (isinstance(value, list) and all(isinstance(x, str) for x in value)):
             problems.append(f"{key} must be a list of strings")
+    rmap = obj.get("requirement_map", [])
+    if not (isinstance(rmap, list) and all(
+            isinstance(e, dict) and isinstance(e.get("id"), str)
+            and all(isinstance(e.get(k), list) and all(isinstance(x, str) for x in e.get(k)) for k in ("files", "tests"))
+            for e in rmap)):
+        problems.append("requirement_map entries need an id and lists of files and tests")
     if obj.get("status") == "BLOCKED" and not str(obj.get("blocked_reason", "")).strip():
         problems.append("status BLOCKED needs blocked_reason")
     return problems

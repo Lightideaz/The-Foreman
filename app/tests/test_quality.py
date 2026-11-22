@@ -142,3 +142,52 @@ class LessonsTests(RoomCase):
         (self.room / "LESSONS.md").write_text("# Lessons\n<!-- a\nmulti-line comment -->\n\n* one\ntwo\n- one\n",
                                              encoding="utf-8")
         self.assertEqual(lessons.read(self.room), ["one", "two"])
+
+
+class RequirementMapTests(unittest.TestCase):
+    def test_ids_come_from_the_requirements_section(self):
+        from connect_room import reqmap
+        body = "## Goal\nSee R7 elsewhere\n## Requirements\n- R1 greet\n- R2 farewell (like R1)\n- R10 log\n## Do not\nR3\n"
+        self.assertEqual(reqmap.requirement_ids(body), ["R1", "R2", "R10"])
+        self.assertEqual(reqmap.requirement_ids("## Goal\nno numbers, PR12 and R2D2 do not count\n"), [])
+        self.assertEqual(reqmap.requirement_ids("Do R1 and R2.\n"), ["R1", "R2"])
+
+    def test_check(self):
+        from connect_room import reqmap
+        out = reqmap.check(["R1", "R2"], [{"id": "R1", "files": ["a.js"], "tests": ["adds"]}],
+                           ["a.js"], "test('adds', ...)")
+        self.assertEqual(out["rows"][0]["check"], "ok")
+        self.assertEqual(out["gaps"], ["R2: not mapped"])
+
+
+class RequirementMapRound(RoomCase):
+    def test_round_checks_the_map_against_the_diff(self):
+        state_dir = self.root / "agent-state"
+        tid = self.new_task()
+        task_md = self.room / "tasks" / tid / "task.md"
+        task_md.write_text(task_md.read_text(encoding="utf-8")
+                           + "\n## Requirements\n- R1 greet by name\n- R2 say goodbye\n- R3 log it\n", encoding="utf-8")
+        code, _, err = self.dispatch(tid, "reqmap", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, err)
+        import json
+        prompt = json.loads((state_dir / "argv.json").read_text(encoding="utf-8"))["prompt"]
+        self.assertIn("requirement_map, give one entry per requirement (R1, R2, R3)", prompt)
+        run = read_run(self.room, tid)
+        self.assertEqual(run["result_status"], "VALID")
+        rmap = run["requirement_map"]
+        self.assertEqual([r["check"] for r in rmap["rows"]][0], "ok")
+        gaps = "\n".join(rmap["gaps"])
+        self.assertIn("R2: files not changed in this task: src/other.js", gaps)
+        self.assertIn("R2: test names not found in the diff: a test nobody wrote", gaps)
+        self.assertIn("R3: not mapped", gaps)
+        self.assertIn("R9: mapped, but the task has no such requirement", gaps)
+        self.assertIn("REQUIREMENT_MAP_GAPS", run["warnings"])
+        brief = (self.room / "tasks" / tid / "rounds" / "1" / "review.md").read_text(encoding="utf-8")
+        self.assertIn("| R1 | src/greet.js, src/greet.test.js | greets the user by name | ok |", brief)
+
+    def test_no_numbered_requirements_means_no_map(self):
+        tid = self.new_task()
+        self.dispatch(tid, "done_ok")
+        run = read_run(self.room, tid)
+        self.assertIsNone(run["requirement_map"])
+        self.assertNotIn("REQUIREMENT_MAP_GAPS", run["warnings"])

@@ -31,6 +31,20 @@
       }
     },
     "blocked_reason": { "type": "string" },
+    "requirement_map": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "files", "tests"],
+        "properties": {
+          "id": { "type": "string" },
+          "files": { "type": "array", "items": { "type": "string" } },
+          "tests": { "type": "array", "items": { "type": "string" } },
+          "note": { "type": "string" }
+        }
+      }
+    },
     "questions": { "type": "array", "items": { "type": "string" } },
     "open_issues": { "type": "array", "items": { "type": "string" } }
   }

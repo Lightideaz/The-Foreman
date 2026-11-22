@@ -10,7 +10,8 @@ import time
 import traceback
 from pathlib import Path
 
-from . import __version__, agent, gitops, innerloop, lessons, lifecycle, proc, render, review, rounds, store, verify
+from . import (__version__, agent, gitops, innerloop, lessons, lifecycle, proc, render, reqmap, review, rounds,
+               store, verify)
 from .errors import ConfigError, Refused
 from .state import Room, transition
 
@@ -82,18 +83,19 @@ def _prepare(room: Room, tid: str) -> dict:
             raise Refused(f"write the feedback in {fb} before dispatching round {n}")
         previous = _previous_summary(room, tid, n - 1)
     known_pitfalls = lessons.read(room.dir)
+    req_ids = reqmap.requirement_ids(body)
     continuation = task.get("continuation") if (task.get("continuation") or {}).get("round") == n else None
     prompt = agent.build_prompt(store.read_text(PREAMBLE_PATH), tid, n, branch, meta, body, verify_cmds,
                                 settings["permissions"]["allow"], feedback, previous, model,
                                 fan_out=cfg["agent"]["fan_out"], continuation=continuation,
-                                lessons=known_pitfalls)
+                                lessons=known_pitfalls, requirement_ids=req_ids)
     limit = cfg["agent"]["max_prompt_chars"]
     if len(prompt) > limit:
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "
                       "Shorten the task or point to repo files instead of pasting them")
     model_source = "task" if meta.get("model") else ("room" if cfg["agent"]["model"] else "default")
     return {"task": task, "meta": meta, "n": n, "branch": branch, "base_branch": base_branch,
-            "continuation": continuation, "lessons": known_pitfalls,
+            "continuation": continuation, "lessons": known_pitfalls, "requirement_ids": req_ids,
             "conversation": continuation["conversation_id"] if continuation else None,
             "model": meta.get("model") or cfg["agent"]["model"], "model_source": model_source,
             "effort": meta.get("effort") or cfg["agent"]["effort"],
@@ -264,6 +266,16 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         if marker.exists() and inner.get("stopped_because") == "stopped":
             stop_reason = store.read_text(marker).strip() or "stop requested"
             marker.unlink()
+    req_map = None
+    if c["requirement_ids"] and data is not None:
+        base_sha, head_now = task.get("base_sha"), gitops.rev(repo)
+        added = reqmap.added_lines(repo, base_sha, head_now) if base_sha else ""
+        changed = [f["path"] for f in gitops.changed_files(repo, base_sha)] if base_sha else []
+        req_map = reqmap.check(c["requirement_ids"], data.get("requirement_map"), changed, added)
+        if req_map["gaps"]:
+            warnings.append("REQUIREMENT_MAP_GAPS")
+    elif c["requirement_ids"]:
+        req_map = {"ids": c["requirement_ids"], "rows": [], "gaps": ["no valid result, so no map"]}
     evidence = verify.agent_evidence(c["verify_cmds"], parsed)
     room_run = cfg["verify"]["room_run"]
     room_results = []
@@ -306,6 +318,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         "git": git_part["git"], "checks": git_part["checks"], "verify": verify_part,
         "claim_mismatches": mismatches, "warnings": warnings, "notices": notices,
         "continuation": c["continuation"], "inner_loop": inner, "lessons_count": len(c["lessons"]),
+        "requirement_map": req_map,
         "result_summary": (data or {}).get("summary", ""),
         "open_issues_count": len((data or {}).get("open_issues", [])),
         "questions_count": len((data or {}).get("questions", [])),

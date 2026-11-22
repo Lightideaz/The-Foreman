@@ -343,6 +343,14 @@ Gemini's final answer must be one JSON object that matches `templates/result.sch
 | `blocked_reason` | Required when `BLOCKED` |
 | `questions[]` | Questions for Claude |
 | `open_issues[]` | Known gaps or risks |
+| `requirement_map[]` | Optional. `{id, files[], tests[], note}` per numbered requirement (below) |
+
+**Requirement map** (`reqmap.py`, 1.4). When the task's `## Requirements` section (or, without one, its body) numbers requirements `R1`, `R2`…, the prompt metadata asks for one `requirement_map` entry per id. After the round (after the inner loop, on the final answer) The Foreman checks, mechanically:
+- every id is mapped, and no mapped id is unknown;
+- every mapped file changed in the task (`base_sha` to the working tree);
+- at least one test is named, and every named test appears in an **added** line of the task's diff.
+
+`run.json` gains `requirement_map: {ids, rows: [{id, files, tests, check}], gaps: [...]}` (null when the task has no R-numbers), any gap is warning `REQUIREMENT_MAP_GAPS`, and the review brief shows the map as a table. It checks that the evidence exists, not that a test is good.
 
 **Extraction and validation:**
 - The result is the `structured_output` object of the final `result` event (F11). It is absent when a permission check aborted the run (F2). Extraction is isolated in one function, `agent.extract_result()`.
@@ -457,6 +465,8 @@ Environment and timeout failures are never re-run. The verify block (and each `v
 **Warnings and notices** (as implemented):
 - **Warnings affect the verdict:** `FAN_OUT_USED`, `AGENT_ERROR`, `AGENT_SETTINGS_REJECTED`, `DENIED_BY_RULE`, `CLAIM_MISMATCH`, `AGENT_COMMITTED`, `NO_SCOPE`, `SCOPE_VIOLATION`, `PROTECTED_PATH`, `SENSITIVE_FILES`, `SNAPSHOT_FAILED`, `VERIFY_SKIPPED`, `RECOVERED`, `ROOM_ERROR`.
 - **`CLAIM_MISMATCH`** means Gemini says a command passed, but the activity log shows it was not run, was refused, or exited non-zero.
+- **`REQUIREMENT_MAP_GAPS`** (warning): the requirement map is incomplete or names files or tests the diff does not contain.
+- **`CONTAINER_VERIFY_FAILED`**, **`TESTS_CHANGED_IN_LOOP`** (warnings): see §15.9.
 - **`FLAKY_VERIFY`** (warning): a verify command passed only on a re-run.
 - **`QUOTA_EXHAUSTED`** (warning): the final attempt ended on a quota or rate-limit message.
 - **Notices are information only** and do not affect the verdict:
@@ -857,6 +867,12 @@ Rules — not optional:
                                         "outcome": { "type": "string", "enum": ["passed", "failed", "denied", "not_run"] },
                                         "note":    { "type": "string" } } } },
     "blocked_reason": { "type": "string" },
+    "requirement_map": { "type": "array", "items": { "type": "object", "additionalProperties": false,
+                        "required": ["id", "files", "tests"],
+                        "properties": { "id": { "type": "string" },
+                                        "files": { "type": "array", "items": { "type": "string" } },
+                                        "tests": { "type": "array", "items": { "type": "string" } },
+                                        "note":  { "type": "string" } } } },
     "questions":      { "type": "array", "items": { "type": "string" } },
     "open_issues":    { "type": "array", "items": { "type": "string" } }
   }
