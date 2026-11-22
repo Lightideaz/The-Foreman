@@ -10,7 +10,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import __version__, agent, gitops, innerloop, lifecycle, proc, render, review, rounds, store, verify
+from . import __version__, agent, gitops, innerloop, lessons, lifecycle, proc, render, review, rounds, store, verify
 from .errors import ConfigError, Refused
 from .state import Room, transition
 
@@ -81,17 +81,19 @@ def _prepare(room: Room, tid: str) -> dict:
         if not feedback.strip() or feedback.strip() == store.read_text(lifecycle.FEEDBACK_TEMPLATE).strip():
             raise Refused(f"write the feedback in {fb} before dispatching round {n}")
         previous = _previous_summary(room, tid, n - 1)
+    known_pitfalls = lessons.read(room.dir)
     continuation = task.get("continuation") if (task.get("continuation") or {}).get("round") == n else None
     prompt = agent.build_prompt(store.read_text(PREAMBLE_PATH), tid, n, branch, meta, body, verify_cmds,
                                 settings["permissions"]["allow"], feedback, previous, model,
-                                fan_out=cfg["agent"]["fan_out"], continuation=continuation)
+                                fan_out=cfg["agent"]["fan_out"], continuation=continuation,
+                                lessons=known_pitfalls)
     limit = cfg["agent"]["max_prompt_chars"]
     if len(prompt) > limit:
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "
                       "Shorten the task or point to repo files instead of pasting them")
     model_source = "task" if meta.get("model") else ("room" if cfg["agent"]["model"] else "default")
     return {"task": task, "meta": meta, "n": n, "branch": branch, "base_branch": base_branch,
-            "continuation": continuation,
+            "continuation": continuation, "lessons": known_pitfalls,
             "conversation": continuation["conversation_id"] if continuation else None,
             "model": meta.get("model") or cfg["agent"]["model"], "model_source": model_source,
             "effort": meta.get("effort") or cfg["agent"]["effort"],
@@ -303,7 +305,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
                      "fan_out": parsed["fan_out"]},
         "git": git_part["git"], "checks": git_part["checks"], "verify": verify_part,
         "claim_mismatches": mismatches, "warnings": warnings, "notices": notices,
-        "continuation": c["continuation"], "inner_loop": inner,
+        "continuation": c["continuation"], "inner_loop": inner, "lessons_count": len(c["lessons"]),
         "result_summary": (data or {}).get("summary", ""),
         "open_issues_count": len((data or {}).get("open_issues", [])),
         "questions_count": len((data or {}).get("questions", [])),

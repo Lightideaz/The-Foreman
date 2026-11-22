@@ -108,3 +108,37 @@ class VerifyClassification(RoomCase):
                          .read_text(encoding="utf-8"))
         self.assertEqual(rec["failure_class"], "code")
         self.assertEqual(rec["commands"][0]["reruns"][0]["exit_code"], 1)
+
+
+class LessonsTests(RoomCase):
+    def test_lessons_are_added_listed_and_injected(self):
+        code, out, _ = self.cli("lesson", "list")
+        self.assertIn("no lessons yet", out)
+        code, out, err = self.cli("lesson", "add", "  Use the shared error codes,   never literal strings ")
+        self.assertEqual(code, 0, err)
+        self.assertIn("1 lesson(s)", out)
+        code, out, _ = self.cli("lesson", "add", "Use the shared error codes, never literal strings")
+        self.assertIn("already there", out)
+        self.cli("lesson", "add", "Every list query filters by workspace")
+        self.assertEqual(self.cli("lesson", "add", "")[0], 2)
+        code, out, _ = self.cli("lesson", "list")
+        self.assertIn("2. Every list query filters by workspace", out)
+        text = (self.room / "LESSONS.md").read_text(encoding="utf-8")
+        self.assertIn("- Use the shared error codes, never literal strings\n", text)
+        state_dir = self.root / "agent-state"
+        tid = self.new_task()
+        code, _, err = self.dispatch(tid, "done_ok", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, err)
+        import json
+        prompt = json.loads((state_dir / "argv.json").read_text(encoding="utf-8"))["prompt"]
+        self.assertIn("## Known pitfalls in this project", prompt)
+        self.assertIn("- Every list query filters by workspace", prompt)
+        self.assertLess(prompt.index("## Task"), prompt.index("## Known pitfalls"))
+        self.assertEqual(read_run(self.room, tid)["lessons_count"], 2)
+        self.assertIn("lesson_added", (self.room / "events.jsonl").read_text(encoding="utf-8"))
+
+    def test_comments_and_headings_are_ignored(self):
+        from connect_room import lessons
+        (self.room / "LESSONS.md").write_text("# Lessons\n<!-- a\nmulti-line comment -->\n\n* one\ntwo\n- one\n",
+                                             encoding="utf-8")
+        self.assertEqual(lessons.read(self.room), ["one", "two"])

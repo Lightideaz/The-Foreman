@@ -12,7 +12,7 @@ import traceback
 import urllib.parse
 from pathlib import Path
 
-from . import __version__, agent, config, container, dispatch, gitops, lifecycle, lock, proc, render, store
+from . import __version__, agent, config, container, dispatch, gitops, lessons, lifecycle, lock, proc, render, store
 from .errors import RoomError, UsageError, Refused
 from .state import Room, new_room_state, resolve_room_dir
 
@@ -76,6 +76,9 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("pause", help="block new dispatches")
     s.add_argument("reason", nargs="?", default="")
     sub.add_parser("unpause", help="allow dispatches again")
+    s = sub.add_parser("lesson", help="the room's known pitfalls, added to every executor prompt")
+    s.add_argument("action", choices=["add", "list"])
+    s.add_argument("text", nargs="?", default="")
     s = sub.add_parser("doctor", help="check the room, repo, agent and environment")
     s.add_argument("--json", action="store_true", help="results with a fix hint each")
     return p
@@ -603,6 +606,17 @@ def _rework(room: Room, args: argparse.Namespace) -> list[str]:
     return [f"{args.task} is ready for rework: write {path}, then run: dispatch {args.task}"]
 
 
+def _lesson(room: Room, args: argparse.Namespace) -> list[str]:
+    if args.action == "list":
+        items = lessons.read(room.dir)
+        return [f"{i}. {x}" for i, x in enumerate(items, 1)] or ["no lessons yet: lesson add \"<pitfall>\""]
+    added, count = lessons.add(room.dir, args.text)
+    if added:
+        room.event("lesson_added", text=" ".join(args.text.split())[:300])
+    return [("lesson added" if added else "that lesson is already there")
+            + f"; {count} lesson(s) go into every prompt ({room.dir / lessons.FILE})"]
+
+
 COMMANDS = {
     "status": cmd_status,
     "show": cmd_show,
@@ -615,4 +629,5 @@ COMMANDS = {
     "stop": lambda room, a: lifecycle.stop(room, a.reason),
     "pause": lambda room, a: lifecycle.pause(room, a.reason),
     "unpause": lambda room, a: lifecycle.unpause(room),
+    "lesson": _lesson,
 }

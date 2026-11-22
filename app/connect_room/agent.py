@@ -112,7 +112,7 @@ SANDBOX_COMMANDS_TEXT = [
 def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict, body: str,
                  verify_cmds: list[str], allow_rules: list[str], feedback: str | None = None,
                  previous: str | None = None, model: str = "sandbox", fan_out: bool = False,
-                 continuation: dict | None = None) -> str:
+                 continuation: dict | None = None, lessons: list[str] | None = None) -> str:
     allowed = meta.get("allowed_paths") or []
     lines = [
         "## Task metadata",
@@ -140,6 +140,9 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
         parts = [head, "\n".join(lines)]
     else:
         parts = [preamble.strip(), "\n".join(lines), "## Task\n\n" + body.strip()]
+    if lessons:  # also on a continuation: a lesson may have been added since the round started
+        parts.append("## Known pitfalls in this project (from earlier tasks; avoid them)\n\n"
+                     + "\n".join(f"- {x}" for x in lessons))
     if previous:
         parts.append("## Previous round (facts recorded by The Foreman)\n\n" + previous.strip())
     if feedback:

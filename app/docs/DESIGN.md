@@ -154,6 +154,7 @@ rooms\<room-name>\          e.g. rooms\my-app\
   STOP_REQUESTED            transient marker written by `stop`
   PAUSE                     exists = no new dispatch (the user may create it by hand)
   HANDOFF.md                Claude's milestone handoff notes (optional)
+  LESSONS.md                known pitfalls, one per line; added to every prompt (`lesson add`)
   tasks\T-0007\
     task.md                 written by Claude (§5)
     task-state.json         lifecycle — written only by room.py
@@ -291,6 +292,7 @@ The task id comes from the folder name (`T-0007`) and is not repeated in the fro
 2. A metadata block: task id, round, branch, allowed paths, verification commands, and **"Commands you may run"**, the exact allowed commands in plain form, one per line.
 3. The task body.
 4. For round 2 and later: `feedback.md` plus a summary of the previous round's result.
+5. **Known pitfalls:** every line of the room's `LESSONS.md` (headings, comments and blank lines skipped), under "Known pitfalls in this project". Also on a `--continue` round, since a lesson may have been added in between. `run.json` records `lessons_count`. The manager adds one with `room.py lesson add "<text>"` (one line, ≤ 300 characters, duplicates ignored, event `lesson_added`) when it has fixed the same kind of executor mistake twice; `lesson list` prints them. The lines count towards `max_prompt_chars`.
 
 **Prompt length:**
 - The prompt is passed as the `-p` argument.
@@ -535,6 +537,7 @@ This produces one commit per task. Each project's commit-message convention for 
 | `accept T -m ".."` | Squash-merge into the base branch | yes | 0, 3, 4 |
 | `reject T` | Close without merging | yes | 0, 3, 4 |
 | `stop` | Kill the running round | no | 0, 3 |
+| `lesson add "<text>"` / `lesson list` | Add to or list the room's known pitfalls | no | 0, 2 |
 | `pause ["reason"]` / `unpause` | Create or remove `PAUSE` (does not affect a running round) | no | 0 |
 | `doctor` | Check Python, git, repo, agent path and version, config, lock, orphan processes | no | 0, 2 |
 
