@@ -241,11 +241,14 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     room_run = cfg["verify"]["room_run"]
     room_results = []
     if eligible and room_run == "after_round" and c["verify_cmds"]:
-        room_results = verify.run_room(c["verify_cmds"], repo, cfg["verify"]["timeout_minutes"], rdir)
+        room_results = verify.run_room(c["verify_cmds"], repo, cfg["verify"]["timeout_minutes"], rdir,
+                                       rerun_failed=cfg["verify"]["rerun_failed"])
     verify_part = verify.combine(c["verify_cmds"], evidence, room_results, eligible, room_run)
     verify_part["head"] = gitops.rev(repo)
     if not c["verify_cmds"]:
         warnings.append("VERIFY_SKIPPED")
+    if verify_part.get("failure_classes", {}).get("flaky"):
+        warnings.append("FLAKY_VERIFY")
     ready = (run_status == "COMPLETED" and res["status"] == "VALID" and agent_status == "DONE"
              and git_part["git"]["snapshot"] in ("COMMITTED", "NO_CHANGES")
              and verify_part["status"] in ("PASSED", "AWAITING_ROOM_RUN") and not warnings)

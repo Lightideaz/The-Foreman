@@ -226,6 +226,7 @@ fan_out          = false     # true: subagents and workflows are accepted (FAN_O
 default_commands = ["pnpm run typecheck", "pnpm run test"]
 timeout_minutes  = 15
 room_run         = "after_review"   # when room.py runs these itself: after_review | after_round | never (§8)
+rerun_failed     = 1                # 0–3: re-run a code-class failure unchanged; a later pass is "flaky"
 
 [policy]
 max_rounds           = 3
@@ -418,6 +419,17 @@ dispatch T
 
 **If agy writes its own side files into the repo** (acceptance test A1, question 7), they are excluded through the repo's local `.git/info/exclude`, with the user's approval. They are never committed, and no tracked `.gitignore` is changed for them.
 
+**Failure classification** (`classify.py`). Every room-run verify command that fails gets a `failure_class`, with the deciding log line as `failure_evidence`:
+
+| Class | Decided by | Meaning for the manager |
+|-------|-----------|-------------------------|
+| `environment` | exit 127 / 9009, or a log line such as `ECONNREFUSED`, `ENOTFOUND`, `EADDRINUSE`, `is not recognized as an internal or external command`, `command not found`, `could not connect to server`, `database … does not exist`, `no space left on device` | Fix the machine or its services; a rework will not help |
+| `timeout` | the command hit `verify.timeout_minutes` | Slow or hanging tests |
+| `code` | any other failure | Rework with the failing output |
+| `flaky` | a `code` failure that passed when run again unchanged (`verify.rerun_failed` times at most) | The row counts as passed (`room_exit_code` 0, `first_exit_code` kept, `reruns[]` logged), and warning `FLAKY_VERIFY` asks for a look |
+
+Environment and timeout failures are never re-run. The verify block (and each `verify-manual-*.json`) gains `failure_class` (the dominant class: environment > timeout > code > flaky) and `failure_classes` (counts). The summary prints `[FAIL env]`, `[FAIL code]`, `[FAIL timeout]` or `[ok flaky]`.
+
 **`verdict_hint`** in `run.json`:
 - `READY_FOR_REVIEW` only when every one of these holds:
   - run `COMPLETED`, result `VALID`, agent `DONE`;
@@ -430,6 +442,7 @@ dispatch T
 **Warnings and notices** (as implemented):
 - **Warnings affect the verdict:** `FAN_OUT_USED`, `AGENT_ERROR`, `AGENT_SETTINGS_REJECTED`, `DENIED_BY_RULE`, `CLAIM_MISMATCH`, `AGENT_COMMITTED`, `NO_SCOPE`, `SCOPE_VIOLATION`, `PROTECTED_PATH`, `SENSITIVE_FILES`, `SNAPSHOT_FAILED`, `VERIFY_SKIPPED`, `RECOVERED`, `ROOM_ERROR`.
 - **`CLAIM_MISMATCH`** means Gemini says a command passed, but the activity log shows it was not run, was refused, or exited non-zero.
+- **`FLAKY_VERIFY`** (warning): a verify command passed only on a re-run.
 - **`QUOTA_EXHAUSTED`** (warning): the final attempt ended on a quota or rate-limit message.
 - **Notices are information only** and do not affect the verdict:
   - `MODEL_FALLBACK (<task model> -> <room model>)`.

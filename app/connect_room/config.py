@@ -52,6 +52,7 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "default_commands": (list, []),
         "timeout_minutes": (_NUM, 15),
         "room_run": (str, "after_review"),
+        "rerun_failed": (int, 1),
     },
     "policy": {
         "max_rounds": (int, 3),
@@ -142,6 +143,8 @@ def _check_values(cfg: dict, where: str) -> None:
             raise ConfigError(f"{where}: project.{key} must not be empty")
     if not cfg["agent"]["command"].strip():
         raise ConfigError(f"{where}: agent.command must not be empty")
+    if cfg["verify"]["rerun_failed"] < 0 or cfg["verify"]["rerun_failed"] > 3:
+        raise ConfigError(f"{where}: verify.rerun_failed must be between 0 and 3")
     for section, key in (("agent", "timeout_minutes"), ("verify", "timeout_minutes"),
                          ("agent", "max_prompt_chars"), ("policy", "max_rounds")):
         if cfg[section][key] <= 0:

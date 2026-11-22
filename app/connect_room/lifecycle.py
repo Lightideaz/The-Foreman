@@ -5,7 +5,7 @@ import contextlib
 import time
 from pathlib import Path
 
-from . import __version__, agent, gitops, lock, proc, rounds, store, verify
+from . import __version__, agent, gitops, lock, proc, render, rounds, store, verify
 from .config import toml_str
 from .errors import Refused, UsageError
 from .state import Room, transition
@@ -249,15 +249,18 @@ def manual_verify(room: Room, tid: str) -> list[str]:
         gitops.settle_stat_dirty(room.repo)
         head, clean = gitops.rev(room.repo), not gitops.dirty_entries(room.repo)
         results = verify.run_room(cmds, room.repo, room.config["verify"]["timeout_minutes"], rdir,
-                                  prefix=f"verify-manual-{k}")
+                                  prefix=f"verify-manual-{k}", rerun_failed=room.config["verify"]["rerun_failed"])
         ok = all(r["room_exit_code"] == 0 and not r["timed_out"] for r in results)
         status = "PASSED" if ok else "FAILED"
         store.write_json(rdir / f"verify-manual-{k}.json", {
-            "ts": store.now_iso(), "head": head, "tree_clean": clean, "status": status, "commands": results})
+            "ts": store.now_iso(), "head": head, "tree_clean": clean, "status": status, "commands": results,
+            **verify.failure_summary(results)})
         room.event("manual_verify", tid, n, status=status, head=head, tree_clean=clean)
     lines = [f"{tid} manual verify #{k}: {status}" + ("" if clean else " (tree was dirty: does not count for accept)")]
-    lines += [f"  [{'ok' if r['room_exit_code'] == 0 and not r['timed_out'] else 'FAIL'}] {r['command']}"
-              f" (exit {r['room_exit_code']}, {r['duration_s']}s, log {r['log']})" for r in results]
+    lines += [f"  [{render.verify_tag(r)}] {r['command']}"
+              f" (exit {r['room_exit_code']}, {r['duration_s']}s, log {r['log']})"
+              + (f" - {r['failure_evidence']}" if r.get("failure_evidence") and r.get("failure_class") != "flaky" else "")
+              for r in results]
     if ok and clean:
         lines.append(f"next: accept {tid} -m \"<message>\"")
     return lines
