@@ -28,6 +28,8 @@ WARNING_TEXT = {
     "FAN_OUT_USED": "the executor used subagents or workflows, whose actions are not in the stream",
     "QUOTA_EXHAUSTED": "the executor's model ran out of quota",
     "FLAKY_VERIFY": "a verify command passed only when run again",
+    "CONTAINER_VERIFY_FAILED": "the inner loop ended without a passing container verify",
+    "TESTS_CHANGED_IN_LOOP": "a fix iteration changed a test file: check it did not weaken the test",
     "REQUIREMENT_MAP_GAPS": "the requirement map is incomplete or names tests the diff does not contain",
 }
 
@@ -138,6 +140,19 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
              + (f" (fell back from {agent['model_fallback'].get('from')})" if agent.get("model_fallback") else "")
              + (f" | continues round {run['continuation']['of_round']}" if run.get("continuation") else "")
              + f" | {run.get('duration_s', '-')}s", ""]
+
+    loop = run.get("inner_loop")
+    if loop:
+        fixes = [i for i in loop.get("iterations") or [] if i.get("k")]
+        final = loop.get("final") or {}
+        lines += [f"- Inner loop: {len(fixes)} fix iteration(s), stopped: **{loop.get('stopped_because')}**"
+                  + (f", container verify {final.get('status')}" if final else "")
+                  + (f" ({final['failure_class']})" if final.get("failure_class") else ""), ""]
+        for it in fixes:
+            files = ", ".join(f["path"] for f in it.get("files") or []) or "no files"
+            lines.append(f"  - fix {it['k']}: {files}" + (f" - {', '.join(it['warnings'])}" if it.get("warnings") else ""))
+        if fixes:
+            lines.append("")
 
     reqs = _section(body, ("requirements",))
     crit = _section(body, ("acceptance criteria",))

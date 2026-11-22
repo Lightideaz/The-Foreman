@@ -10,7 +10,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import __version__, agent, gitops, lifecycle, proc, render, review, rounds, store, verify
+from . import __version__, agent, gitops, innerloop, lifecycle, proc, render, review, rounds, store, verify
 from .errors import ConfigError, Refused
 from .state import Room, transition
 
@@ -235,9 +235,34 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     mismatches = verify.claim_mismatches(data.get("commands_run", []) if data else [], parsed["commands"])
     if mismatches:
         warnings.append("CLAIM_MISMATCH")
-    evidence = verify.agent_evidence(c["verify_cmds"], parsed)
     eligible = (run_status == "COMPLETED" and agent_status == "DONE"
                 and git_part["git"]["snapshot"] in ("COMMITTED", "NO_CHANGES"))
+    inner = None
+    if cfg["verify"]["inner_loop"] and c["verify_cmds"]:
+        last_conv = envelope.get("conversation_id") or parsed["conversation_id"] or conversation
+
+        def launch(fix_prompt, conv, minutes, out_p, err_p):
+            argv = agent.build_argv({**acfg, "model": model, "effort": effort}, fix_prompt, SCHEMA_PATH,
+                                    settings_path, minutes, conv)
+            return _attempt(room, tid, n, argv, env, out_p, err_p, marker,
+                            time.monotonic() + minutes * 60 + min(90.0, 15.0 * minutes))
+
+        inner, last = innerloop.run(room, c, launch, last_conv, warnings, eligible)
+        if last:  # the round's answer and evidence are now the last fix iteration's
+            parsed, res = last["parsed"], last["res"]
+            envelope = parsed["result"] or {}
+            data = res["data"] if res["status"] == "VALID" else None
+            agent_status = data.get("status") if data else None
+            mismatches = verify.claim_mismatches(data.get("commands_run", []) if data else [], parsed["commands"])
+            warnings += [w for w in last["warnings"] + rounds.refresh(room, task, head_before,
+                         c["meta"].get("allowed_paths") or [], git_part) if w not in warnings]
+            eligible = eligible and agent_status == "DONE"
+        if inner.get("final", {}).get("status") == "FAILED":
+            warnings.append("CONTAINER_VERIFY_FAILED")
+        if marker.exists() and inner.get("stopped_because") == "stopped":
+            stop_reason = store.read_text(marker).strip() or "stop requested"
+            marker.unlink()
+    evidence = verify.agent_evidence(c["verify_cmds"], parsed)
     room_run = cfg["verify"]["room_run"]
     room_results = []
     if eligible and room_run == "after_round" and c["verify_cmds"]:
@@ -245,6 +270,8 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
                                        rerun_failed=cfg["verify"]["rerun_failed"])
     verify_part = verify.combine(c["verify_cmds"], evidence, room_results, eligible, room_run)
     verify_part["head"] = gitops.rev(repo)
+    if inner and inner.get("final"):
+        verify_part["container"] = inner["final"]  # evidence only: the accept gate still needs a host pass
     if not c["verify_cmds"]:
         warnings.append("VERIFY_SKIPPED")
     if verify_part.get("failure_classes", {}).get("flaky"):
@@ -276,7 +303,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
                      "fan_out": parsed["fan_out"]},
         "git": git_part["git"], "checks": git_part["checks"], "verify": verify_part,
         "claim_mismatches": mismatches, "warnings": warnings, "notices": notices,
-        "continuation": c["continuation"],
+        "continuation": c["continuation"], "inner_loop": inner,
         "result_summary": (data or {}).get("summary", ""),
         "open_issues_count": len((data or {}).get("open_issues", [])),
         "questions_count": len((data or {}).get("questions", [])),

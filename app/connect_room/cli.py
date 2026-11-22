@@ -12,7 +12,7 @@ import traceback
 import urllib.parse
 from pathlib import Path
 
-from . import __version__, agent, config, dispatch, gitops, lifecycle, lock, proc, render, store
+from . import __version__, agent, config, container, dispatch, gitops, lifecycle, lock, proc, render, store
 from .errors import RoomError, UsageError, Refused
 from .state import Room, new_room_state, resolve_room_dir
 
@@ -566,6 +566,15 @@ def doctor_results(room_dir: Path) -> list[dict]:
                 "Remove the saved grants for this folder in the Antigravity app's permission settings")
     else:
         res.add("OK", "grants", "Antigravity project entry has no permission grants")
+    if cfg["verify"]["inner_loop"]:
+        ct = cfg["container"]
+        res.add("OK" if container.pinned(ct["image"]) else "WARN", "container_image",
+                f"inner loop: up to {cfg['verify']['inner_loop']} fixes per round in {ct['image']}",
+                "" if container.pinned(ct["image"]) else "Pin container.image by digest (image@sha256:...) so the "
+                "loop always runs the image you checked")
+        if not shutil.which(ct["engine"]) and not Path(ct["engine"]).exists():
+            res.add("FAIL", "container_engine", f"container engine not found: {ct['engine']}",
+                    "Install and start Docker Desktop, or set verify.inner_loop = 0", LINKS["docker"])
     if not cfg["verify"]["default_commands"]:
         res.add("WARN", "verify_commands",
                 "verify.default_commands is empty: tasks without `verify` get no verification",

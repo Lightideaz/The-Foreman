@@ -151,6 +151,18 @@ def main(argv):
         em.step("invoke_subagent", {}, step_type="subagent")  # as agy 1.5.14 streams it (F27)
         em.write("src/greet.js", "// written by a worker\n")
         em.result(answer(commands=run_verify(em, cmds)))
+    elif scenario in ("fix_loop", "fix_loop_stuck", "fix_loop_edits_test"):
+        fixing = "## Fix iteration" in prompt
+        if not fixing:
+            em.write("src/greet.js", "// buggy\n")
+        elif scenario == "fix_loop":
+            em.write("src/greet.js", "// fixed\n")
+        elif scenario == "fix_loop_edits_test":
+            em.write("src/greet.test.js", "// fixed by editing the test\n")
+            em.write("src/greet.js", "// fixed\n")
+        else:
+            em.write("src/greet.js", "// tried again\n")
+        em.result(answer(summary="fix attempt" if fixing else "first try", commands=[]))
     elif scenario == "risky":
         em.write("src/greet.js", "// TODO handle errors\ntry { run() } catch (e) {}\n")
         em.write("src/greet.test.js", "it.skip('greets', () => {})\n")

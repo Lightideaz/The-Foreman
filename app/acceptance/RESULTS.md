@@ -201,3 +201,16 @@ Settings: `proceed-in-sandbox`, no allow rules, deny `run_workflow(*)`, `invoke_
   both **succeeded** with no approval; the subagent's own actions were not in the stream.
 - Verdict: tool-named deny rules are not a control. The Foreman passes `--disable-slash-commands`,
   forbids fan-out in the preamble and flags any fan-out step as warning `FAN_OUT_USED`.
+
+### X5 — container verify smoke test (2026-11-22, Docker Engine 29.9.3, images already local)
+Images: `postgres:16-alpine` (as the verify image, for its `sh`) and `redis:7-alpine` (as a service),
+both by digest with `--pull never`; nothing was pulled.
+- A passing and a failing command were classified `None` and `code`; `wget http://example.com` failed
+  with `--network none` and on the `--internal` services network.
+- The command ran as uid 1000. `docker cp` extracts as root, so the source tar is rewritten to the
+  container user and copied into `/` with `-a`; the workdir is then writable by the code (`--workdir`
+  is not used: the engine would create it as root).
+- With `--cap-drop ALL` the redis service exited (`setpriv: setresuid failed`): official images switch
+  users at start. Services therefore keep the default capabilities (still `no-new-privileges`, limits,
+  internal network only); task code keeps `--cap-drop ALL`. The service was then reachable by its name.
+- No container or network with the `foreman.room` label was left behind.

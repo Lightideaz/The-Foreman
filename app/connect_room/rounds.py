@@ -6,7 +6,7 @@ from .state import Room
 
 
 def capture(room: Room, task: dict, round_no: int, head_before: str, allowed: list[str],
-            title: str, run_status: str) -> dict:
+            title: str, run_status: str, label: str = "snapshot") -> dict:
     cfg, repo = room.config, room.repo
     policy = cfg["policy"]
     warnings: list[str] = []
@@ -27,7 +27,7 @@ def capture(room: Room, task: dict, round_no: int, head_before: str, allowed: li
     sensitive = checks.sensitive_files(files, policy["sensitive_patterns"], policy["sensitive_exceptions"])
 
     suffix = "" if run_status == "COMPLETED" else f" ({run_status.lower()})"
-    message = f"room({task['id']}): round {round_no} snapshot{suffix} - {title}"
+    message = f"room({task['id']}): round {round_no} {label}{suffix} - {title}"
     if sensitive:
         warnings.append("SENSITIVE_FILES")
         snap = {"outcome": "SKIPPED_SENSITIVE", "sha": None, "output": ""}
@@ -52,3 +52,29 @@ def capture(room: Room, task: dict, round_no: int, head_before: str, allowed: li
                    "sensitive_files": sensitive},
         "warnings": warnings,
     }
+
+
+def refresh(room: Room, task: dict, head_before: str, allowed: list[str], git_part: dict) -> list[str]:
+    """Recompute the round's files, checks and totals after inner-loop fix commits. Returns new warnings."""
+    cfg, repo = room.config, room.repo
+    policy = cfg["policy"]
+    files = gitops.changed_files(repo, head_before)
+    g = git_part["git"]
+    g["files"] = files
+    head = gitops.rev(repo)
+    if head != g.get("head_before") and g["snapshot"] == "NO_CHANGES":
+        g["snapshot"] = "COMMITTED"
+    g["snapshot_sha"] = head if g["snapshot"] == "COMMITTED" else g["snapshot_sha"]
+    base = task.get("base_sha")
+    if base:
+        g["insertions"], g["deletions"] = gitops.numstat(repo, base, head)
+    warnings = []
+    scope = checks.scope_violations(files, allowed)
+    if scope:
+        warnings.append("SCOPE_VIOLATION")
+    protected = checks.protected_touched(files, policy["protected_paths"])
+    if protected:
+        warnings.append("PROTECTED_PATH")
+    git_part["checks"]["scope_violations"] = scope or []
+    git_part["checks"]["protected_paths_touched"] = protected
+    return warnings

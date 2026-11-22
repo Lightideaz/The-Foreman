@@ -33,6 +33,9 @@ room_run         = "after_review"     # when The Foreman runs these itself (outs
                                       # after_review (Claude runs `verify` after reading the diff),
                                       # after_round (automatically), never (agent evidence only)
 rerun_failed     = 1                  # re-run a failing command (code failures only) to detect flaky tests
+inner_loop       = 0                  # 1-5: after a round, verify in [container] and let the executor fix
+                                      # code failures in the same conversation, up to this many times
+inner_loop_minutes = 30               # time budget for all fix iterations of one round
 
 [policy]
 max_rounds           = 3
@@ -40,3 +43,20 @@ protected_paths      = []
 sensitive_patterns   = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*.ppk", "*.keystore", "*.jks",
                         "id_rsa*", "id_ed25519*", "credentials.json"]
 sensitive_exceptions = [".env.example"]
+
+[container]                           # used only when verify.inner_loop > 0 (DESIGN.md section 15)
+engine      = "docker"
+image       = ""                      # your image with the toolchain and dependencies, pinned: name@sha256:...
+shell       = "sh"
+workdir     = "/work"
+user        = "1000:1000"             # never root
+memory      = "4g"
+cpus        = 2
+pids_limit  = 512
+deps_volume = ""                      # optional read-only volume with installed dependencies ...
+deps_path   = ""                      # ... and where to mount it, e.g. "/work/node_modules"
+env         = []                      # the only environment the container gets, e.g. ["CI=1"]
+# [[container.services]]              # e.g. a database on an internal network, reachable by its name
+# name  = "db"
+# image = "<image>@sha256:..."
+# env   = ["NAME=value"]

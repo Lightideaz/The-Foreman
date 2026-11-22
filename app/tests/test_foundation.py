@@ -80,7 +80,8 @@ class ProcTests(unittest.TestCase):
         self.assertFalse(proc.is_alive(grandchild))
 
     def test_package_never_uses_forbidden_calls(self):
-        forbidden = ["os.kill", "dangerously-skip-permissions", "--no-verify", '"--hard"', "'--hard'",
+        forbidden = ["os.kill", "dangerously-skip-permissions", "--no-verify", "--privileged", "docker.sock",
+                     '"--volume"', '"-v"', '"host"', "--publish", '"--hard"', "'--hard'",
                      '"clean"', "'clean'", '"auto"']
         for path in (TOOL_HOME / "connect_room").glob("*.py"):
             text = path.read_text(encoding="utf-8")

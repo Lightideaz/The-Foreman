@@ -699,7 +699,7 @@ This produces one commit per task. Each project's commit-message convention for 
 
 ---
 
-## 15. Executor inner loop (design for 1.4 — awaiting the owner's approval, not built yet)
+## 15. Executor inner loop (1.4; approved by the owner 2026-11-22)
 
 ### 15.1 Why
 The executor never sees a real test run: its sandbox has no network, no user profile and no services, so package managers and database tests fail there (§11). Today the manager (Claude) becomes the test runner: it runs `verify`, reads the failure, writes feedback and dispatches again, on its own quota. The inner loop moves that loop to the executor's quota: after a round, The Foreman runs the verify commands **inside a locked-down container**, and on **code** failures continues the same agy conversation with the failing output, up to N times, before the manager is involved.
@@ -781,12 +781,23 @@ Assets: the user's Windows account and files (credentials, SSH keys, browser dat
 | T11 | Dependency install scripts | Run only by `container prepare`, user-triggered, on the base branch's reviewed lockfile, in a container | Same trust as a developer installing dependencies |
 
 ### 15.7 Records (additive)
-`run.json` gains `inner_loop: {max, budget_minutes, iterations: [{k, verify: {status, failure_class, failure_classes, commands}, agent: {exit_code, conversation_id, model, duration_s, usage}, snapshot_sha, files, warnings}], stopped_because, container: {image, network}}`. When the loop ends with a pass, `verify` gets `source: "container"` and `head` = the last snapshot.
+`run.json` gains `inner_loop` (null when the room has no loop): `{max, budget_minutes, container: {image, network: "none"|"internal", image_pinned}, iterations: [{k, verify: {status, head, failure_class, failure_classes, commands}, agent: null for k = 0, else {run_status, exit_code, conversation_id, result_status, agent_status, duration_s, usage, summary}, snapshot_sha, files, warnings}], stopped_because: passed|environment|max_iterations|budget|no_progress|stopped|agent|checks|not_eligible, not_eligible_because?, final: {status, head, failure_class}}`. `verify.container` repeats `final`; `verify.status` and `verify.source` keep their meaning (host evidence).
 
-### 15.8 Open decisions for the owner
-1. **Accept gate:** may a container pass of exactly the branch head satisfy the verify gate (no host `verify T` needed), or must the host run stay mandatory?
-2. **Dependencies:** `deps_volume` filled by `container prepare` (above), or an image the owner builds with dependencies baked in (simpler, no network step in The Foreman at all)?
-3. **Defaults:** `inner_loop = 2`, `inner_loop_minutes = 30` for rooms that opt in?
+### 15.8 Decisions (conservative defaults, 2026-11-22)
+1. **Accept gate unchanged.** A container pass is recorded as `verify.container` and in the review brief, but the gate still needs a host pass of the branch head (`verify T` or `room_run = "after_round"`). The host run happens after the loop, so it checks the final head.
+2. **Dependencies come from the owner's image**, optionally plus a read-only volume the owner fills (`deps_volume`, `deps_path`). The Foreman has no network step at all: **no `container prepare` command was built**, and §15.5 item 5 applies only to pulling, which the owner does by hand.
+3. **Off by default:** `inner_loop = 0`; a room opts in with 1–5. `inner_loop_minutes = 30`.
+
+### 15.9 As built
+- `container.py` runs each verify command in a fresh container: `git archive` of the commit, rewritten so every entry and the workdir belong to `container.user` → `docker create` (flags in §15.5, enforced by tests; no `--workdir`, the command is `cd <workdir> && <command>`) → `docker cp -a - <id>:/` → `docker start -a` with the verify timeout → `docker rm -f`. `--read-only` is **not** used: `docker cp` cannot write into a read-only root filesystem, so the workdir lives in the container's own writable layer, which is removed with it.
+- **Services keep the default capabilities.** Official database images switch users at start and exit under `--cap-drop ALL` (X5). Services run images the owner pinned, not task code, and still get `no-new-privileges`, the pid/memory/CPU limits and the internal network only. The verify containers keep `--cap-drop ALL`.
+- `container.user` must be a numeric `uid[:gid]` other than 0; `container.workdir` an absolute path.
+- Real-engine smoke test: `acceptance/RESULTS.md` X5.
+- A missing image, a service that does not start or an engine error (exit 125) is class `environment`, so the loop stops without spending a fix.
+- `innerloop.py` runs the loop; each fix iteration continues the conversation with the same model, effort, settings and sandbox. Its snapshot is `room(T): round n fix k - <title>`.
+- After a loop with fixes, the round's `result.json`, `report.md`, `activity` and claim check come from the **last** iteration; every iteration's stream stays in `rounds/<n>/inner/<k>/`. `git.files`, totals and the scope and protected-path checks are recomputed for the whole round.
+- New warnings: `CONTAINER_VERIFY_FAILED` (the loop ended without a container pass), `TESTS_CHANGED_IN_LOOP`. Events: `inner_loop_verify`, `inner_loop_fix`.
+- `doctor` warns on an unpinned image and fails when the engine is missing.
 
 ---
 
