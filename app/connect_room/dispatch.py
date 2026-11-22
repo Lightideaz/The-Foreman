@@ -88,7 +88,10 @@ def _prepare(room: Room, tid: str) -> dict:
     if len(prompt) > limit:
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "
                       "Shorten the task or point to repo files instead of pasting them")
+    model_source = "task" if meta.get("model") else ("room" if cfg["agent"]["model"] else "default")
     return {"task": task, "meta": meta, "n": n, "branch": branch, "base_branch": base_branch,
+            "model": meta.get("model") or cfg["agent"]["model"], "model_source": model_source,
+            "effort": meta.get("effort") or cfg["agent"]["effort"],
             "verify_cmds": verify_cmds, "settings": settings, "prompt": prompt, "rdir": rdir,
             "timeout_min": meta.get("timeout_minutes", cfg["agent"]["timeout_minutes"]),
             "version": version, "notices": notices}
@@ -146,45 +149,49 @@ def _run_round(room: Room, c: dict) -> list[str]:
 def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Path) -> list[str]:
     cfg, repo, task, n, rdir = room.config, room.repo, c["task"], c["n"], c["rdir"]
     tid, acfg = task["id"], cfg["agent"]
-    conversation = task.get("last_conversation_id") if n > 1 else None
-    argv = agent.build_argv(acfg, c["prompt"], SCHEMA_PATH, settings_path, c["timeout_min"], conversation)
+    conversation = c.get("conversation")
+    if conversation is None and n > 1:
+        conversation = task.get("last_conversation_id")
     env = agent.agent_env(dict(os.environ), acfg["env_scrub"], acfg["env_passthrough"])
     out_path, err_path = rdir / "agy-stdout.jsonl", rdir / "agy-stderr.log"
     marker = room.dir / lifecycle.STOP_MARKER
     started_at, t0 = store.now_iso(), time.monotonic()
     timeout_s = c["timeout_min"] * 60
     deadline = t0 + timeout_s + min(90.0, 0.25 * timeout_s)  # agy's own --print-timeout should fire first
-    timed_out = False
-    with open(out_path, "wb") as out, open(err_path, "wb") as err:
-        p = subprocess.Popen(argv, cwd=repo, stdout=out, stderr=err, stdin=subprocess.DEVNULL, env=env,
-                             **proc.popen_kwargs())
-        try:
-            st = room.load_state()
-            st["running"]["agent_pid"] = p.pid
-            room.save_state(st)
-            room.event("agent_started", tid, n, pid=p.pid)
-            while p.poll() is None:
-                if marker.exists():
-                    proc.kill_tree(p.pid)
-                    break
-                if time.monotonic() > deadline:
-                    timed_out = True
-                    proc.kill_tree(p.pid)
-                    break
-                time.sleep(0.5)
-            exit_code = p.wait()
-        finally:
-            if p.poll() is None:
-                proc.kill_tree(p.pid)
-                p.wait()
+    model, effort = c["model"], c["effort"]
+    prompt, attempts, fallback = c["prompt"], [], None
+    while True:
+        minutes = c["timeout_min"] if not attempts else max(1.0, round((deadline - time.monotonic()) / 60, 1))
+        argv = agent.build_argv({**acfg, "model": model, "effort": effort}, prompt, SCHEMA_PATH, settings_path,
+                                minutes, conversation)
+        exit_code, timed_out = _attempt(room, tid, n, argv, env, out_path, err_path, marker, deadline)
+        parsed = agent.parse_stream(out_path.read_bytes().decode("utf-8", "replace"), repo)
+        stderr_text = err_path.read_bytes().decode("utf-8", "replace")
+        quota = agent.quota_exhausted(parsed, stderr_text, exit_code)
+        attempts.append({"model": model or None, "effort": effort or None, "exit_code": exit_code,
+                         "timed_out": timed_out, "quota_exhausted": quota,
+                         "conversation_id": parsed["conversation_id"], "files_written": parsed["files_written"]})
+        room_model = acfg["model"]
+        if (quota and fallback is None and not timed_out and not marker.exists() and model != room_model
+                and deadline - time.monotonic() > 180):
+            # the task's model ran out of quota: keep this attempt's evidence and go on with the room model
+            k = len(attempts)
+            os.replace(out_path, rdir / f"agy-stdout.attempt-{k}.jsonl")
+            os.replace(err_path, rdir / f"agy-stderr.attempt-{k}.log")
+            fallback = {"from": model, "to": room_model or None, "reason": quota}
+            room.event("model_fallback", tid, n, **fallback)
+            model, effort = room_model, acfg["effort"]
+            if gitops.dirty_entries(repo):
+                prompt = c["prompt"] + ("\n## Note from The Foreman\n\nAn earlier attempt of this round stopped "
+                                        "because its model ran out of quota. The files it changed are still in the "
+                                        "working tree: check them, then finish the task.\n")
+            continue
+        break
     stop_reason = None
     if marker.exists():
         stop_reason = store.read_text(marker).strip() or "stop requested"
         marker.unlink()
     duration = round(time.monotonic() - t0, 1)
-
-    parsed = agent.parse_stream(out_path.read_bytes().decode("utf-8", "replace"), repo)
-    stderr_text = err_path.read_bytes().decode("utf-8", "replace")
     res = agent.extract_result(parsed)
     if timed_out:
         run_status = "TIMED_OUT"
@@ -201,6 +208,10 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     notices = list(c["notices"])
     if "--settings must be" in stderr_text:
         warnings.append("AGENT_SETTINGS_REJECTED")
+    if quota:
+        warnings.append("QUOTA_EXHAUSTED")
+    if fallback:
+        notices.append(f"MODEL_FALLBACK ({fallback['from']} -> {fallback['to'] or 'agy default'})")
     envelope = parsed["result"] or {}
     if run_status == "COMPLETED" and (parsed["result"] is None or envelope.get("error")
                                       or envelope.get("status") not in (None, "SUCCESS")):
@@ -244,7 +255,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
             "command": acfg["command"], "version": c["version"],
             "version_matches_tested": not acfg["tested_version"] or c["version"] == acfg["tested_version"],
             "mode": acfg["mode"], "sandbox": acfg["sandbox"], "permission_model": acfg["permission_model"],
-            "model": acfg["model"] or None,
+            "model": model or None, "effort": effort or None,
+            "model_requested": c["model"] or None, "model_source": c["model_source"],
+            "model_fallback": fallback, "attempts": attempts,
             "exit_code": exit_code, "conversation_id": envelope.get("conversation_id") or parsed["conversation_id"],
             "status": envelope.get("status"), "error": envelope.get("error"),
             "denied_actions": parsed["denied_actions"], "usage": envelope.get("usage"), "stop_reason": stop_reason,
@@ -273,6 +286,35 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     room.save_state(st)
     room.event("round_recorded", tid, n, run_status=run_status, verdict=run["verdict_hint"])
     return render.summary(run, str(rdir))
+
+
+def _attempt(room: Room, tid: str, n: int, argv: list[str], env: dict, out_path: Path, err_path: Path,
+             marker: Path, deadline: float) -> tuple[int, bool]:
+    """Run agy once; returns (exit code, timed out). A stop request or the deadline kills its tree."""
+    timed_out = False
+    with open(out_path, "wb") as out, open(err_path, "wb") as err:
+        p = subprocess.Popen(argv, cwd=room.repo, stdout=out, stderr=err, stdin=subprocess.DEVNULL, env=env,
+                             **proc.popen_kwargs())
+        try:
+            st = room.load_state()
+            st["running"]["agent_pid"] = p.pid
+            room.save_state(st)
+            room.event("agent_started", tid, n, pid=p.pid)
+            while p.poll() is None:
+                if marker.exists():
+                    proc.kill_tree(p.pid)
+                    break
+                if time.monotonic() > deadline:
+                    timed_out = True
+                    proc.kill_tree(p.pid)
+                    break
+                time.sleep(0.5)
+            exit_code = p.wait()
+        finally:
+            if p.poll() is None:
+                proc.kill_tree(p.pid)
+                p.wait()
+    return exit_code, timed_out
 
 
 def _fail_round(room: Room, c: dict, exc: BaseException) -> None:

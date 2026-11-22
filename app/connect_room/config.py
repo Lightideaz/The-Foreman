@@ -68,7 +68,11 @@ TASK_SCHEMA = {
     "timeout_minutes": _NUM,
     "extra_allow": list,
     "max_rounds": int,
+    "model": str,
+    "effort": str,
 }
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
 
 _RULE = re.compile(r"^[a-z_]+\(.+\)$", re.S)
 
@@ -129,6 +133,8 @@ def _check_values(cfg: dict, where: str) -> None:
         raise ConfigError(f"{where}: agent.permission_model must be one of {', '.join(PERMISSION_MODELS)}")
     if cfg["agent"]["permission_model"] == "sandbox" and not cfg["agent"]["sandbox"]:
         raise ConfigError(f"{where}: permission_model \"sandbox\" needs agent.sandbox = true")
+    if cfg["agent"]["effort"] and cfg["agent"]["effort"] not in EFFORTS:
+        raise ConfigError(f"{where}: agent.effort must be empty or one of {', '.join(EFFORTS)}")
     if cfg["verify"]["room_run"] not in ROOM_RUN_MODES:
         raise ConfigError(f"{where}: verify.room_run must be one of {', '.join(ROOM_RUN_MODES)}")
     for key in ("name", "repo", "base_branch", "branch_prefix"):
@@ -168,6 +174,13 @@ def parse_task(text: str) -> tuple[dict, str]:
     for key in ("timeout_minutes", "max_rounds"):
         if key in meta and meta[key] <= 0:
             raise ConfigError(f"task.md: {key} must be greater than zero")
+    for key in ("model", "effort"):
+        if key in meta:
+            meta[key] = meta[key].strip()
+    if meta.get("model") and not _MODEL.match(meta["model"]):
+        raise ConfigError(f"task.md: model {meta['model']!r} is not a model id (see `agy models`)")
+    if meta.get("effort") and meta["effort"] not in EFFORTS:
+        raise ConfigError(f"task.md: effort must be one of {', '.join(EFFORTS)}")
     for rule in meta.get("extra_allow", []):
         if not _RULE.match(rule):
             raise ConfigError(f"task.md: extra_allow entry {rule!r} is not a rule like command(...)")

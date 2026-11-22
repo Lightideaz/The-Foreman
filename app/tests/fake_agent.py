@@ -115,6 +115,8 @@ def main(argv):
             "env_has_keep": "CR_TEST_KEEP" in os.environ,
             "settings": json.loads(Path(argv[argv.index("--settings") + 1]).read_text(encoding="utf-8")),
             "prompt": prompt}, ensure_ascii=False), encoding="utf-8")
+        with open(Path(state_dir, "argv-log.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"argv": [a for a in argv if a != prompt], "prompt": prompt}, ensure_ascii=False) + "\n")
     scenario = os.environ.get("FAKE_AGENT_SCENARIO", "done_ok")
     cmds = verify_commands(prompt)
     em = Emitter()
@@ -128,8 +130,20 @@ def main(argv):
         sys.stderr.write("Error: --settings must be a JSON object of settings.json keys: invalid escape\n")
         return 1
 
+    model = argv[argv.index("--model") + 1] if "--model" in argv else ""
+    if scenario == "quota_small_model" and model == "small-model":
+        em.init()
+        em.write("src/greet.js", "// half done by the small model\n")
+        sys.stderr.write("Error: 429 RESOURCE_EXHAUSTED: You have exhausted your quota for small-model\n")
+        return 1
+    if scenario == "quota_any":
+        em.init()
+        em.result(status="ERROR", response="")
+        sys.stderr.write("Error: RESOURCE_EXHAUSTED (quota)\n")
+        return 1
+
     em.init()
-    if scenario in ("done_ok", "done_tests_fail"):
+    if scenario in ("done_ok", "done_tests_fail", "quota_small_model"):
         em.write("src/greet.js", "// farewell added\n")
         em.result(answer(files=[{"path": "src/greet.js", "change": "added a line"}], commands=run_verify(em, cmds)))
     elif scenario == "fan_out":

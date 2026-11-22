@@ -88,6 +88,39 @@ class DispatchScenarios(RoomCase):
         self.assertNotIn("--disable-slash-commands", seen["argv"])
         self.assertIn("Subagents and workflows: allowed", seen["prompt"])
 
+    def test_task_model_falls_back_to_room_model_on_quota(self):
+        state_dir = Path(self._tmp.name) / "agent-state"
+        tid = self.new_task(extra='model = "small-model"\neffort = "high"\ntimeout_minutes = 5')
+        code, out, err = self.dispatch(tid, "quota_small_model", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, err)
+        run = read_run(self.room, tid)
+        a = run["agent"]
+        self.assertEqual((a["model_requested"], a["model_source"], a["model"]), ("small-model", "task", None))
+        self.assertEqual(a["model_fallback"]["from"], "small-model")
+        self.assertIn("RESOURCE_EXHAUSTED", a["model_fallback"]["reason"])
+        self.assertEqual([x["model"] for x in a["attempts"]], ["small-model", None])
+        self.assertTrue(a["attempts"][0]["quota_exhausted"])
+        self.assertIn("MODEL_FALLBACK (small-model -> agy default)", run["notices"])
+        self.assertEqual(run["verdict_hint"], "READY_FOR_REVIEW")
+        rdir = self.room / "tasks" / tid / "rounds" / "1"
+        self.assertTrue((rdir / "agy-stdout.attempt-1.jsonl").exists())
+        calls = [json.loads(x) for x in (state_dir / "argv-log.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(calls[0]["argv"][calls[0]["argv"].index("--model") + 1], "small-model")
+        self.assertEqual(calls[0]["argv"][calls[0]["argv"].index("--effort") + 1], "high")
+        self.assertNotIn("--model", calls[1]["argv"])
+        self.assertIn("ran out of quota", calls[1]["prompt"])
+        events = (self.room / "events.jsonl").read_text(encoding="utf-8")
+        self.assertIn("model_fallback", events)
+
+    def test_quota_on_the_room_model_is_a_warning(self):
+        tid = self.new_task(extra="timeout_minutes = 5")
+        code, _, err = self.dispatch(tid, "quota_any")
+        self.assertEqual(code, 0, err)
+        run = read_run(self.room, tid)
+        self.assertIn("QUOTA_EXHAUSTED", run["warnings"])
+        self.assertIsNone(run["agent"]["model_fallback"])
+        self.assertEqual(len(run["agent"]["attempts"]), 1)
+
     def test_blocked(self):
         _, run, out = self.run_scenario("blocked")
         self.assertIn("verify [not run]", out)

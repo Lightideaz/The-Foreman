@@ -258,6 +258,8 @@ verify          = ["pnpm run typecheck", "pnpm --filter @my-app/shared-types tes
 timeout_minutes = 30
 extra_allow     = []
 max_rounds      = 3
+model           = "gemini-3.8-flash-high"   # optional; falls back to the room model on quota
+effort          = "high"                    # optional: low | medium | high | xhigh | max
 +++
 
 ## Goal
@@ -273,6 +275,7 @@ max_rounds      = 3
 | `allowed_paths` | no | Prefixes Gemini may change. Missing or empty → no scope check, warning `NO_SCOPE`. |
 | `verify` | no | Commands that prove the task. Each is added to Gemini's allowlist as an exact rule and listed in the prompt. room.py also runs them after a `DONE` round (§8). Missing → room defaults. `[]` → verification skipped (warning `VERIFY_SKIPPED`). |
 | `timeout_minutes`, `max_rounds` | no | Override room defaults |
+| `model`, `effort` | no | Override the room's `agent.model` / `agent.effort` for this task (`agy models` lists the ids). If a run with the task's model reports quota exhaustion (stderr, the result `error`, or a non-JSON answer matching `RESOURCE_EXHAUSTED`, `quota`, `429`, `rate limit`), the same round is relaunched once with the room model, in the remaining time; the first attempt's stream is kept as `agy-stdout.attempt-1.jsonl` and an event `model_fallback` is logged. Quota exhaustion with no fallback left is warning `QUOTA_EXHAUSTED`. |
 | `extra_allow` | no | Extra allow rules for this task only, e.g. `command(regex:^npm --workspace web test$)`. Plain `command(X)` is an exact match; `command(regex:…)` is a full match (F4). Base deny rules cannot be overridden (Deny > Allow). Claude's choice; recorded in `run.json`. |
 
 The task id comes from the folder name (`T-0007`) and is not repeated in the front matter.
@@ -427,7 +430,10 @@ dispatch T
 **Warnings and notices** (as implemented):
 - **Warnings affect the verdict:** `FAN_OUT_USED`, `AGENT_ERROR`, `AGENT_SETTINGS_REJECTED`, `DENIED_BY_RULE`, `CLAIM_MISMATCH`, `AGENT_COMMITTED`, `NO_SCOPE`, `SCOPE_VIOLATION`, `PROTECTED_PATH`, `SENSITIVE_FILES`, `SNAPSHOT_FAILED`, `VERIFY_SKIPPED`, `RECOVERED`, `ROOM_ERROR`.
 - **`CLAIM_MISMATCH`** means Gemini says a command passed, but the activity log shows it was not run, was refused, or exited non-zero.
+- **`QUOTA_EXHAUSTED`** (warning): the final attempt ended on a quota or rate-limit message.
 - **Notices are information only** and do not affect the verdict:
+  - `MODEL_FALLBACK (<task model> -> <room model>)`.
+  - `FAN_OUT_USED` when the room sets `fan_out = true`.
   - `ANTIGRAVITY_IDE_RUNNING`: the IDE's `language_server.exe` is running; agy's sidecars do not count.
   - `AGENT_VERSION_CHANGED`.
   - `STREAM_BAD_LINES`.

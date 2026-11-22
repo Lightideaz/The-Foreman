@@ -44,7 +44,9 @@ def summary(run: dict, round_dir: str) -> list[str]:
         f"{run['task_id']} round {run['round']}: {run['run_status']} / {run.get('agent_status') or '-'}"
         f" / verify {verify.get('status', '-')} -> {run['verdict_hint']}",
         f"duration {run.get('duration_s', '-')}s | agent exit {_fmt_exit(agent.get('exit_code'))}"
-        f" | agy {agent.get('version') or '-'} | conversation {str(agent.get('conversation_id') or '-')[:8]}",
+        f" | agy {agent.get('version') or '-'} | model {agent.get('model') or 'default'}"
+        + (f" (fell back from {agent['model_fallback'].get('from')})" if agent.get("model_fallback") else "")
+        + f" | conversation {str(agent.get('conversation_id') or '-')[:8]}",
         f"branch {git.get('branch')} | snapshot {git.get('snapshot')} {str(git.get('snapshot_sha') or '')[:7]}"
         f" | {len(git.get('files') or [])} files this round (+{git.get('insertions', 0)} -{git.get('deletions', 0)} task total)",
         f"checks: scope {', '.join(checks.get('scope_violations') or []) or 'ok'}"

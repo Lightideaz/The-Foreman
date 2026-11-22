@@ -189,6 +189,8 @@ class TaskFrontMatterTests(unittest.TestCase):
             "+++\nallowed_paths = []\n+++\n": "title is required",
             "+++\ntitle = 'x'\nextra_allow = ['node test.js']\n+++\n": "not a rule",
             "+++\ntitle = 'x'\nmax_rounds = 0\n+++\n": "greater than zero",
+            "+++\ntitle = 'x'\neffort = 'extreme'\n+++\n": "effort must be",
+            "+++\ntitle = 'x'\nmodel = 'two words'\n+++\n": "not a model id",
         }
         for text, message in cases.items():
             with self.subTest(text=text), self.assertRaisesRegex(ConfigError, message):

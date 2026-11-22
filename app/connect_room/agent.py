@@ -23,6 +23,7 @@ RESULT_STATUSES = ("DONE", "BLOCKED", "FAILED")
 OUTCOMES = ("passed", "failed", "denied", "not_run")
 REQUIRED_KEYS = ("status", "summary", "files_changed", "commands_run", "questions", "open_issues")
 
+_QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|\bquota\b|\b429\b|rate[ -]?limit|too many requests", re.I)
 _EXIT_RE = re.compile(r"Command exited with code (-?\d+)")
 _RE2_SPECIAL = set("\\.+*?()|[]{}^$")
 
@@ -283,6 +284,25 @@ def parse_stream(text: str, repo: Path) -> dict:
         "commands": commands, "files_written": written, "last_write_step": last_write_step,
         "refused": refused, "denied_actions": denied, "aborted_on": aborted_on, "fan_out": fan_out,
     }
+
+
+def quota_exhausted(parsed: dict, stderr_text: str, exit_code: int | None) -> str | None:
+    """The quota or rate-limit message of a run that produced no usable answer, else None.
+    Only failed runs are examined, so a task that merely mentions quotas never matches."""
+    envelope = parsed["result"] or {}
+    failed = (exit_code not in (0, None) or parsed["result"] is None or bool(envelope.get("error"))
+              or envelope.get("status") not in (None, "SUCCESS") or not envelope.get("structured_output"))
+    if not failed:
+        return None
+    texts = [stderr_text[-4000:], json.dumps(envelope.get("error"), ensure_ascii=False) if envelope.get("error") else ""]
+    if not envelope.get("structured_output"):
+        texts.append(str(envelope.get("response") or "")[:4000])
+    for text in texts:
+        m = _QUOTA_RE.search(text or "")
+        if m:
+            line = next((ln for ln in text.splitlines() if m.group(0) in ln), m.group(0))
+            return line.strip()[:300]
+    return None
 
 
 # ---------------------------------------------------------------- result contract
