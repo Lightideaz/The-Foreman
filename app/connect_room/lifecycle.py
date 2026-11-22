@@ -5,7 +5,7 @@ import contextlib
 import time
 from pathlib import Path
 
-from . import __version__, agent, gitops, lock, proc, render, rounds, store, verify
+from . import __version__, agent, gitops, lock, proc, render, review, rounds, store, verify
 from .config import toml_str
 from .errors import Refused, UsageError
 from .state import Room, transition
@@ -256,6 +256,9 @@ def manual_verify(room: Room, tid: str) -> list[str]:
             "ts": store.now_iso(), "head": head, "tree_clean": clean, "status": status, "commands": results,
             **verify.failure_summary(results)})
         room.event("manual_verify", tid, n, status=status, head=head, tree_clean=clean)
+        run = store.read_json(rdir / "run.json", default=None)
+        if isinstance(run, dict) and run.get("run_status") != "ROOM_ERROR":
+            review.write(room, tid, n, run, store.read_json(rdir / f"verify-manual-{k}.json"))
     lines = [f"{tid} manual verify #{k}: {status}" + ("" if clean else " (tree was dirty: does not count for accept)")]
     lines += [f"  [{render.verify_tag(r)}] {r['command']}"
               f" (exit {r['room_exit_code']}, {r['duration_s']}s, log {r['log']})"

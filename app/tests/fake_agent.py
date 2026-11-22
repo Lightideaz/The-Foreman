@@ -151,6 +151,10 @@ def main(argv):
         em.step("invoke_subagent", {}, step_type="subagent")  # as agy 1.5.14 streams it (F27)
         em.write("src/greet.js", "// written by a worker\n")
         em.result(answer(commands=run_verify(em, cmds)))
+    elif scenario == "risky":
+        em.write("src/greet.js", "// TODO handle errors\ntry { run() } catch (e) {}\n")
+        em.write("src/greet.test.js", "it.skip('greets', () => {})\n")
+        em.result(answer(summary="added greeting with tests", commands=run_verify(em, cmds)))
     elif scenario == "blocked":
         em.result(answer(status="BLOCKED", summary="cannot decide", blocked_reason="needs a product decision",
                          commands=[]))

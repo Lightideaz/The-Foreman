@@ -3,7 +3,7 @@ import unittest
 
 from helpers import PY, RoomCase, q, read_run
 
-from connect_room import classify
+from connect_room import classify, review
 
 
 class ClassifyTests(unittest.TestCase):
@@ -31,6 +31,40 @@ class ClassifyTests(unittest.TestCase):
     def test_dominant(self):
         self.assertEqual(classify.dominant(["code", None, "environment"]), "environment")
         self.assertIsNone(classify.dominant([None]))
+
+
+class ReviewBriefTests(unittest.TestCase):
+    def test_section_and_risky_hunks(self):
+        body = "## Goal\nx\n## Requirements\n1. R1 do a\n2. R2 do b\n## Do not\nnothing\n"
+        self.assertEqual(review._section(body, ("requirements",)), "1. R1 do a\n2. R2 do b")
+        diff = ("diff --git a/src/a.test.js b/src/a.test.js\n--- a/src/a.test.js\n+++ b/src/a.test.js\n"
+                "@@ -1,2 +1,2 @@\n-expect(x).toBe(1)\n+it.only('x', () => {})\n"
+                "diff --git a/docs/x.md b/docs/x.md\n--- a/docs/x.md\n+++ b/docs/x.md\n@@ -1 +1 @@\n-a\n+b\n"
+                "diff --git a/src/ok.js b/src/ok.js\n--- a/src/ok.js\n+++ b/src/ok.js\n@@ -1 +1 @@\n-a\n+b\n")
+        hunks = review.risky_hunks(diff, ["docs/"], [])
+        self.assertEqual([h["path"] for h in hunks], ["src/a.test.js", "docs/x.md"])
+        self.assertIn("assertion removed", hunks[0]["reasons"])
+        self.assertIn("test skipped or focused", hunks[0]["reasons"])
+        self.assertEqual(hunks[1]["reasons"], ["protected path"])
+
+
+class ReviewBriefRound(RoomCase):
+    def test_round_writes_review_md(self):
+        tid = self.new_task()
+        task_md = self.room / "tasks" / tid / "task.md"
+        task_md.write_text(task_md.read_text(encoding="utf-8")
+                           + "\n## Requirements\n- R1 greet the user\n\n## Acceptance criteria\n- tests pass\n",
+                           encoding="utf-8")
+        code, out, err = self.dispatch(tid, "risky")
+        self.assertEqual(code, 0, err)
+        self.assertIn("read review.md first", out)
+        run = read_run(self.room, tid)
+        self.assertEqual(run["review"], "review.md")
+        text = (self.room / "tasks" / tid / "rounds" / "1" / "review.md").read_text(encoding="utf-8")
+        for part in ("# Review brief", "R1 greet the user", "tests pass", "## Checks", "## Diff: 2 files",
+                     "`src/greet.test.js` (test)", "test skipped or focused", "TODO left in", "error swallowed",
+                     "added greeting with tests"):
+            self.assertIn(part, text)
 
 
 class VerifyClassification(RoomCase):

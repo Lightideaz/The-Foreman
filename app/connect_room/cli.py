@@ -293,6 +293,8 @@ def show_data(room: Room, tid: str, round_no: int | None) -> dict:
     report = rdir / "report.md"
     if report.exists():
         out["report"] = store.read_text(report)
+    brief = rdir / "review.md"
+    out["review"] = store.read_text(brief) if brief.exists() else None
     return out
 
 

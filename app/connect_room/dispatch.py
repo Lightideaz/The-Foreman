@@ -10,7 +10,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import __version__, agent, gitops, lifecycle, proc, render, rounds, store, verify
+from . import __version__, agent, gitops, lifecycle, proc, render, review, rounds, store, verify
 from .errors import ConfigError, Refused
 from .state import Room, transition
 
@@ -284,6 +284,10 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     }
     store.write_json(rdir / "result.json", res["data"] if res["data"] is not None else {"raw": res["raw"]})
     store.atomic_write_text(rdir / "report.md", render.report_md(tid, n, res, run))
+    problem = review.write(room, tid, n, run)
+    if problem:
+        run["notices"].append(f"REVIEW_BRIEF_FAILED ({problem[:120]})")
+    run["review"] = None if problem else "review.md"
     store.write_json(rdir / "run.json", run)
     task["last_conversation_id"] = run["agent"]["conversation_id"] or task.get("last_conversation_id")
     transition(task, "AWAITING_REVIEW", f"round {n}: {run_status}")

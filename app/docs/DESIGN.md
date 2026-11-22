@@ -164,6 +164,7 @@ rooms\<room-name>\          e.g. rooms\my-app\
       agy-stderr.log        raw stderr
       result.json           Gemini's structured result (extracted)
       report.md             human-readable rendering
+      review.md             one-page review brief for the manager (§8)
       verify-1.log …        output of each verification command
       run.json              facts recorded by room.py (Appendix C)
     rounds\2\
@@ -418,6 +419,18 @@ dispatch T
 **Why the clean-tree check counts untracked files:** `git add -A` in step 14 would otherwise sweep unrelated untracked files into the snapshot. For example, an untracked local-docs folder blocks dispatch until it is excluded in `.git/info/exclude`.
 
 **If agy writes its own side files into the repo** (acceptance test A1, question 7), they are excluded through the repo's local `.git/info/exclude`, with the user's approval. They are never committed, and no tracked `.gitignore` is changed for them.
+
+**Review brief** (`review.py`, `rounds/<n>/review.md`). Written after every round and rewritten after each `verify T`, from The Foreman's own records, so the manager reads one page before the diff:
+- verdict, run, verify status and failure class, the model that ran, continuation;
+- the task's `## Requirements` and `## Acceptance criteria` sections, verbatim;
+- the requirement map, when the task numbers its requirements;
+- every warning with a one-line meaning, notices, claim mismatches;
+- checks: each verify command with its class and evidence, plus scope / protected / sensitive results;
+- diff stats by file (status, +/-, test files marked), biggest first;
+- **hunks to read first**: generic risk signals only (skipped or focused tests, silenced checkers, TODOs, swallowed errors, debug output, literal credentials, removed assertions, 40+ deleted lines, protected or out-of-scope paths);
+- the executor's summary, quoted as a claim.
+
+A failure to write it never fails the round (notice `REVIEW_BRIEF_FAILED`). `run.json` gains `review: "review.md"` and `show --json` gains `review` (the text).
 
 **Failure classification** (`classify.py`). Every room-run verify command that fails gets a `failure_class`, with the deciding log line as `failure_evidence`:
 
