@@ -28,9 +28,9 @@ class Emitter:
                    "init": {"cwd": os.getcwd(), "permission_mode": "request-review",
                             "tools": ["run_command", "write_file", "read_file"]}})
 
-    def step(self, name, params, state="DONE", output=None, error=None):
+    def step(self, name, params, state="DONE", output=None, error=None, step_type="tool"):
         idx, self.index = self.index, self.index + 1
-        base = {"conversation_id": self.conversation, "step_index": idx, "step_type": "tool", "tool_name": name}
+        base = {"conversation_id": self.conversation, "step_index": idx, "step_type": step_type, "tool_name": name}
         self.emit({"event": "step_update", "step_update": {**base, "state": "ACTIVE",
                                                            "tool_info": {"name": name, "parameters": params}}})
         info = {"name": name, "parameters": params}
@@ -132,6 +132,11 @@ def main(argv):
     if scenario in ("done_ok", "done_tests_fail"):
         em.write("src/greet.js", "// farewell added\n")
         em.result(answer(files=[{"path": "src/greet.js", "change": "added a line"}], commands=run_verify(em, cmds)))
+    elif scenario == "fan_out":
+        em.step("define_subagent", {"Name": "helper"})
+        em.step("invoke_subagent", {}, step_type="subagent")  # as agy 1.5.14 streams it (F27)
+        em.write("src/greet.js", "// written by a worker\n")
+        em.result(answer(commands=run_verify(em, cmds)))
     elif scenario == "blocked":
         em.result(answer(status="BLOCKED", summary="cannot decide", blocked_reason="needs a product decision",
                          commands=[]))

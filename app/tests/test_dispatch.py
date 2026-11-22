@@ -42,7 +42,8 @@ class DispatchScenarios(RoomCase):
         self.assertEqual((st["open_task"], st["running"]), (tid, None))
         seen = json.loads((state_dir / "argv.json").read_text(encoding="utf-8"))
         argv = seen["argv"]
-        for flag in ("stream-json", "accept-edits", "--sandbox", "--settings", "--json-schema", "--print-timeout"):
+        for flag in ("stream-json", "accept-edits", "--sandbox", "--settings", "--json-schema", "--print-timeout",
+                     "--disable-slash-commands"):
             self.assertIn(flag, argv)
         self.assertFalse(seen["env_has_secret"])
         self.assertTrue(seen["env_has_keep"])
@@ -64,6 +65,28 @@ class DispatchScenarios(RoomCase):
         self.assertEqual(run["verify"]["commands"][0]["agent_exit_code"], 0)
         self.assertEqual(run["verify"]["commands"][0]["room_exit_code"], 3)
         self.assertEqual(run["verdict_hint"], "NEEDS_ATTENTION")
+
+    def test_fan_out_is_a_warning_by_default(self):
+        _, run, _ = self.run_scenario("fan_out")
+        self.assertIn("FAN_OUT_USED", run["warnings"])
+        self.assertEqual([f["tool"] for f in run["activity"]["fan_out"]], ["define_subagent", "invoke_subagent"])
+        self.assertFalse(run["agent"]["fan_out_allowed"])
+        self.assertEqual(run["verdict_hint"], "NEEDS_ATTENTION")
+
+    def test_room_opt_in_for_fan_out_and_slash_commands(self):
+        toml = self.room / "room.toml"
+        toml.write_text(toml.read_text(encoding="utf-8").replace(
+            'mode = "accept-edits"', 'mode = "accept-edits"\nfan_out = true\nslash_commands = true'), encoding="utf-8")
+        state_dir = Path(self._tmp.name) / "agent-state"
+        tid = self.new_task()
+        code, _, err = self.dispatch(tid, "fan_out", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, err)
+        run = read_run(self.room, tid)
+        self.assertNotIn("FAN_OUT_USED", run["warnings"])
+        self.assertIn("FAN_OUT_USED", run["notices"])
+        seen = json.loads((state_dir / "argv.json").read_text(encoding="utf-8"))
+        self.assertNotIn("--disable-slash-commands", seen["argv"])
+        self.assertIn("Subagents and workflows: allowed", seen["prompt"])
 
     def test_blocked(self):
         _, run, out = self.run_scenario("blocked")

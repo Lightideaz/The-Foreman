@@ -189,3 +189,15 @@ desktop app. Its path contains the version (`.../claude-code/<version>/<hash>/cl
   PowerShell and then the `Read` tool; the refusal text itself invites "other tools".
 - Verdict: very observable and controllable, but only with every file tool scoped to the repository, all
   shells denied except exact commands, and the CLI's own sandbox still to be tested.
+
+### X4 — fan-out deny rules (2026-11-22, agy 1.5.14, sandbox model, `--disable-slash-commands`)
+Settings: `proceed-in-sandbox`, no allow rules, deny `run_workflow(*)`, `invoke_subagent(*)`,
+`define_subagent(*)`, `manage_subagents(*)`, `browser_subagent(*)`, `subagent(*)`, `tool(run_workflow)`.
+- agy accepted the settings with no error or warning.
+- **F27** `run_workflow` was refused as an unsandboxed **command** that needs approval
+  (`denied_actions: [{action: command, display_name: RunWorkflow}]`): the round ended, as any unlisted
+  action does. The tool-named deny rule played no part.
+- `define_subagent` (a `tool` step) and `invoke_subagent` (a step of type `subagent`, no tool details)
+  both **succeeded** with no approval; the subagent's own actions were not in the stream.
+- Verdict: tool-named deny rules are not a control. The Foreman passes `--disable-slash-commands`,
+  forbids fan-out in the preamble and flags any fan-out step as warning `FAN_OUT_USED`.

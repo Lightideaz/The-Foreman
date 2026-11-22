@@ -15,6 +15,10 @@ from .errors import ConfigError
 STREAM_FORMAT = "stream-json"
 WRITE_TOOLS = {"write_file", "edit_file", "write_to_file", "replace_file_content",
                "multi_replace_file_content", "sed_file", "notebook_edit"}
+# Tools that hand work to other agents, workflows or later runs. Their actions are not in the stream (F20),
+# and agy has no permission rule kind that matches them by tool name (F27), so they are detected, not denied.
+FAN_OUT_TOOLS = {"subagent", "define_subagent", "invoke_subagent", "manage_subagents", "browser_subagent",
+                 "run_workflow", "send_message", "manage_inbox", "schedule"}
 RESULT_STATUSES = ("DONE", "BLOCKED", "FAILED")
 OUTCOMES = ("passed", "failed", "denied", "not_run")
 REQUIRED_KEYS = ("status", "summary", "files_changed", "commands_run", "questions", "open_issues")
@@ -106,7 +110,7 @@ SANDBOX_COMMANDS_TEXT = [
 
 def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict, body: str,
                  verify_cmds: list[str], allow_rules: list[str], feedback: str | None = None,
-                 previous: str | None = None, model: str = "sandbox") -> str:
+                 previous: str | None = None, model: str = "sandbox", fan_out: bool = False) -> str:
     allowed = meta.get("allowed_paths") or []
     lines = [
         "## Task metadata",
@@ -117,6 +121,8 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
         "- Verification commands (run after your last edit):",
     ]
     lines += [f"  - {c}" for c in verify_cmds] if verify_cmds else ["  - (none)"]
+    if fan_out:
+        lines.append("- Subagents and workflows: allowed by this room (say in your summary what each one did)")
     if model == "sandbox":
         lines.append("- Commands you may run (one at a time):")
         lines += SANDBOX_COMMANDS_TEXT
@@ -147,6 +153,8 @@ def build_argv(agent_cfg: dict, prompt: str, schema_path: Path, settings_path: P
         argv += ["--model", agent_cfg["model"]]
     if agent_cfg["effort"]:
         argv += ["--effort", agent_cfg["effort"]]
+    if not agent_cfg.get("slash_commands"):
+        argv.append("--disable-slash-commands")  # /teamwork, /swarm and skills expand in print mode (F18)
     if conversation:
         argv += ["--conversation", conversation]
     return argv
@@ -207,6 +215,7 @@ def parse_stream(text: str, repo: Path) -> dict:
 
     init, result, conversation = {}, None, None
     steps: dict[int, dict] = {}
+    fan_steps: dict[int, dict] = {}
     for e in events:
         conversation = conversation or e.get("conversation_id")
         if e.get("event") == "init":
@@ -214,10 +223,16 @@ def parse_stream(text: str, repo: Path) -> dict:
         elif e.get("event") == "result":
             result = e.get("result") or {}
         upd = e.get("step_update")
-        if isinstance(upd, dict) and upd.get("step_type") == "tool" and isinstance(upd.get("step_index"), int):
+        if not (isinstance(upd, dict) and isinstance(upd.get("step_index"), int)):
+            continue
+        if upd.get("step_type") == "tool":
             steps[upd["step_index"]] = upd  # the last update of a step carries its final state
+        if upd.get("step_type") == "subagent" or upd.get("tool_name") in FAN_OUT_TOOLS:
+            fan_steps[upd["step_index"]] = upd  # invoke_subagent is a "subagent" step, not a tool step
 
     commands, written, refused = [], [], []
+    fan_out = [{"step": i, "tool": s.get("tool_name") or s.get("step_type"), "state": s.get("state")}
+               for i, s in sorted(fan_steps.items())]
     last_write_step, last_error = -1, None
     for idx in sorted(steps):
         s = steps[idx]
@@ -266,7 +281,7 @@ def parse_stream(text: str, repo: Path) -> dict:
     return {
         "init": init, "result": result, "conversation_id": conversation, "bad_lines": bad_lines,
         "commands": commands, "files_written": written, "last_write_step": last_write_step,
-        "refused": refused, "denied_actions": denied, "aborted_on": aborted_on,
+        "refused": refused, "denied_actions": denied, "aborted_on": aborted_on, "fan_out": fan_out,
     }
 
 

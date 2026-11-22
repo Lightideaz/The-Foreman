@@ -82,7 +82,8 @@ def _prepare(room: Room, tid: str) -> dict:
             raise Refused(f"write the feedback in {fb} before dispatching round {n}")
         previous = _previous_summary(room, tid, n - 1)
     prompt = agent.build_prompt(store.read_text(PREAMBLE_PATH), tid, n, branch, meta, body, verify_cmds,
-                                settings["permissions"]["allow"], feedback, previous, model)
+                                settings["permissions"]["allow"], feedback, previous, model,
+                                fan_out=cfg["agent"]["fan_out"])
     limit = cfg["agent"]["max_prompt_chars"]
     if len(prompt) > limit:
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "
@@ -208,6 +209,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         notices.append(f"STREAM_BAD_LINES ({parsed['bad_lines']})")
     if any(r["kind"] == "rule" for r in parsed["refused"]):
         warnings.append("DENIED_BY_RULE")
+    if parsed["fan_out"]:
+        # workers' actions are missing from the stream (F20): only git shows what they changed
+        (notices if acfg["fan_out"] else warnings).append("FAN_OUT_USED")
     data = res["data"] if res["status"] == "VALID" else None
     agent_status = data.get("status") if data else None
 
@@ -244,11 +248,13 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
             "exit_code": exit_code, "conversation_id": envelope.get("conversation_id") or parsed["conversation_id"],
             "status": envelope.get("status"), "error": envelope.get("error"),
             "denied_actions": parsed["denied_actions"], "usage": envelope.get("usage"), "stop_reason": stop_reason,
+            "slash_commands": acfg["slash_commands"], "fan_out_allowed": acfg["fan_out"],
         },
         "run_status": run_status, "result_status": res["status"], "result_problems": res["problems"],
         "agent_status": agent_status,
         "activity": {"commands": parsed["commands"], "files_written": parsed["files_written"],
-                     "refused": parsed["refused"], "aborted_on": parsed["aborted_on"]},
+                     "refused": parsed["refused"], "aborted_on": parsed["aborted_on"],
+                     "fan_out": parsed["fan_out"]},
         "git": git_part["git"], "checks": git_part["checks"], "verify": verify_part,
         "claim_mismatches": mismatches, "warnings": warnings, "notices": notices,
         "result_summary": (data or {}).get("summary", ""),

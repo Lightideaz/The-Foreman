@@ -67,6 +67,9 @@ Each project must have exactly **one** working copy that agents use. Its room na
 | F16 | A typical trivial run takes 20–100 s and uses about 22–33k tokens. Through room.py, with the prompt and preamble, a small task took about 135 s and 49k tokens, and the pilot about 297 s and 170k tokens. | all, Phase 5 |
 | F17 | (agy 1.5.12) For a command an allow rule permits, the agent can re-run it **outside the sandbox** (a bypass option of its command tool) without any approval. The stream parameters do not show the bypass. In the pilot, `pnpm` failed in the sandbox (`EPERM` on `AppData\Roaming`), and Gemini bypassed it. | Phase 5 pilot |
 
+| F18–F22 | (agy 1.5.14) `/teamwork`, `/swarm` and skills expand in print mode; teamwork workers' actions are missing from the stream; see `acceptance/RESULTS.md` (X1). | X1 |
+| F27 | (agy 1.5.14) Deny rules named after tools (`run_workflow(*)`, `invoke_subagent(*)`, `define_subagent(*)`) are accepted silently but **match nothing**. The rule kinds the binary knows are `command`, `read_file`, `write_file`, `read_url`, `execute_url`, `download_url`, `mcp` and `unsandboxed`. `run_workflow` is checked as an unsandboxed **command**: in the sandbox model it needs approval, so it ends the round. `define_subagent` and `invoke_subagent` **ran with no approval** in the sandbox model; `invoke_subagent` appears as a step of type `subagent` with no tool details, and the subagent's own actions are not in the stream. | probes 2026-11-22 |
+
 **Key consequences** (applied in §4–§12):
 - The Foreman parses the event stream itself (§8).
 - Runs aborted by a permission check get their own status.
@@ -216,6 +219,8 @@ max_prompt_chars = 24000
 env_scrub        = ["*TOKEN*", "*SECRET*", "*PASSWORD*", "*API_KEY*", "*ACCESS_KEY*",
                     "GITHUB_*", "GH_*", "ANTHROPIC_*", "OPENAI_*", "AWS_*", "AZURE_*", "NPM_TOKEN"]
 env_passthrough  = []        # names exempt from env_scrub, e.g. "GEMINI_API_KEY" if agy auth needs it
+slash_commands   = false     # true: no --disable-slash-commands, so /commands and skills in task text expand (F18)
+fan_out          = false     # true: subagents and workflows are accepted (FAN_OUT_USED becomes a notice)
 
 [verify]
 default_commands = ["pnpm run typecheck", "pnpm run test"]
@@ -294,13 +299,15 @@ agy -p <prompt> --output-format stream-json --mode accept-edits
     --json-schema <tool home>\templates\result.schema.json
     --settings <round dir>\agy-settings.json
     --print-timeout <timeout_minutes>m
-    [--model M] [--effort E] [--sandbox] [--conversation <id>]
+    [--model M] [--effort E] [--sandbox] [--disable-slash-commands] [--conversation <id>]
 ```
 
 **Launch rules:**
 - **cwd:** repo root.
 - **Never passed:** `--add-dir`, `--dangerously-skip-permissions`.
 - **`--sandbox`:** only if `[agent] sandbox = true`.
+- **`--disable-slash-commands`:** always, unless the room sets `slash_commands = true`. Without it a task text that contains `/teamwork` or a skill name starts a team or a skill in print mode (F18–F22).
+- **Fan-out (subagents, workflows, scheduled jobs):** agy cannot deny these tools by name (F27), so they are **detected, not prevented**. The preamble forbids them; every step named in `agent.FAN_OUT_TOOLS`, and every step of type `subagent`, is listed in `activity.fan_out`, and any such step is warning `FAN_OUT_USED` (a notice when the room sets `fan_out = true`). `run_workflow` itself already ends a sandbox-model round (F27).
 - **`--conversation`:** only on rework rounds, with the previous round's `conversation_id` (F11). Phase 5 checks that a resumed conversation behaves well in print mode. If it does not, every round is a fresh conversation, with full context in the prompt.
 - **Effective settings**, written to the round folder and passed as a file (F5, F9). They always start from `agy-settings.base.json`, with `{REPO}` replaced by the absolute repo path in forward-slash form. Then:
   - **sandbox model (default):**
@@ -418,7 +425,7 @@ dispatch T
 - It is a hint for Claude, never a decision.
 
 **Warnings and notices** (as implemented):
-- **Warnings affect the verdict:** `AGENT_ERROR`, `AGENT_SETTINGS_REJECTED`, `DENIED_BY_RULE`, `CLAIM_MISMATCH`, `AGENT_COMMITTED`, `NO_SCOPE`, `SCOPE_VIOLATION`, `PROTECTED_PATH`, `SENSITIVE_FILES`, `SNAPSHOT_FAILED`, `VERIFY_SKIPPED`, `RECOVERED`, `ROOM_ERROR`.
+- **Warnings affect the verdict:** `FAN_OUT_USED`, `AGENT_ERROR`, `AGENT_SETTINGS_REJECTED`, `DENIED_BY_RULE`, `CLAIM_MISMATCH`, `AGENT_COMMITTED`, `NO_SCOPE`, `SCOPE_VIOLATION`, `PROTECTED_PATH`, `SENSITIVE_FILES`, `SNAPSHOT_FAILED`, `VERIFY_SKIPPED`, `RECOVERED`, `ROOM_ERROR`.
 - **`CLAIM_MISMATCH`** means Gemini says a command passed, but the activity log shows it was not run, was refused, or exited non-zero.
 - **Notices are information only** and do not affect the verdict:
   - `ANTIGRAVITY_IDE_RUNNING`: the IDE's `language_server.exe` is running; agy's sidecars do not count.

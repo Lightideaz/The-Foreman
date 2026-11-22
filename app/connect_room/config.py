@@ -45,6 +45,8 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "max_prompt_chars": (int, 24000),
         "env_scrub": (list, DEFAULT_ENV_SCRUB),
         "env_passthrough": (list, []),
+        "slash_commands": (bool, False),
+        "fan_out": (bool, False),
     },
     "verify": {
         "default_commands": (list, []),
