@@ -89,6 +89,36 @@ class LifecycleTests(RoomCase):
         self.assertEqual(gitops.dirty_entries(self.repo), [])
         self.assertIn(f"foreman {tid} leftovers", git(self.repo, "stash", "list"))
 
+    def test_rework_continue_resumes_a_timed_out_conversation(self):
+        tid = self.new_task(extra="timeout_minutes = 0.02")
+        code, _, err = self.cli("rework", tid, "--continue")
+        self.assertEqual(code, 3)  # not dispatched yet: AWAITING_REVIEW needed
+        self.dispatch(tid, "hang")
+        self.assertEqual(read_run(self.room, tid)["run_status"], "TIMED_OUT")
+        code, out, err = self.cli("rework", tid, "--continue")
+        self.assertEqual(code, 0, err)
+        self.assertIn("same executor conversation", out)
+        state_dir = self.root / "agent-state"
+        code, _, err = self.dispatch(tid, "done_ok", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, err)
+        seen = json.loads((state_dir / "argv.json").read_text(encoding="utf-8"))
+        argv = seen["argv"]
+        self.assertEqual(argv[argv.index("--conversation") + 1], "fake-conv-0001")
+        self.assertIn("## Continue task", seen["prompt"])
+        self.assertNotIn("You are the implementing engineer", seen["prompt"])  # already in the conversation
+        self.assertIn("Continue from where round 1 stopped (TIMED_OUT)", seen["prompt"])
+        run = read_run(self.room, tid, 2)
+        self.assertEqual(run["continuation"], {"of_round": 1, "conversation_id": "fake-conv-0001",
+                                               "reason": "TIMED_OUT", "round": 2})
+        self.assertEqual(run["run_status"], "COMPLETED")
+
+    def test_rework_continue_needs_a_stopped_round(self):
+        tid = self.new_task()
+        self.dispatch(tid, "done_ok")
+        code, _, err = self.cli("rework", tid, "--continue")
+        self.assertEqual(code, 3)
+        self.assertIn("--continue needs", err)
+
     def test_round_cap_and_override(self):
         tid = self.new_task(extra="max_rounds = 1")
         self.dispatch(tid, "done_ok")

@@ -111,7 +111,8 @@ SANDBOX_COMMANDS_TEXT = [
 
 def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict, body: str,
                  verify_cmds: list[str], allow_rules: list[str], feedback: str | None = None,
-                 previous: str | None = None, model: str = "sandbox", fan_out: bool = False) -> str:
+                 previous: str | None = None, model: str = "sandbox", fan_out: bool = False,
+                 continuation: dict | None = None) -> str:
     allowed = meta.get("allowed_paths") or []
     lines = [
         "## Task metadata",
@@ -130,7 +131,15 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
     else:
         lines.append("- Commands you may run (exactly as written, one at a time; anything else ends your run):")
         lines += [f"  - {describe_rule(r)}" for r in allow_rules] if allow_rules else ["  - (none)"]
-    parts = [preamble.strip(), "\n".join(lines), "## Task\n\n" + body.strip()]
+    if continuation:
+        # The same conversation already holds the preamble and the task: send only what is new.
+        head = (f"## Continue task {tid}\n\nRound {continuation['of_round']} stopped before you finished "
+                f"({continuation['reason']}). The Foreman saved your partial work; it is in the working tree "
+                "as you left it. Continue the same task from where you stopped. The rules from the start of "
+                "this conversation still apply.")
+        parts = [head, "\n".join(lines)]
+    else:
+        parts = [preamble.strip(), "\n".join(lines), "## Task\n\n" + body.strip()]
     if previous:
         parts.append("## Previous round (facts recorded by The Foreman)\n\n" + previous.strip())
     if feedback:

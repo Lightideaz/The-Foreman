@@ -479,11 +479,17 @@ This produces one commit per task. Each project's commit-message convention for 
 2. Refuses on a dirty tree unless `--stash-leftovers` is given, which runs `git stash push -u -m "foreman T-0007 leftovers"`. Stashing is reversible.
 3. Runs `git checkout <base>` and marks the task `REJECTED`. The branch is kept.
 
-**`rework T [--override-cap "<reason>"]`**
+**`rework T [--override-cap "<reason>"] [--continue]`**
 1. Requires `AWAITING_REVIEW`.
 2. Requires rounds < `max_rounds`, unless the override is given (its reason is logged).
 3. Creates `rounds/<n+1>/feedback.md` from a template and marks the task `REWORK_READY`.
 4. Claude writes the feedback, then runs `dispatch T`.
+
+**`rework T --continue`** (for a round that stopped before it finished)
+1. Requires the last round's `run_status` to be `TIMED_OUT` or `INTERRUPTED` (a recovered round counts) and a recorded executor `conversation_id` (from the result, or the stream's `init` event).
+2. Writes a default `feedback.md` ("continue from where round N stopped"); Claude may add to it.
+3. The next `dispatch` resumes that conversation with `--conversation <id>` and sends a **short prompt**: a continue header, the task metadata, the previous round's facts and the feedback. The preamble and the task body are already in the conversation, so they are not sent again.
+4. `run.json` records `continuation: {round, of_round, conversation_id, reason}`. The round counts against `max_rounds`.
 
 **`stop [--reason ".."]`** (needs no lock, so it works while `dispatch` holds the lock)
 - If a round is running: writes `STOP_REQUESTED` and runs `taskkill /PID <agent_pid> /T /F`. The dispatcher then records `INTERRUPTED`, snapshots partial work (unless sensitive files are present), and finishes normally.

@@ -60,6 +60,8 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("rework", help="open the next round and its feedback.md")
     s.add_argument("task")
     s.add_argument("--override-cap", metavar="REASON")
+    s.add_argument("--continue", dest="cont", action="store_true",
+                   help="resume the executor conversation of a TIMED_OUT or INTERRUPTED round")
     s = sub.add_parser("accept", help="squash-merge the task branch into the base branch")
     s.add_argument("task")
     s.add_argument("-m", "--message", required=True)
@@ -583,7 +585,10 @@ def _new(room: Room, args: argparse.Namespace) -> list[str]:
 
 
 def _rework(room: Room, args: argparse.Namespace) -> list[str]:
-    path = lifecycle.rework(room, args.task, args.override_cap)
+    path = lifecycle.rework(room, args.task, args.override_cap, args.cont)
+    if args.cont:
+        return [f"{args.task} will continue the same executor conversation. {path} holds a default note "
+                f"(add to it if needed), then run: dispatch {args.task}"]
     return [f"{args.task} is ready for rework: write {path}, then run: dispatch {args.task}"]
 
 

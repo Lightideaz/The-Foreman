@@ -47,11 +47,31 @@ def new_task(room: Room, title: str) -> tuple[str, Path]:
     return tid, tdir / "task.md"
 
 
-def rework(room: Room, tid: str, override_reason: str | None = None) -> Path:
+CONTINUABLE = ("TIMED_OUT", "INTERRUPTED")
+
+
+def continuation_feedback(run_status: str, of_round: int) -> str:
+    return (f"Continue from where round {of_round} stopped ({run_status}). Your partial work is in the working "
+            "tree. Finish the task, then run the verification commands and return the result.\n")
+
+
+def rework(room: Room, tid: str, override_reason: str | None = None, cont: bool = False) -> Path:
     with locked(room, f"rework {tid}"):
         task = room.load_task(tid)
         if task["status"] != "AWAITING_REVIEW":
             raise Refused(f"{tid} is {task['status']}; rework needs AWAITING_REVIEW")
+        continuation = None
+        if cont:
+            n = task["rounds"]
+            prev = store.read_json(room.round_dir(tid, n) / "run.json", default={}) or {}
+            status = prev.get("run_status")
+            if status not in CONTINUABLE:
+                raise Refused(f"round {n} of {tid} is {status}; --continue needs a "
+                              f"{' or '.join(CONTINUABLE)} round (use a plain rework)")
+            conversation = (prev.get("agent") or {}).get("conversation_id") or task.get("last_conversation_id")
+            if not conversation:
+                raise Refused(f"round {n} recorded no executor conversation to continue; use a plain rework")
+            continuation = {"of_round": n, "conversation_id": conversation, "reason": status}
         meta, _ = room.task_meta(tid)
         max_rounds = meta.get("max_rounds", room.config["policy"]["max_rounds"])
         nxt = task["rounds"] + 1
@@ -64,12 +84,18 @@ def rework(room: Room, tid: str, override_reason: str | None = None) -> Path:
         rdir = room.round_dir(tid, nxt)
         rdir.mkdir(parents=True, exist_ok=True)
         feedback = rdir / "feedback.md"
-        if not feedback.exists():
+        if continuation:
+            continuation["round"] = nxt
+            if not feedback.exists():
+                store.atomic_write_text(feedback, continuation_feedback(continuation["reason"], nxt - 1))
+        elif not feedback.exists():
             store.atomic_write_text(feedback, store.read_text(FEEDBACK_TEMPLATE))
-        note = f"round {nxt} prepared" + (f" (cap override: {override_reason})" if override_reason else "")
+        task["continuation"] = continuation
+        note = (f"round {nxt} prepared" + (" (continues the same conversation)" if continuation else "")
+                + (f" (cap override: {override_reason})" if override_reason else ""))
         transition(task, "REWORK_READY", note)
         room.save_task(task)
-        room.event("rework_ready", tid, nxt)
+        room.event("rework_ready", tid, nxt, **({"continuation": continuation} if continuation else {}))
     return feedback
 
 
@@ -276,9 +302,11 @@ def recover(room: Room, holder: dict | None) -> None:
         "warnings": git_part["warnings"] + ["RECOVERED"], "notices": [], "verdict_hint": "NEEDS_ATTENTION",
     }
     store.write_json(rdir / "run.json", run)
+    if conversation:
+        task["last_conversation_id"] = conversation  # lets `rework --continue` resume this conversation
     if task["status"] == "RUNNING":
         transition(task, "AWAITING_REVIEW", f"round {n}: recovered after the dispatcher died")
-        room.save_task(task)
+    room.save_task(task)
     st = room.load_state()
     st["running"] = None
     room.save_state(st)
