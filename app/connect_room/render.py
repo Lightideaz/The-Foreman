@@ -6,6 +6,19 @@ def _fmt_exit(value) -> str:
     return "-" if value is None else str(value)
 
 
+CLASS_TAGS = {"environment": "FAIL env", "timeout": "FAIL timeout", "code": "FAIL code", "flaky": "ok flaky"}
+
+
+def verify_tag(row: dict) -> str:
+    """ok / FAIL / not run, with the failure class when The Foreman classified one."""
+    code = row["room_exit_code"] if "room_exit_code" in row else row.get("agent_exit_code")
+    if row.get("failure_class") in CLASS_TAGS:
+        return CLASS_TAGS[row["failure_class"]]
+    if code is None:
+        return "not run"
+    return "ok" if code == 0 and not row.get("timed_out") else "FAIL"
+
+
 def report_md(tid: str, round_no: int, res: dict, run: dict) -> str:
     lines = [f"# {tid} - round {round_no}", "",
              f"- Run: {run['run_status']} | result {run['result_status']} | agent {run.get('agent_status') or '-'}",
@@ -44,7 +57,9 @@ def summary(run: dict, round_dir: str) -> list[str]:
         f"{run['task_id']} round {run['round']}: {run['run_status']} / {run.get('agent_status') or '-'}"
         f" / verify {verify.get('status', '-')} -> {run['verdict_hint']}",
         f"duration {run.get('duration_s', '-')}s | agent exit {_fmt_exit(agent.get('exit_code'))}"
-        f" | agy {agent.get('version') or '-'} | conversation {str(agent.get('conversation_id') or '-')[:8]}",
+        f" | agy {agent.get('version') or '-'} | model {agent.get('model') or 'default'}"
+        + (f" (fell back from {agent['model_fallback'].get('from')})" if agent.get("model_fallback") else "")
+        + f" | conversation {str(agent.get('conversation_id') or '-')[:8]}",
         f"branch {git.get('branch')} | snapshot {git.get('snapshot')} {str(git.get('snapshot_sha') or '')[:7]}"
         f" | {len(git.get('files') or [])} files this round (+{git.get('insertions', 0)} -{git.get('deletions', 0)} task total)",
         f"checks: scope {', '.join(checks.get('scope_violations') or []) or 'ok'}"
@@ -59,10 +74,10 @@ def summary(run: dict, round_dir: str) -> list[str]:
         a = activity["aborted_on"]
         lines.append(f"ABORTED on {a.get('tool')}: {a.get('target')}")
     for c in verify.get("commands") or []:
-        code = c["room_exit_code"] if "room_exit_code" in c else c.get("agent_exit_code")
-        tag = "not run" if code is None else ("ok" if code == 0 and not c.get("timed_out") else "FAIL")
-        lines.append(f"verify [{tag}] {c['command']} (agent {_fmt_exit(c.get('agent_exit_code'))},"
+        lines.append(f"verify [{verify_tag(c)}] {c['command']} (agent {_fmt_exit(c.get('agent_exit_code'))},"
                      f" room {_fmt_exit(c.get('room_exit_code'))})")
+        if c.get("failure_class") in ("environment", "timeout"):
+            lines.append(f"  -> {c['failure_class']}, not the code: {c.get('failure_evidence')}")
     awaiting = verify.get("status") == "AWAITING_ROOM_RUN"
     if awaiting:
         lines.append(f"verify: not run by The Foreman yet - review the diff first, then run `verify {run['task_id']}`")
@@ -74,7 +89,7 @@ def summary(run: dict, round_dir: str) -> list[str]:
     if data:
         lines.append("gemini: " + " ".join(str(data).split())[:220])
     lines.append(f"open issues: {run.get('open_issues_count', 0)} | questions: {run.get('questions_count', 0)}")
-    lines.append(f"details: {round_dir}")
+    lines.append(f"details: {round_dir}" + (" | read review.md first" if run.get("review") else ""))
     if git.get("branch"):
         step = f", run `verify {run['task_id']}`" if awaiting else ""
         lines.append(f"next: review `git diff {run.get('base_branch', 'main')}...{git['branch']}`{step},"

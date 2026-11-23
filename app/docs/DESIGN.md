@@ -1,10 +1,11 @@
 # The Foreman — Design
 
-**Version:** 1.2 · 2026-11-19
+**Version:** 1.4 · 2026-11-22
 **Status:**
 - Architecture approved.
 - Phase 0 complete: every former *[Phase 0]* item is confirmed and applied here. Evidence: `acceptance/RESULTS.md`.
 - Phases 1–4 built and tested. v1.2 records the implementation details that refine this design (§4, §8, §9, §10, §12).
+- v1.4 adds the first-pass program: slash commands off and fan-out flagged (F27), per-task model with quota fallback, `rework --continue`, failure classification, the review brief, the executor inner loop (§15), the lessons ledger, rebase on accept and the requirement map. Appendix D lists every new record field.
 **Companion docs:** `IMPLEMENTATION-PLAN.md`, `ACCEPTANCE-TESTS.md`, `OPERATOR-GUIDE.md`
 
 ---
@@ -66,6 +67,10 @@ Each project must have exactly **one** working copy that agents use. Its room na
 | F15 | Global `core.autocrlf=true`: git warns `LF will be replaced by CRLF`. | setup |
 | F16 | A typical trivial run takes 20–100 s and uses about 22–33k tokens. Through room.py, with the prompt and preamble, a small task took about 135 s and 49k tokens, and the pilot about 297 s and 170k tokens. | all, Phase 5 |
 | F17 | (agy 1.5.12) For a command an allow rule permits, the agent can re-run it **outside the sandbox** (a bypass option of its command tool) without any approval. The stream parameters do not show the bypass. In the pilot, `pnpm` failed in the sandbox (`EPERM` on `AppData\Roaming`), and Gemini bypassed it. | Phase 5 pilot |
+
+| F18–F22 | (agy 1.5.14) `/teamwork`, `/swarm` and skills expand in print mode; teamwork workers' actions are missing from the stream; see `acceptance/RESULTS.md` (X1). | X1 |
+| F27 | (agy 1.5.14) Deny rules named after tools (`run_workflow(*)`, `invoke_subagent(*)`, `define_subagent(*)`) are accepted silently but **match nothing**. The rule kinds the binary knows are `command`, `read_file`, `write_file`, `read_url`, `execute_url`, `download_url`, `mcp` and `unsandboxed`. `run_workflow` is checked as an unsandboxed **command**: in the sandbox model it needs approval, so it ends the round. `define_subagent` and `invoke_subagent` **ran with no approval** in the sandbox model; `invoke_subagent` appears as a step of type `subagent` with no tool details, and the subagent's own actions are not in the stream. | probes 2026-11-22 |
+| F28 | (agy 1.5.14) Settings keys `disabledTools`, `excludeTools` and `tools` are rejected (`--settings: unknown setting`); no settings key removes a built-in tool. With F27, tools can be neither denied nor removed by name. | X6 |
 
 **Key consequences** (applied in §4–§12):
 - The Foreman parses the event stream itself (§8).
@@ -151,6 +156,7 @@ rooms\<room-name>\          e.g. rooms\my-app\
   STOP_REQUESTED            transient marker written by `stop`
   PAUSE                     exists = no new dispatch (the user may create it by hand)
   HANDOFF.md                Claude's milestone handoff notes (optional)
+  LESSONS.md                known pitfalls, one per line; added to every prompt (`lesson add`)
   tasks\T-0007\
     task.md                 written by Claude (§5)
     task-state.json         lifecycle — written only by room.py
@@ -161,6 +167,7 @@ rooms\<room-name>\          e.g. rooms\my-app\
       agy-stderr.log        raw stderr
       result.json           Gemini's structured result (extracted)
       report.md             human-readable rendering
+      review.md             one-page review brief for the manager (§8)
       verify-1.log …        output of each verification command
       run.json              facts recorded by room.py (Appendix C)
     rounds\2\
@@ -216,11 +223,14 @@ max_prompt_chars = 24000
 env_scrub        = ["*TOKEN*", "*SECRET*", "*PASSWORD*", "*API_KEY*", "*ACCESS_KEY*",
                     "GITHUB_*", "GH_*", "ANTHROPIC_*", "OPENAI_*", "AWS_*", "AZURE_*", "NPM_TOKEN"]
 env_passthrough  = []        # names exempt from env_scrub, e.g. "GEMINI_API_KEY" if agy auth needs it
+slash_commands   = false     # true: no --disable-slash-commands, so /commands and skills in task text expand (F18)
+fan_out          = false     # true: subagents and workflows are accepted (FAN_OUT_USED becomes a notice)
 
 [verify]
 default_commands = ["pnpm run typecheck", "pnpm run test"]
 timeout_minutes  = 15
 room_run         = "after_review"   # when room.py runs these itself: after_review | after_round | never (§8)
+rerun_failed     = 1                # 0–3: re-run a code-class failure unchanged; a later pass is "flaky"
 
 [policy]
 max_rounds           = 3
@@ -253,6 +263,8 @@ verify          = ["pnpm run typecheck", "pnpm --filter @my-app/shared-types tes
 timeout_minutes = 30
 extra_allow     = []
 max_rounds      = 3
+model           = "gemini-3.8-flash-high"   # optional; falls back to the room model on quota
+effort          = "high"                    # optional: low | medium | high | xhigh | max
 +++
 
 ## Goal
@@ -268,6 +280,7 @@ max_rounds      = 3
 | `allowed_paths` | no | Prefixes Gemini may change. Missing or empty → no scope check, warning `NO_SCOPE`. |
 | `verify` | no | Commands that prove the task. Each is added to Gemini's allowlist as an exact rule and listed in the prompt. room.py also runs them after a `DONE` round (§8). Missing → room defaults. `[]` → verification skipped (warning `VERIFY_SKIPPED`). |
 | `timeout_minutes`, `max_rounds` | no | Override room defaults |
+| `model`, `effort` | no | Override the room's `agent.model` / `agent.effort` for this task (`agy models` lists the ids). If a run with the task's model reports quota exhaustion (stderr, the result `error`, or a non-JSON answer matching `RESOURCE_EXHAUSTED`, `quota`, `429`, `rate limit`), the same round is relaunched once with the room model, in the remaining time; the first attempt's stream is kept as `agy-stdout.attempt-1.jsonl` and an event `model_fallback` is logged. Quota exhaustion with no fallback left is warning `QUOTA_EXHAUSTED`. |
 | `extra_allow` | no | Extra allow rules for this task only, e.g. `command(regex:^npm --workspace web test$)`. Plain `command(X)` is an exact match; `command(regex:…)` is a full match (F4). Base deny rules cannot be overridden (Deny > Allow). Claude's choice; recorded in `run.json`. |
 
 The task id comes from the folder name (`T-0007`) and is not repeated in the front matter.
@@ -281,6 +294,7 @@ The task id comes from the folder name (`T-0007`) and is not repeated in the fro
 2. A metadata block: task id, round, branch, allowed paths, verification commands, and **"Commands you may run"**, the exact allowed commands in plain form, one per line.
 3. The task body.
 4. For round 2 and later: `feedback.md` plus a summary of the previous round's result.
+5. **Known pitfalls:** every line of the room's `LESSONS.md` (headings, comments and blank lines skipped), under "Known pitfalls in this project". Also on a `--continue` round, since a lesson may have been added in between. `run.json` records `lessons_count`. The manager adds one with `room.py lesson add "<text>"` (one line, ≤ 300 characters, duplicates ignored, event `lesson_added`) when it has fixed the same kind of executor mistake twice; `lesson list` prints them. The lines count towards `max_prompt_chars`.
 
 **Prompt length:**
 - The prompt is passed as the `-p` argument.
@@ -294,13 +308,16 @@ agy -p <prompt> --output-format stream-json --mode accept-edits
     --json-schema <tool home>\templates\result.schema.json
     --settings <round dir>\agy-settings.json
     --print-timeout <timeout_minutes>m
-    [--model M] [--effort E] [--sandbox] [--conversation <id>]
+    [--model M] [--effort E] [--sandbox] [--disable-slash-commands] [--conversation <id>]
 ```
 
 **Launch rules:**
 - **cwd:** repo root.
 - **Never passed:** `--add-dir`, `--dangerously-skip-permissions`.
 - **`--sandbox`:** only if `[agent] sandbox = true`.
+- **`--disable-slash-commands`:** always, unless the room sets `slash_commands = true`. Without it a task text that contains `/teamwork` or a skill name starts a team or a skill in print mode (F18–F22).
+- **Denied tools** (`agent.denied_tools`, fnmatch patterns; default `*browser*`, `run_workflow`, `*subagent*`, `schedule`, `manage_inbox`, `send_message`, `generate_image`, `search_marketplace`, `search_web`): agy offers about 60 tools and none can be removed (F27, F28), so this is **detection, not pruning**: the prompt names the patterns, `run.json` records `tools {mode, enforcement: "detect", denied_patterns, offered, denied_offered, used, used_denied}`, and using a denied tool that is not fan-out is warning `DENIED_TOOL_USED`. Patterns that would match a tool the executor needs (`run_command`, the file tools, search, `finish`…) are a config error. It saves no tokens until agy can drop tools.
+- **Fan-out (subagents, workflows, scheduled jobs):** agy cannot deny these tools by name (F27), so they are **detected, not prevented**. The preamble forbids them; every step named in `agent.FAN_OUT_TOOLS`, and every step of type `subagent`, is listed in `activity.fan_out`, and any such step is warning `FAN_OUT_USED` (a notice when the room sets `fan_out = true`). `run_workflow` itself already ends a sandbox-model round (F27).
 - **`--conversation`:** only on rework rounds, with the previous round's `conversation_id` (F11). Phase 5 checks that a resumed conversation behaves well in print mode. If it does not, every round is a fresh conversation, with full context in the prompt.
 - **Effective settings**, written to the round folder and passed as a file (F5, F9). They always start from `agy-settings.base.json`, with `{REPO}` replaced by the absolute repo path in forward-slash form. Then:
   - **sandbox model (default):**
@@ -329,6 +346,14 @@ Gemini's final answer must be one JSON object that matches `templates/result.sch
 | `blocked_reason` | Required when `BLOCKED` |
 | `questions[]` | Questions for Claude |
 | `open_issues[]` | Known gaps or risks |
+| `requirement_map[]` | Optional. `{id, files[], tests[], note}` per numbered requirement (below) |
+
+**Requirement map** (`reqmap.py`, 1.4). When the task's `## Requirements` section (or, without one, its body) numbers requirements `R1`, `R2`…, the prompt metadata asks for one `requirement_map` entry per id. After the round (after the inner loop, on the final answer) The Foreman checks, mechanically:
+- every id is mapped, and no mapped id is unknown;
+- every mapped file changed in the task (`base_sha` to the working tree);
+- at least one test is named, and every named test appears in an **added** line of the task's diff.
+
+`run.json` gains `requirement_map: {ids, rows: [{id, files, tests, check}], gaps: [...]}` (null when the task has no R-numbers), any gap is warning `REQUIREMENT_MAP_GAPS`, and the review brief shows the map as a table. It checks that the evidence exists, not that a test is good.
 
 **Extraction and validation:**
 - The result is the `structured_output` object of the final `result` event (F11). It is absent when a permission check aborted the run (F2). Extraction is isolated in one function, `agent.extract_result()`.
@@ -408,6 +433,29 @@ dispatch T
 
 **If agy writes its own side files into the repo** (acceptance test A1, question 7), they are excluded through the repo's local `.git/info/exclude`, with the user's approval. They are never committed, and no tracked `.gitignore` is changed for them.
 
+**Review brief** (`review.py`, `rounds/<n>/review.md`). Written after every round and rewritten after each `verify T`, from The Foreman's own records, so the manager reads one page before the diff:
+- verdict, run, verify status and failure class, the model that ran, continuation;
+- the task's `## Requirements` and `## Acceptance criteria` sections, verbatim;
+- the requirement map, when the task numbers its requirements;
+- every warning with a one-line meaning, notices, claim mismatches;
+- checks: each verify command with its class and evidence, plus scope / protected / sensitive results;
+- diff stats by file (status, +/-, test files marked), biggest first;
+- **hunks to read first**: generic risk signals only (skipped or focused tests, silenced checkers, TODOs, swallowed errors, debug output, literal credentials, removed assertions, 40+ deleted lines, protected or out-of-scope paths);
+- the executor's summary, quoted as a claim.
+
+A failure to write it never fails the round (notice `REVIEW_BRIEF_FAILED`). `run.json` gains `review: "review.md"` and `show --json` gains `review` (the text).
+
+**Failure classification** (`classify.py`). Every room-run verify command that fails gets a `failure_class`, with the deciding log line as `failure_evidence`:
+
+| Class | Decided by | Meaning for the manager |
+|-------|-----------|-------------------------|
+| `environment` | exit 127 / 9009, or a log line such as `ECONNREFUSED`, `ENOTFOUND`, `EADDRINUSE`, `is not recognized as an internal or external command`, `command not found`, `could not connect to server`, `database … does not exist`, `no space left on device` | Fix the machine or its services; a rework will not help |
+| `timeout` | the command hit `verify.timeout_minutes` | Slow or hanging tests |
+| `code` | any other failure | Rework with the failing output |
+| `flaky` | a `code` failure that passed when run again unchanged (`verify.rerun_failed` times at most) | The row counts as passed (`room_exit_code` 0, `first_exit_code` kept, `reruns[]` logged), and warning `FLAKY_VERIFY` asks for a look |
+
+Environment and timeout failures are never re-run. The verify block (and each `verify-manual-*.json`) gains `failure_class` (the dominant class: environment > timeout > code > flaky) and `failure_classes` (counts). The summary prints `[FAIL env]`, `[FAIL code]`, `[FAIL timeout]` or `[ok flaky]`.
+
 **`verdict_hint`** in `run.json`:
 - `READY_FOR_REVIEW` only when every one of these holds:
   - run `COMPLETED`, result `VALID`, agent `DONE`;
@@ -418,12 +466,20 @@ dispatch T
 - It is a hint for Claude, never a decision.
 
 **Warnings and notices** (as implemented):
-- **Warnings affect the verdict:** `AGENT_ERROR`, `AGENT_SETTINGS_REJECTED`, `DENIED_BY_RULE`, `CLAIM_MISMATCH`, `AGENT_COMMITTED`, `NO_SCOPE`, `SCOPE_VIOLATION`, `PROTECTED_PATH`, `SENSITIVE_FILES`, `SNAPSHOT_FAILED`, `VERIFY_SKIPPED`, `RECOVERED`, `ROOM_ERROR`.
+- **Warnings affect the verdict:** `FAN_OUT_USED`, `AGENT_ERROR`, `AGENT_SETTINGS_REJECTED`, `DENIED_BY_RULE`, `CLAIM_MISMATCH`, `AGENT_COMMITTED`, `NO_SCOPE`, `SCOPE_VIOLATION`, `PROTECTED_PATH`, `SENSITIVE_FILES`, `SNAPSHOT_FAILED`, `VERIFY_SKIPPED`, `RECOVERED`, `ROOM_ERROR`.
 - **`CLAIM_MISMATCH`** means Gemini says a command passed, but the activity log shows it was not run, was refused, or exited non-zero.
+- **`REQUIREMENT_MAP_GAPS`** (warning): the requirement map is incomplete or names files or tests the diff does not contain.
+- **`CONTAINER_VERIFY_FAILED`**, **`TESTS_CHANGED_IN_LOOP`** (warnings): see §15.9.
+- **`FLAKY_VERIFY`** (warning): a verify command passed only on a re-run.
+- **`QUOTA_EXHAUSTED`** (warning): the final attempt ended on a quota or rate-limit message.
 - **Notices are information only** and do not affect the verdict:
+  - `MODEL_FALLBACK (<task model> -> <room model>)`.
+  - `FAN_OUT_USED` when the room sets `fan_out = true`.
   - `ANTIGRAVITY_IDE_RUNNING`: the IDE's `language_server.exe` is running; agy's sidecars do not count.
   - `AGENT_VERSION_CHANGED`.
   - `STREAM_BAD_LINES`.
+
+**Likely stuck** (`history.py`, 1.4). The room learns its usual round time: the median `duration_s` of the final round of its accepted tasks (the latest 50; `COMPLETED` rounds only; at least 5 samples). When a running round passes 2.5× that, The Foreman logs event `round_likely_stuck`, adds `likely_stuck {at, elapsed_s, median_s, threshold_s, samples}` to `state.running` (so `status` shows it) and, at the end, notice `LIKELY_STUCK (…)`. It never kills the round: the hard timeout below still applies. `run.json` records `stuck_watch {median_s, samples, threshold_s, flagged_at_s}` (nulls and 0 samples when there is no history yet).
 
 **Timeouts:**
 - `timeout_minutes` accepts decimals.
@@ -448,7 +504,11 @@ dispatch T
 
 **`accept T -m "<message>"`**
 1. Requires `AWAITING_REVIEW`, a clean tree, and HEAD on `room/T`.
-2. Refuses (exit 3) if `base_branch` moved since `base_sha`. The invariant should prevent this; if it happens, Claude resolves it manually.
+2. **Rebase on accept** (1.4). If `base_branch` moved since `base_sha` (another task or a hand commit landed), after the verify gate below passes on the **reviewed** head:
+   - the reviewed head is kept on a backup branch `room/T-…-pre-rebase-<sha7>`;
+   - `git rebase <base>` runs on the task branch (hooks run; The Foreman is the committer). On a conflict the rebase is aborted, the branch is exactly as before, and accept refuses (exit 3) naming the conflicting files;
+   - `base_sha` becomes the new base; `task-state.json` gains `rebases[] {ts, from_base, to_base, old_head, new_head, backup}` and the event `rebased` is logged;
+   - the verify commands run again on the rebased head (`verify-manual-<k>.json` with `rebased_from`). A failure refuses the accept: nothing is merged, the task stays `AWAITING_REVIEW` on the rebased branch. With `--skip-verify-gate` this run is skipped and logged.
 3. **Verify gate.** If the branch has changes and the task has verify commands, `accept` requires a **passing verification of exactly the current branch head**. Either of these counts:
    - a `verify-manual-*.json` with `tree_clean: true`;
    - a `run.json` verify block with `status: PASSED`.
@@ -466,11 +526,17 @@ This produces one commit per task. Each project's commit-message convention for 
 2. Refuses on a dirty tree unless `--stash-leftovers` is given, which runs `git stash push -u -m "foreman T-0007 leftovers"`. Stashing is reversible.
 3. Runs `git checkout <base>` and marks the task `REJECTED`. The branch is kept.
 
-**`rework T [--override-cap "<reason>"]`**
+**`rework T [--override-cap "<reason>"] [--continue]`**
 1. Requires `AWAITING_REVIEW`.
 2. Requires rounds < `max_rounds`, unless the override is given (its reason is logged).
 3. Creates `rounds/<n+1>/feedback.md` from a template and marks the task `REWORK_READY`.
 4. Claude writes the feedback, then runs `dispatch T`.
+
+**`rework T --continue`** (for a round that stopped before it finished)
+1. Requires the last round's `run_status` to be `TIMED_OUT` or `INTERRUPTED` (a recovered round counts) and a recorded executor `conversation_id` (from the result, or the stream's `init` event).
+2. Writes a default `feedback.md` ("continue from where round N stopped"); Claude may add to it.
+3. The next `dispatch` resumes that conversation with `--conversation <id>` and sends a **short prompt**: a continue header, the task metadata, the previous round's facts and the feedback. The preamble and the task body are already in the conversation, so they are not sent again.
+4. `run.json` records `continuation: {round, of_round, conversation_id, reason}`. The round counts against `max_rounds`.
 
 **`stop [--reason ".."]`** (needs no lock, so it works while `dispatch` holds the lock)
 - If a round is running: writes `STOP_REQUESTED` and runs `taskkill /PID <agent_pid> /T /F`. The dispatcher then records `INTERRUPTED`, snapshots partial work (unless sensitive files are present), and finishes normally.
@@ -490,6 +556,7 @@ This produces one commit per task. Each project's commit-message convention for 
 | `accept T -m ".."` | Squash-merge into the base branch | yes | 0, 3, 4 |
 | `reject T` | Close without merging | yes | 0, 3, 4 |
 | `stop` | Kill the running round | no | 0, 3 |
+| `lesson add "<text>"` / `lesson list` | Add to or list the room's known pitfalls | no | 0, 2 |
 | `pause ["reason"]` / `unpause` | Create or remove `PAUSE` (does not affect a running round) | no | 0 |
 | `doctor` | Check Python, git, repo, agent path and version, config, lock, orphan processes | no | 0, 2 |
 
@@ -654,6 +721,108 @@ This produces one commit per task. Each project's commit-message convention for 
 
 ---
 
+## 15. Executor inner loop (1.4; approved by the owner 2026-11-22)
+
+### 15.1 Why
+The executor never sees a real test run: its sandbox has no network, no user profile and no services, so package managers and database tests fail there (§11). Today the manager (Claude) becomes the test runner: it runs `verify`, reads the failure, writes feedback and dispatches again, on its own quota. The inner loop moves that loop to the executor's quota: after a round, The Foreman runs the verify commands **inside a locked-down container**, and on **code** failures continues the same agy conversation with the failing output, up to N times, before the manager is involved.
+
+### 15.2 What does not change
+- The executor's permissions: same settings, same sandbox, same deny list. The executor gains no tool, no network, no path.
+- The host never runs unreviewed code. `verify.room_run` keeps its meaning; the loop never runs anything on the host.
+- The manager still reviews the final diff and runs the accept gate. Nothing is merged automatically.
+
+### 15.3 Configuration (room.toml; off unless the room sets it)
+
+```toml
+[verify]
+inner_loop        = 0           # N > 0 enables the loop: at most N fix iterations per round (max 5)
+inner_loop_minutes = 30         # total time budget for all iterations of one round
+
+[container]                     # required when inner_loop > 0
+engine     = "docker"
+image      = "<registry>/<image>@sha256:<digest>"   # pinned by digest; doctor warns on a tag
+workdir    = "/work"
+user       = "1000:1000"        # never root
+memory     = "4g"
+cpus       = 2
+pids_limit = 512
+deps_volume = ""                # optional read-only volume with installed dependencies (§15.5)
+env        = {}                 # the only environment the container gets (no host variables)
+services   = []                 # e.g. [{ name = "db", image = "postgres@sha256:…", env = { … } }]
+```
+
+### 15.4 Loop algorithm
+
+```
+after step 15 of dispatch (§8), when inner_loop > 0:
+ eligible only if: run COMPLETED · executor DONE · snapshot COMMITTED or NO_CHANGES ·
+                   no SCOPE_VIOLATION, PROTECTED_PATH, SENSITIVE_FILES, AGENT_COMMITTED, FAN_OUT_USED,
+                   CLAIM_MISMATCH (these need the manager)          else stopped_because = "not_eligible"
+ k = 0
+ loop:
+   container verify of the snapshot commit (§15.5) → rows with failure classes (§8)
+   all passed                          → stopped_because = "passed"
+   any environment or timeout class    → stopped_because = "environment"   (code cannot fix it)
+   k == N                              → stopped_because = "max_iterations"
+   budget spent                        → stopped_because = "budget"
+   same failure signature as k-1       → stopped_because = "no_progress"
+   k += 1
+   prompt = failing commands + failure excerpts (classify.failure_excerpt, ≤ 80 lines each,
+            ≤ 6,000 characters in all), fenced and labelled as test output, plus:
+            "fix the code; do not skip, delete or weaken tests unless the task asks for it"
+   agy --conversation <same id> … (same settings, sandbox, model, remaining budget as --print-timeout)
+   parse · checks · snapshot "room(T): round n fix k"   (any new check warning → stopped_because = "checks")
+```
+
+Each iteration is recorded under `rounds/<n>/inner/<k>/` (prompt.md, agy-stdout.jsonl, agy-stderr.log, container-verify-*.log). Iterations do not count against `max_rounds`. Warning `TESTS_CHANGED_IN_LOOP` is raised when a fix iteration modifies a test file, and the review brief lists each iteration's diff.
+
+### 15.5 Container verify
+1. `git archive <snapshot sha>` → a tar of **tracked files only** at exactly the reviewed-to-be commit (no `.git`, no hooks, no untracked or ignored files, no host `node_modules`).
+2. Services: `docker network create --internal foreman-<room>-<task>-<n>`; each declared service starts on it with `--pull never`. With no services the verify container uses `--network none`.
+3. `docker create --pull never --network none|<internal> --cap-drop ALL --security-opt no-new-privileges --pids-limit … --memory … --cpus … --user … --read-only --tmpfs /tmp --tmpfs <workdir>:exec [--mount type=volume,src=<deps_volume>,dst=…,readonly] --env <only container.env> <image> <shell> -c "<verify command>"`, then `docker cp - <id>:<workdir>` from the archive, then `docker start -a` with the verify timeout; `docker rm -f` always. One container per command; output captured by room.py into the round folder.
+4. Never passed: `--privileged`, the Docker socket, any bind mount of a host path, host environment variables, `--network host`, a published port.
+5. Images are never pulled during a loop (`--pull never`). `room.py container prepare` (user-run) pulls the pinned images and, if the room uses `deps_volume`, fills it by running the room's install command **on the base branch's committed lockfile only** (reviewed code), with network, in the same kind of container. Task-branch code never runs with network.
+6. Cleanup: containers, the internal network and tmpfs go away after each command; containers carry a `foreman.room` label so `doctor` can find leftovers.
+
+### 15.6 Threat model
+
+Assets: the user's Windows account and files (credentials, SSH keys, browser data), the network (exfiltration), the repository and its history, The Foreman's records, the user's Docker environment, both agents' quotas.
+
+| # | Threat | Mitigation | Residual risk |
+|---|--------|-----------|---------------|
+| T1 | Unreviewed agent code runs on the host | The loop runs code only in the container; `room_run` is unchanged | none new |
+| T2 | Code escapes the container | Docker Desktop runs containers in a WSL2 VM; no privileges, all capabilities dropped, no-new-privileges, non-root user, no socket, no host mounts | A kernel or Docker escape reaches the VM and, from it, possibly the host. The container is a strong safeguard, **not a guaranteed boundary** (P7) |
+| T3 | Secrets are read | No host env, no host mounts, tracked files only; the snapshot already refuses sensitive files | Secrets committed to the repo are visible, as they already are to the executor |
+| T4 | Exfiltration over the network | `--network none`, or an `--internal` network that only reaches the declared services; no pulls during the loop | A declared service image with its own outbound behaviour cannot reach out either (internal network) |
+| T5 | Write-back or persistence on the host | No bind mounts; results come back only as captured output; containers removed; deps volume read-only | Docker images and volumes persist by design; `doctor` lists `foreman.room` leftovers |
+| T6 | Resource abuse (fork bomb, mining, disk fill) | pids, memory and CPU limits, tmpfs, per-command timeout, total budget | The machine can be slow during a loop |
+| T7 | Prompt injection through test output fed back to the executor | Excerpts trimmed, fenced and labelled as data; the executor's permissions do not change, so injected text can only make it do what it could already do | A wasted iteration; the manager reviews the final diff |
+| T8 | The executor games the tests (skips, deletes or weakens them) | Prompt rule; `TESTS_CHANGED_IN_LOOP`; review-brief risk hunks; per-iteration diffs | Subtle weakening still needs the manager's review |
+| T9 | Quota or time runaway | N ≤ 5, time budget, stop on environment class, stop on no progress | Up to N extra executor runs per round (the executor's quota) |
+| T10 | Supply chain of the images | Images pinned by digest; `--pull never` in the loop; doctor warns on tags | A pinned image the user chose can still be malicious |
+| T11 | Dependency install scripts | Run only by `container prepare`, user-triggered, on the base branch's reviewed lockfile, in a container | Same trust as a developer installing dependencies |
+
+### 15.7 Records (additive)
+`run.json` gains `inner_loop` (null when the room has no loop): `{max, budget_minutes, container: {image, network: "none"|"internal", image_pinned}, iterations: [{k, verify: {status, head, failure_class, failure_classes, commands}, agent: null for k = 0, else {run_status, exit_code, conversation_id, result_status, agent_status, duration_s, usage, summary}, snapshot_sha, files, warnings}], stopped_because: passed|environment|max_iterations|budget|no_progress|stopped|agent|checks|not_eligible, not_eligible_because?, final: {status, head, failure_class}}`. `verify.container` repeats `final`; `verify.status` and `verify.source` keep their meaning (host evidence).
+
+### 15.8 Decisions (conservative defaults, 2026-11-22)
+1. **Accept gate unchanged.** A container pass is recorded as `verify.container` and in the review brief, but the gate still needs a host pass of the branch head (`verify T` or `room_run = "after_round"`). The host run happens after the loop, so it checks the final head.
+2. **Dependencies come from the owner's image**, optionally plus a read-only volume the owner fills (`deps_volume`, `deps_path`). The Foreman has no network step at all: **no `container prepare` command was built**, and §15.5 item 5 applies only to pulling, which the owner does by hand.
+3. **Off by default:** `inner_loop = 0`; a room opts in with 1–5. `inner_loop_minutes = 30`.
+
+### 15.9 As built
+- `container.py` runs each verify command in a fresh container: `git archive` of the commit, rewritten so every entry and the workdir belong to `container.user` → `docker create` (flags in §15.5, enforced by tests; no `--workdir`, the command is `cd <workdir> && <command>`) → `docker cp -a - <id>:/` → `docker start -a` with the verify timeout → `docker rm -f`. `--read-only` is **not** used: `docker cp` cannot write into a read-only root filesystem, so the workdir lives in the container's own writable layer, which is removed with it.
+- **Services keep the default capabilities.** Official database images switch users at start and exit under `--cap-drop ALL` (X5). Services run images the owner pinned, not task code, and still get `no-new-privileges`, the pid/memory/CPU limits and the internal network only. The verify containers keep `--cap-drop ALL`.
+- `container.user` must be a numeric `uid[:gid]` other than 0; `container.workdir` an absolute path.
+- Real-engine smoke test: `acceptance/RESULTS.md` X5.
+- A missing image, a service that does not start or an engine error (exit 125) is class `environment`, so the loop stops without spending a fix.
+- `innerloop.py` runs the loop; each fix iteration continues the conversation with the same model, effort, settings and sandbox. Its snapshot is `room(T): round n fix k - <title>`.
+- After a loop with fixes, the round's `result.json`, `report.md`, `activity` and claim check come from the **last** iteration; every iteration's stream stays in `rounds/<n>/inner/<k>/`. `git.files`, totals and the scope and protected-path checks are recomputed for the whole round.
+- New warnings: `CONTAINER_VERIFY_FAILED` (the loop ended without a container pass), `TESTS_CHANGED_IN_LOOP`. Events: `inner_loop_verify`, `inner_loop_fix`.
+- `doctor` warns on an unpinned image and fails when the engine is missing.
+
+---
+
 ## Appendix A — Gemini preamble (`prompts/gemini-preamble.md`)
 
 ```text
@@ -703,6 +872,12 @@ Rules — not optional:
                                         "outcome": { "type": "string", "enum": ["passed", "failed", "denied", "not_run"] },
                                         "note":    { "type": "string" } } } },
     "blocked_reason": { "type": "string" },
+    "requirement_map": { "type": "array", "items": { "type": "object", "additionalProperties": false,
+                        "required": ["id", "files", "tests"],
+                        "properties": { "id": { "type": "string" },
+                                        "files": { "type": "array", "items": { "type": "string" } },
+                                        "tests": { "type": "array", "items": { "type": "string" } },
+                                        "note":  { "type": "string" } } } },
     "questions":      { "type": "array", "items": { "type": "string" } },
     "open_issues":    { "type": "array", "items": { "type": "string" } }
   }
@@ -772,3 +947,42 @@ Rules — not optional:
   "verdict_hint": "READY_FOR_REVIEW"
 }
 ```
+
+## Appendix D — Data contract additions in 1.4 (for reports)
+
+Every field below is **additive**: nothing existing was renamed or removed, and a reader must treat a missing field as "not recorded" (older rounds).
+
+**`run.json`**
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `agent.model` | string \| null | The model that actually ran the final attempt (null = agy default). Before 1.4: the room model |
+| `agent.effort` | string \| null | Effort of the final attempt |
+| `agent.model_requested`, `agent.model_source` | string \| null, `task`\|`room`\|`default` | What the task or room asked for |
+| `agent.model_fallback` | `{from, to, reason}` \| null | Set when the task model ran out of quota and the room model took over |
+| `agent.attempts[]` | `{model, effort, exit_code, timed_out, quota_exhausted, conversation_id, files_written}` | One per agy launch of the main round |
+| `agent.slash_commands`, `agent.fan_out_allowed` | bool | The room's opt-ins |
+| `activity.fan_out[]` | `{step, tool, state}` | Subagent / workflow steps seen in the stream |
+| `continuation` | `{round, of_round, conversation_id, reason}` \| null | This round continued a stopped one |
+| `verify.failure_class` | `environment`\|`timeout`\|`code`\|`flaky` \| null | Dominant class of the room run |
+| `verify.failure_classes` | `{class: count}` | |
+| `verify.commands[].failure_class`, `.failure_evidence`, `.reruns[]`, `.first_exit_code` | | Per command; `first_exit_code` only for flaky |
+| `verify.container` | `{status, head, failure_class}` | Last container verify of the inner loop (evidence only; not the gate) |
+| `inner_loop` | object \| null | §15.7 |
+| `review` | `"review.md"` \| null | The round's review brief |
+| `lessons_count` | int | Lessons injected into the prompt |
+| `stuck_watch` | `{median_s, samples, threshold_s, flagged_at_s}` | §8 likely stuck |
+| `tools` | `{mode, enforcement, denied_patterns, offered, denied_offered[], used[], used_denied[]}` | §6 denied tools |
+| `requirement_map` | `{ids, rows: [{id, files, tests, check}], gaps}` \| null | §7 |
+| new warnings | | `FAN_OUT_USED`, `DENIED_TOOL_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS` |
+| new notices | | `LIKELY_STUCK (…)`, `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)` |
+
+**`verify-manual-<k>.json`:** `failure_class`, `failure_classes`, commands as above, `rebased_from` (the reviewed head, when accept verified a rebased head).
+
+**`task-state.json`:** `continuation` (pending continuation), `rebases[] {ts, from_base, to_base, old_head, new_head, backup}`.
+
+**`events.jsonl`** new events: `model_fallback {from, to, reason}`, `inner_loop_verify {k, status, failure_class}`, `inner_loop_fix {k, run_status, snapshot}`, `lesson_added {text}`, `round_likely_stuck {at, elapsed_s, median_s, threshold_s, samples}`, `rebased {from_base, to_base, old_head, new_head, backup}`, `rebase_refused {conflicts, backup}`; `rework_ready` may carry `continuation`; `manual_verify` may carry `rebased_from`; `verify_gate_skipped` may carry `after: "rebase"`.
+
+**`show --json`:** `review` (the brief's text).
+
+**Files per round:** `review.md`; `agy-stdout.attempt-<k>.jsonl` / `agy-stderr.attempt-<k>.log` (quota fallback); `verify-<i>-rerun-<k>.log`; `inner/<k>/` (prompt.md, agy-stdout.jsonl, agy-stderr.log, container-verify-<i>.log, container-verify-engine.log).

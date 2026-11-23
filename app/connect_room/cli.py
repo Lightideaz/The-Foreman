@@ -12,7 +12,7 @@ import traceback
 import urllib.parse
 from pathlib import Path
 
-from . import __version__, agent, config, dispatch, gitops, lifecycle, lock, proc, render, store
+from . import __version__, agent, config, container, dispatch, gitops, lessons, lifecycle, lock, proc, render, store
 from .errors import RoomError, UsageError, Refused
 from .state import Room, new_room_state, resolve_room_dir
 
@@ -60,6 +60,8 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("rework", help="open the next round and its feedback.md")
     s.add_argument("task")
     s.add_argument("--override-cap", metavar="REASON")
+    s.add_argument("--continue", dest="cont", action="store_true",
+                   help="resume the executor conversation of a TIMED_OUT or INTERRUPTED round")
     s = sub.add_parser("accept", help="squash-merge the task branch into the base branch")
     s.add_argument("task")
     s.add_argument("-m", "--message", required=True)
@@ -74,6 +76,9 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("pause", help="block new dispatches")
     s.add_argument("reason", nargs="?", default="")
     sub.add_parser("unpause", help="allow dispatches again")
+    s = sub.add_parser("lesson", help="the room's known pitfalls, added to every executor prompt")
+    s.add_argument("action", choices=["add", "list"])
+    s.add_argument("text", nargs="?", default="")
     s = sub.add_parser("doctor", help="check the room, repo, agent and environment")
     s.add_argument("--json", action="store_true", help="results with a fix hint each")
     return p
@@ -291,6 +296,8 @@ def show_data(room: Room, tid: str, round_no: int | None) -> dict:
     report = rdir / "report.md"
     if report.exists():
         out["report"] = store.read_text(report)
+    brief = rdir / "review.md"
+    out["review"] = store.read_text(brief) if brief.exists() else None
     return out
 
 
@@ -341,6 +348,10 @@ def cmd_status(room: Room, args: argparse.Namespace) -> list[str]:
                  f"running: {r['task']} round {r['round']} | dispatcher pid {r['dispatcher_pid']} "
                  f"({'alive' if r['dispatcher_alive'] else 'gone'}) | agent pid {r.get('agent_pid')} "
                  f"({'alive' if r['agent_alive'] else 'gone'}) | since {r['started_at']}")
+    if r and r.get("likely_stuck"):
+        s = r["likely_stuck"]
+        lines.append(f"LIKELY STUCK: running past {s['threshold_s']:g}s ({s['samples']} accepted rounds took a "
+                     f"median of {s['median_s']:g}s); it is not killed: check it, or `stop` it")
     lk = d["lock"]
     lines.append("lock: free" if not lk else
                  f"lock: pid {(lk['holder'] or {}).get('pid')} `{(lk['holder'] or {}).get('command')}` "
@@ -562,6 +573,15 @@ def doctor_results(room_dir: Path) -> list[dict]:
                 "Remove the saved grants for this folder in the Antigravity app's permission settings")
     else:
         res.add("OK", "grants", "Antigravity project entry has no permission grants")
+    if cfg["verify"]["inner_loop"]:
+        ct = cfg["container"]
+        res.add("OK" if container.pinned(ct["image"]) else "WARN", "container_image",
+                f"inner loop: up to {cfg['verify']['inner_loop']} fixes per round in {ct['image']}",
+                "" if container.pinned(ct["image"]) else "Pin container.image by digest (image@sha256:...) so the "
+                "loop always runs the image you checked")
+        if not shutil.which(ct["engine"]) and not Path(ct["engine"]).exists():
+            res.add("FAIL", "container_engine", f"container engine not found: {ct['engine']}",
+                    "Install and start Docker Desktop, or set verify.inner_loop = 0", LINKS["docker"])
     if not cfg["verify"]["default_commands"]:
         res.add("WARN", "verify_commands",
                 "verify.default_commands is empty: tasks without `verify` get no verification",
@@ -583,8 +603,22 @@ def _new(room: Room, args: argparse.Namespace) -> list[str]:
 
 
 def _rework(room: Room, args: argparse.Namespace) -> list[str]:
-    path = lifecycle.rework(room, args.task, args.override_cap)
+    path = lifecycle.rework(room, args.task, args.override_cap, args.cont)
+    if args.cont:
+        return [f"{args.task} will continue the same executor conversation. {path} holds a default note "
+                f"(add to it if needed), then run: dispatch {args.task}"]
     return [f"{args.task} is ready for rework: write {path}, then run: dispatch {args.task}"]
+
+
+def _lesson(room: Room, args: argparse.Namespace) -> list[str]:
+    if args.action == "list":
+        items = lessons.read(room.dir)
+        return [f"{i}. {x}" for i, x in enumerate(items, 1)] or ["no lessons yet: lesson add \"<pitfall>\""]
+    added, count = lessons.add(room.dir, args.text)
+    if added:
+        room.event("lesson_added", text=" ".join(args.text.split())[:300])
+    return [("lesson added" if added else "that lesson is already there")
+            + f"; {count} lesson(s) go into every prompt ({room.dir / lessons.FILE})"]
 
 
 COMMANDS = {
@@ -599,4 +633,5 @@ COMMANDS = {
     "stop": lambda room, a: lifecycle.stop(room, a.reason),
     "pause": lambda room, a: lifecycle.pause(room, a.reason),
     "unpause": lambda room, a: lifecycle.unpause(room),
+    "lesson": _lesson,
 }

@@ -10,7 +10,8 @@ import time
 import traceback
 from pathlib import Path
 
-from . import __version__, agent, gitops, lifecycle, proc, render, rounds, store, verify
+from . import (__version__, agent, gitops, history, innerloop, lessons, lifecycle, proc, render, reqmap, review, rounds,
+               store, tools, verify)
 from .errors import ConfigError, Refused
 from .state import Room, transition
 
@@ -81,13 +82,24 @@ def _prepare(room: Room, tid: str) -> dict:
         if not feedback.strip() or feedback.strip() == store.read_text(lifecycle.FEEDBACK_TEMPLATE).strip():
             raise Refused(f"write the feedback in {fb} before dispatching round {n}")
         previous = _previous_summary(room, tid, n - 1)
+    known_pitfalls = lessons.read(room.dir)
+    req_ids = reqmap.requirement_ids(body)
+    continuation = task.get("continuation") if (task.get("continuation") or {}).get("round") == n else None
     prompt = agent.build_prompt(store.read_text(PREAMBLE_PATH), tid, n, branch, meta, body, verify_cmds,
-                                settings["permissions"]["allow"], feedback, previous, model)
+                                settings["permissions"]["allow"], feedback, previous, model,
+                                fan_out=cfg["agent"]["fan_out"], continuation=continuation,
+                                lessons=known_pitfalls, requirement_ids=req_ids,
+                                denied_tools=cfg["agent"]["denied_tools"])
     limit = cfg["agent"]["max_prompt_chars"]
     if len(prompt) > limit:
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "
                       "Shorten the task or point to repo files instead of pasting them")
+    model_source = "task" if meta.get("model") else ("room" if cfg["agent"]["model"] else "default")
     return {"task": task, "meta": meta, "n": n, "branch": branch, "base_branch": base_branch,
+            "continuation": continuation, "lessons": known_pitfalls, "requirement_ids": req_ids,
+            "conversation": continuation["conversation_id"] if continuation else None,
+            "model": meta.get("model") or cfg["agent"]["model"], "model_source": model_source,
+            "effort": meta.get("effort") or cfg["agent"]["effort"],
             "verify_cmds": verify_cmds, "settings": settings, "prompt": prompt, "rdir": rdir,
             "timeout_min": meta.get("timeout_minutes", cfg["agent"]["timeout_minutes"]),
             "version": version, "notices": notices}
@@ -145,45 +157,51 @@ def _run_round(room: Room, c: dict) -> list[str]:
 def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Path) -> list[str]:
     cfg, repo, task, n, rdir = room.config, room.repo, c["task"], c["n"], c["rdir"]
     tid, acfg = task["id"], cfg["agent"]
-    conversation = task.get("last_conversation_id") if n > 1 else None
-    argv = agent.build_argv(acfg, c["prompt"], SCHEMA_PATH, settings_path, c["timeout_min"], conversation)
+    conversation = c.get("conversation")
+    if conversation is None and n > 1:
+        conversation = task.get("last_conversation_id")
     env = agent.agent_env(dict(os.environ), acfg["env_scrub"], acfg["env_passthrough"])
     out_path, err_path = rdir / "agy-stdout.jsonl", rdir / "agy-stderr.log"
     marker = room.dir / lifecycle.STOP_MARKER
     started_at, t0 = store.now_iso(), time.monotonic()
     timeout_s = c["timeout_min"] * 60
     deadline = t0 + timeout_s + min(90.0, 0.25 * timeout_s)  # agy's own --print-timeout should fire first
-    timed_out = False
-    with open(out_path, "wb") as out, open(err_path, "wb") as err:
-        p = subprocess.Popen(argv, cwd=repo, stdout=out, stderr=err, stdin=subprocess.DEVNULL, env=env,
-                             **proc.popen_kwargs())
-        try:
-            st = room.load_state()
-            st["running"]["agent_pid"] = p.pid
-            room.save_state(st)
-            room.event("agent_started", tid, n, pid=p.pid)
-            while p.poll() is None:
-                if marker.exists():
-                    proc.kill_tree(p.pid)
-                    break
-                if time.monotonic() > deadline:
-                    timed_out = True
-                    proc.kill_tree(p.pid)
-                    break
-                time.sleep(0.5)
-            exit_code = p.wait()
-        finally:
-            if p.poll() is None:
-                proc.kill_tree(p.pid)
-                p.wait()
+    usual = history.usual_round(room)
+    watch = {"t0": t0, "flagged_at_s": None, **(usual or {"median_s": None, "samples": 0, "threshold_s": None})}
+    model, effort = c["model"], c["effort"]
+    prompt, attempts, fallback = c["prompt"], [], None
+    while True:
+        minutes = c["timeout_min"] if not attempts else max(1.0, round((deadline - time.monotonic()) / 60, 1))
+        argv = agent.build_argv({**acfg, "model": model, "effort": effort}, prompt, SCHEMA_PATH, settings_path,
+                                minutes, conversation)
+        exit_code, timed_out = _attempt(room, tid, n, argv, env, out_path, err_path, marker, deadline, watch)
+        parsed = agent.parse_stream(out_path.read_bytes().decode("utf-8", "replace"), repo)
+        stderr_text = err_path.read_bytes().decode("utf-8", "replace")
+        quota = agent.quota_exhausted(parsed, stderr_text, exit_code)
+        attempts.append({"model": model or None, "effort": effort or None, "exit_code": exit_code,
+                         "timed_out": timed_out, "quota_exhausted": quota,
+                         "conversation_id": parsed["conversation_id"], "files_written": parsed["files_written"]})
+        room_model = acfg["model"]
+        if (quota and fallback is None and not timed_out and not marker.exists() and model != room_model
+                and deadline - time.monotonic() > 180):
+            # the task's model ran out of quota: keep this attempt's evidence and go on with the room model
+            k = len(attempts)
+            os.replace(out_path, rdir / f"agy-stdout.attempt-{k}.jsonl")
+            os.replace(err_path, rdir / f"agy-stderr.attempt-{k}.log")
+            fallback = {"from": model, "to": room_model or None, "reason": quota}
+            room.event("model_fallback", tid, n, **fallback)
+            model, effort = room_model, acfg["effort"]
+            if gitops.dirty_entries(repo):
+                prompt = c["prompt"] + ("\n## Note from The Foreman\n\nAn earlier attempt of this round stopped "
+                                        "because its model ran out of quota. The files it changed are still in the "
+                                        "working tree: check them, then finish the task.\n")
+            continue
+        break
     stop_reason = None
     if marker.exists():
         stop_reason = store.read_text(marker).strip() or "stop requested"
         marker.unlink()
     duration = round(time.monotonic() - t0, 1)
-
-    parsed = agent.parse_stream(out_path.read_bytes().decode("utf-8", "replace"), repo)
-    stderr_text = err_path.read_bytes().decode("utf-8", "replace")
     res = agent.extract_result(parsed)
     if timed_out:
         run_status = "TIMED_OUT"
@@ -200,6 +218,13 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     notices = list(c["notices"])
     if "--settings must be" in stderr_text:
         warnings.append("AGENT_SETTINGS_REJECTED")
+    if quota:
+        warnings.append("QUOTA_EXHAUSTED")
+    if watch["flagged_at_s"] is not None:
+        notices.append(f"LIKELY_STUCK (ran past {watch['threshold_s']:g}s, {history.STUCK_FACTOR:g}x the usual "
+                       f"{watch['median_s']:g}s)")
+    if fallback:
+        notices.append(f"MODEL_FALLBACK ({fallback['from']} -> {fallback['to'] or 'agy default'})")
     envelope = parsed["result"] or {}
     if run_status == "COMPLETED" and (parsed["result"] is None or envelope.get("error")
                                       or envelope.get("status") not in (None, "SUCCESS")):
@@ -208,6 +233,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         notices.append(f"STREAM_BAD_LINES ({parsed['bad_lines']})")
     if any(r["kind"] == "rule" for r in parsed["refused"]):
         warnings.append("DENIED_BY_RULE")
+    if parsed["fan_out"]:
+        # workers' actions are missing from the stream (F20): only git shows what they changed
+        (notices if acfg["fan_out"] else warnings).append("FAN_OUT_USED")
     data = res["data"] if res["status"] == "VALID" else None
     agent_status = data.get("status") if data else None
 
@@ -217,17 +245,61 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     mismatches = verify.claim_mismatches(data.get("commands_run", []) if data else [], parsed["commands"])
     if mismatches:
         warnings.append("CLAIM_MISMATCH")
-    evidence = verify.agent_evidence(c["verify_cmds"], parsed)
     eligible = (run_status == "COMPLETED" and agent_status == "DONE"
                 and git_part["git"]["snapshot"] in ("COMMITTED", "NO_CHANGES"))
+    inner = None
+    if cfg["verify"]["inner_loop"] and c["verify_cmds"]:
+        last_conv = envelope.get("conversation_id") or parsed["conversation_id"] or conversation
+
+        def launch(fix_prompt, conv, minutes, out_p, err_p):
+            argv = agent.build_argv({**acfg, "model": model, "effort": effort}, fix_prompt, SCHEMA_PATH,
+                                    settings_path, minutes, conv)
+            return _attempt(room, tid, n, argv, env, out_p, err_p, marker,
+                            time.monotonic() + minutes * 60 + min(90.0, 15.0 * minutes))
+
+        inner, last = innerloop.run(room, c, launch, last_conv, warnings, eligible)
+        if last:  # the round's answer and evidence are now the last fix iteration's
+            parsed, res = last["parsed"], last["res"]
+            envelope = parsed["result"] or {}
+            data = res["data"] if res["status"] == "VALID" else None
+            agent_status = data.get("status") if data else None
+            mismatches = verify.claim_mismatches(data.get("commands_run", []) if data else [], parsed["commands"])
+            warnings += [w for w in last["warnings"] + rounds.refresh(room, task, head_before,
+                         c["meta"].get("allowed_paths") or [], git_part) if w not in warnings]
+            eligible = eligible and agent_status == "DONE"
+        if inner.get("final", {}).get("status") == "FAILED":
+            warnings.append("CONTAINER_VERIFY_FAILED")
+        if marker.exists() and inner.get("stopped_because") == "stopped":
+            stop_reason = store.read_text(marker).strip() or "stop requested"
+            marker.unlink()
+    tools_part = tools.report((parsed["init"] or {}).get("tools") or [], parsed["tools_used"],
+                              acfg["denied_tools"], "active")
+    if [x for x in tools_part["used_denied"] if x not in agent.FAN_OUT_TOOLS]:  # fan-out has its own warning
+        warnings.append("DENIED_TOOL_USED")
+    req_map = None
+    if c["requirement_ids"] and data is not None:
+        base_sha, head_now = task.get("base_sha"), gitops.rev(repo)
+        added = reqmap.added_lines(repo, base_sha, head_now) if base_sha else ""
+        changed = [f["path"] for f in gitops.changed_files(repo, base_sha)] if base_sha else []
+        req_map = reqmap.check(c["requirement_ids"], data.get("requirement_map"), changed, added)
+        if req_map["gaps"]:
+            warnings.append("REQUIREMENT_MAP_GAPS")
+    elif c["requirement_ids"]:
+        req_map = {"ids": c["requirement_ids"], "rows": [], "gaps": ["no valid result, so no map"]}
+    evidence = verify.agent_evidence(c["verify_cmds"], parsed)
     room_run = cfg["verify"]["room_run"]
     room_results = []
     if eligible and room_run == "after_round" and c["verify_cmds"]:
-        room_results = verify.run_room(c["verify_cmds"], repo, cfg["verify"]["timeout_minutes"], rdir)
+        room_results = verify.run_room(c["verify_cmds"], repo, cfg["verify"]["timeout_minutes"], rdir,
+                                       rerun_failed=cfg["verify"]["rerun_failed"])
     verify_part = verify.combine(c["verify_cmds"], evidence, room_results, eligible, room_run)
     verify_part["head"] = gitops.rev(repo)
+    if inner and inner.get("final"):
+        verify_part["container"] = inner["final"]  # evidence only: the accept gate still needs a host pass
     if not c["verify_cmds"]:
         warnings.append("VERIFY_SKIPPED")
+    if verify_part.get("failure_classes", {}).get("flaky"):
+        warnings.append("FLAKY_VERIFY")
     ready = (run_status == "COMPLETED" and res["status"] == "VALID" and agent_status == "DONE"
              and git_part["git"]["snapshot"] in ("COMMITTED", "NO_CHANGES")
              and verify_part["status"] in ("PASSED", "AWAITING_ROOM_RUN") and not warnings)
@@ -240,17 +312,24 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
             "command": acfg["command"], "version": c["version"],
             "version_matches_tested": not acfg["tested_version"] or c["version"] == acfg["tested_version"],
             "mode": acfg["mode"], "sandbox": acfg["sandbox"], "permission_model": acfg["permission_model"],
-            "model": acfg["model"] or None,
+            "model": model or None, "effort": effort or None,
+            "model_requested": c["model"] or None, "model_source": c["model_source"],
+            "model_fallback": fallback, "attempts": attempts,
             "exit_code": exit_code, "conversation_id": envelope.get("conversation_id") or parsed["conversation_id"],
             "status": envelope.get("status"), "error": envelope.get("error"),
             "denied_actions": parsed["denied_actions"], "usage": envelope.get("usage"), "stop_reason": stop_reason,
+            "slash_commands": acfg["slash_commands"], "fan_out_allowed": acfg["fan_out"],
         },
         "run_status": run_status, "result_status": res["status"], "result_problems": res["problems"],
         "agent_status": agent_status,
         "activity": {"commands": parsed["commands"], "files_written": parsed["files_written"],
-                     "refused": parsed["refused"], "aborted_on": parsed["aborted_on"]},
+                     "refused": parsed["refused"], "aborted_on": parsed["aborted_on"],
+                     "fan_out": parsed["fan_out"]},
         "git": git_part["git"], "checks": git_part["checks"], "verify": verify_part,
         "claim_mismatches": mismatches, "warnings": warnings, "notices": notices,
+        "continuation": c["continuation"], "inner_loop": inner, "lessons_count": len(c["lessons"]),
+        "requirement_map": req_map, "tools": tools_part,
+        "stuck_watch": {k: watch[k] for k in ("median_s", "samples", "threshold_s", "flagged_at_s")},
         "result_summary": (data or {}).get("summary", ""),
         "open_issues_count": len((data or {}).get("open_issues", [])),
         "questions_count": len((data or {}).get("questions", [])),
@@ -258,6 +337,10 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     }
     store.write_json(rdir / "result.json", res["data"] if res["data"] is not None else {"raw": res["raw"]})
     store.atomic_write_text(rdir / "report.md", render.report_md(tid, n, res, run))
+    problem = review.write(room, tid, n, run)
+    if problem:
+        run["notices"].append(f"REVIEW_BRIEF_FAILED ({problem[:120]})")
+    run["review"] = None if problem else "review.md"
     store.write_json(rdir / "run.json", run)
     task["last_conversation_id"] = run["agent"]["conversation_id"] or task.get("last_conversation_id")
     transition(task, "AWAITING_REVIEW", f"round {n}: {run_status}")
@@ -267,6 +350,51 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     room.save_state(st)
     room.event("round_recorded", tid, n, run_status=run_status, verdict=run["verdict_hint"])
     return render.summary(run, str(rdir))
+
+
+def _attempt(room: Room, tid: str, n: int, argv: list[str], env: dict, out_path: Path, err_path: Path,
+             marker: Path, deadline: float, watch: dict | None = None) -> tuple[int, bool]:
+    """Run agy once; returns (exit code, timed out). A stop request or the deadline kills its tree.
+    With `watch`, a round running past the room's usual time is flagged once as likely stuck (never killed)."""
+    timed_out = False
+    with open(out_path, "wb") as out, open(err_path, "wb") as err:
+        p = subprocess.Popen(argv, cwd=room.repo, stdout=out, stderr=err, stdin=subprocess.DEVNULL, env=env,
+                             **proc.popen_kwargs())
+        try:
+            st = room.load_state()
+            st["running"]["agent_pid"] = p.pid
+            room.save_state(st)
+            room.event("agent_started", tid, n, pid=p.pid)
+            while p.poll() is None:
+                if marker.exists():
+                    proc.kill_tree(p.pid)
+                    break
+                if time.monotonic() > deadline:
+                    timed_out = True
+                    proc.kill_tree(p.pid)
+                    break
+                if watch and watch.get("threshold_s") and watch.get("flagged_at_s") is None:
+                    elapsed = time.monotonic() - watch["t0"]
+                    if elapsed > watch["threshold_s"]:
+                        _flag_likely_stuck(room, tid, n, watch, elapsed)
+                time.sleep(0.5)
+            exit_code = p.wait()
+        finally:
+            if p.poll() is None:
+                proc.kill_tree(p.pid)
+                p.wait()
+    return exit_code, timed_out
+
+
+def _flag_likely_stuck(room: Room, tid: str, n: int, watch: dict, elapsed: float) -> None:
+    watch["flagged_at_s"] = round(elapsed, 1)
+    note = {"at": store.now_iso(), "elapsed_s": watch["flagged_at_s"], "median_s": watch["median_s"],
+            "threshold_s": watch["threshold_s"], "samples": watch["samples"]}
+    st = room.load_state()
+    if st.get("running"):
+        st["running"]["likely_stuck"] = note
+        room.save_state(st)
+    room.event("round_likely_stuck", tid, n, **note)
 
 
 def _fail_round(room: Room, c: dict, exc: BaseException) -> None:

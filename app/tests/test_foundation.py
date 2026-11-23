@@ -80,7 +80,8 @@ class ProcTests(unittest.TestCase):
         self.assertFalse(proc.is_alive(grandchild))
 
     def test_package_never_uses_forbidden_calls(self):
-        forbidden = ["os.kill", "dangerously-skip-permissions", "--no-verify", '"--hard"', "'--hard'",
+        forbidden = ["os.kill", "dangerously-skip-permissions", "--no-verify", "--privileged", "docker.sock",
+                     '"--volume"', '"-v"', '"host"', "--publish", '"--hard"', "'--hard'",
                      '"clean"', "'clean'", '"auto"']
         for path in (TOOL_HOME / "connect_room").glob("*.py"):
             text = path.read_text(encoding="utf-8")
@@ -189,6 +190,8 @@ class TaskFrontMatterTests(unittest.TestCase):
             "+++\nallowed_paths = []\n+++\n": "title is required",
             "+++\ntitle = 'x'\nextra_allow = ['node test.js']\n+++\n": "not a rule",
             "+++\ntitle = 'x'\nmax_rounds = 0\n+++\n": "greater than zero",
+            "+++\ntitle = 'x'\neffort = 'extreme'\n+++\n": "effort must be",
+            "+++\ntitle = 'x'\nmodel = 'two words'\n+++\n": "not a model id",
         }
         for text, message in cases.items():
             with self.subTest(text=text), self.assertRaisesRegex(ConfigError, message):

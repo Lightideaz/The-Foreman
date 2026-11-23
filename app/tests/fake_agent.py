@@ -26,11 +26,13 @@ class Emitter:
     def init(self):
         self.emit({"event": "init", "conversation_id": self.conversation,
                    "init": {"cwd": os.getcwd(), "permission_mode": "request-review",
-                            "tools": ["run_command", "write_file", "read_file"]}})
+                            "tools": ["run_command", "write_file", "read_file", "browser_click_element",
+                                      "open_browser_url", "run_workflow", "invoke_subagent", "search_web",
+                                      "generate_image"]}})
 
-    def step(self, name, params, state="DONE", output=None, error=None):
+    def step(self, name, params, state="DONE", output=None, error=None, step_type="tool"):
         idx, self.index = self.index, self.index + 1
-        base = {"conversation_id": self.conversation, "step_index": idx, "step_type": "tool", "tool_name": name}
+        base = {"conversation_id": self.conversation, "step_index": idx, "step_type": step_type, "tool_name": name}
         self.emit({"event": "step_update", "step_update": {**base, "state": "ACTIVE",
                                                            "tool_info": {"name": name, "parameters": params}}})
         info = {"name": name, "parameters": params}
@@ -115,6 +117,8 @@ def main(argv):
             "env_has_keep": "CR_TEST_KEEP" in os.environ,
             "settings": json.loads(Path(argv[argv.index("--settings") + 1]).read_text(encoding="utf-8")),
             "prompt": prompt}, ensure_ascii=False), encoding="utf-8")
+        with open(Path(state_dir, "argv-log.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"argv": [a for a in argv if a != prompt], "prompt": prompt}, ensure_ascii=False) + "\n")
     scenario = os.environ.get("FAKE_AGENT_SCENARIO", "done_ok")
     cmds = verify_commands(prompt)
     em = Emitter()
@@ -128,10 +132,58 @@ def main(argv):
         sys.stderr.write("Error: --settings must be a JSON object of settings.json keys: invalid escape\n")
         return 1
 
+    model = argv[argv.index("--model") + 1] if "--model" in argv else ""
+    if scenario == "quota_small_model" and model == "small-model":
+        em.init()
+        em.write("src/greet.js", "// half done by the small model\n")
+        sys.stderr.write("Error: 429 RESOURCE_EXHAUSTED: You have exhausted your quota for small-model\n")
+        return 1
+    if scenario == "quota_any":
+        em.init()
+        em.result(status="ERROR", response="")
+        sys.stderr.write("Error: RESOURCE_EXHAUSTED (quota)\n")
+        return 1
+
     em.init()
-    if scenario in ("done_ok", "done_tests_fail"):
+    if scenario in ("done_ok", "done_tests_fail", "quota_small_model"):
         em.write("src/greet.js", "// farewell added\n")
         em.result(answer(files=[{"path": "src/greet.js", "change": "added a line"}], commands=run_verify(em, cmds)))
+    elif scenario == "fan_out":
+        em.step("define_subagent", {"Name": "helper"})
+        em.step("invoke_subagent", {}, step_type="subagent")  # as agy 1.5.14 streams it (F27)
+        em.write("src/greet.js", "// written by a worker\n")
+        em.result(answer(commands=run_verify(em, cmds)))
+    elif scenario in ("fix_loop", "fix_loop_stuck", "fix_loop_edits_test"):
+        fixing = "## Fix iteration" in prompt
+        if not fixing:
+            em.write("src/greet.js", "// buggy\n")
+        elif scenario == "fix_loop":
+            em.write("src/greet.js", "// fixed\n")
+        elif scenario == "fix_loop_edits_test":
+            em.write("src/greet.test.js", "// fixed by editing the test\n")
+            em.write("src/greet.js", "// fixed\n")
+        else:
+            em.write("src/greet.js", "// tried again\n")
+        em.result(answer(summary="fix attempt" if fixing else "first try", commands=[]))
+    elif scenario == "reqmap":
+        em.write("src/greet.js", "exports.greet = n => `Hi ${n}`\n")
+        em.write("src/greet.test.js", "test('greets the user by name', () => {})\n")
+        em.result(answer(commands=run_verify(em, cmds), requirement_map=[
+            {"id": "R1", "files": ["./src/greet.js", "src/greet.test.js"], "tests": ["greets the user by name"]},
+            {"id": "r2", "files": ["src/other.js"], "tests": ["a test nobody wrote"]},
+            {"id": "R9", "files": [], "tests": []}]))
+    elif scenario == "slow":
+        em.write("src/greet.js", "// slow but fine\n")
+        time.sleep(float(os.environ.get("FAKE_AGENT_SLEEP", "3")))
+        em.result(answer(commands=run_verify(em, cmds)))
+    elif scenario == "uses_denied_tool":
+        em.step("search_web", {"Query": "how to greet"})
+        em.write("src/greet.js", "// after a web search\n")
+        em.result(answer(commands=run_verify(em, cmds)))
+    elif scenario == "risky":
+        em.write("src/greet.js", "// TODO handle errors\ntry { run() } catch (e) {}\n")
+        em.write("src/greet.test.js", "it.skip('greets', () => {})\n")
+        em.result(answer(summary="added greeting with tests", commands=run_verify(em, cmds)))
     elif scenario == "blocked":
         em.result(answer(status="BLOCKED", summary="cannot decide", blocked_reason="needs a product decision",
                          commands=[]))

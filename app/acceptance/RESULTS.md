@@ -189,3 +189,35 @@ desktop app. Its path contains the version (`.../claude-code/<version>/<hash>/cl
   PowerShell and then the `Read` tool; the refusal text itself invites "other tools".
 - Verdict: very observable and controllable, but only with every file tool scoped to the repository, all
   shells denied except exact commands, and the CLI's own sandbox still to be tested.
+
+### X4 — fan-out deny rules (2026-11-22, agy 1.5.14, sandbox model, `--disable-slash-commands`)
+Settings: `proceed-in-sandbox`, no allow rules, deny `run_workflow(*)`, `invoke_subagent(*)`,
+`define_subagent(*)`, `manage_subagents(*)`, `browser_subagent(*)`, `subagent(*)`, `tool(run_workflow)`.
+- agy accepted the settings with no error or warning.
+- **F27** `run_workflow` was refused as an unsandboxed **command** that needs approval
+  (`denied_actions: [{action: command, display_name: RunWorkflow}]`): the round ended, as any unlisted
+  action does. The tool-named deny rule played no part.
+- `define_subagent` (a `tool` step) and `invoke_subagent` (a step of type `subagent`, no tool details)
+  both **succeeded** with no approval; the subagent's own actions were not in the stream.
+- Verdict: tool-named deny rules are not a control. The Foreman passes `--disable-slash-commands`,
+  forbids fan-out in the preamble and flags any fan-out step as warning `FAN_OUT_USED`.
+
+### X5 — container verify smoke test (2026-11-22, Docker Engine 29.9.3, images already local)
+Images: `postgres:16-alpine` (as the verify image, for its `sh`) and `redis:7-alpine` (as a service),
+both by digest with `--pull never`; nothing was pulled.
+- A passing and a failing command were classified `None` and `code`; `wget http://example.com` failed
+  with `--network none` and on the `--internal` services network.
+- The command ran as uid 1000. `docker cp` extracts as root, so the source tar is rewritten to the
+  container user and copied into `/` with `-a`; the workdir is then writable by the code (`--workdir`
+  is not used: the engine would create it as root).
+- With `--cap-drop ALL` the redis service exited (`setpriv: setresuid failed`): official images switch
+  users at start. Services therefore keep the default capabilities (still `no-new-privileges`, limits,
+  internal network only); task code keeps `--cap-drop ALL`. The service was then reachable by its name.
+- No container or network with the `foreman.room` label was left behind.
+
+### X6 — removing built-in tools (2026-11-23, agy 1.5.14)
+Settings with `disabledTools`, `excludeTools` or `tools.exclude` listing browser, workflow and subagent
+tools: each run exited 1 at once with `--settings: unknown setting "<key>"`. No other CLI settings key for
+tools was found in the binary.
+- **F28** agy 1.5.14 cannot remove a built-in tool from a headless run; with F27, a tool can be neither
+  denied nor removed by name. Tool pruning is therefore detection only (`agent.denied_tools`).

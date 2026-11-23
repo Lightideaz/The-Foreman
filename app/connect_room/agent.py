@@ -10,15 +10,21 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from . import reqmap, tools
 from .errors import ConfigError
 
 STREAM_FORMAT = "stream-json"
 WRITE_TOOLS = {"write_file", "edit_file", "write_to_file", "replace_file_content",
                "multi_replace_file_content", "sed_file", "notebook_edit"}
+# Tools that hand work to other agents, workflows or later runs. Their actions are not in the stream (F20),
+# and agy has no permission rule kind that matches them by tool name (F27), so they are detected, not denied.
+FAN_OUT_TOOLS = {"subagent", "define_subagent", "invoke_subagent", "manage_subagents", "browser_subagent",
+                 "run_workflow", "send_message", "manage_inbox", "schedule"}
 RESULT_STATUSES = ("DONE", "BLOCKED", "FAILED")
 OUTCOMES = ("passed", "failed", "denied", "not_run")
 REQUIRED_KEYS = ("status", "summary", "files_changed", "commands_run", "questions", "open_issues")
 
+_QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|\bquota\b|\b429\b|rate[ -]?limit|too many requests", re.I)
 _EXIT_RE = re.compile(r"Command exited with code (-?\d+)")
 _RE2_SPECIAL = set("\\.+*?()|[]{}^$")
 
@@ -106,7 +112,9 @@ SANDBOX_COMMANDS_TEXT = [
 
 def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict, body: str,
                  verify_cmds: list[str], allow_rules: list[str], feedback: str | None = None,
-                 previous: str | None = None, model: str = "sandbox") -> str:
+                 previous: str | None = None, model: str = "sandbox", fan_out: bool = False,
+                 continuation: dict | None = None, lessons: list[str] | None = None,
+                 requirement_ids: list[str] | None = None, denied_tools: list[str] | None = None) -> str:
     allowed = meta.get("allowed_paths") or []
     lines = [
         "## Task metadata",
@@ -117,13 +125,30 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
         "- Verification commands (run after your last edit):",
     ]
     lines += [f"  - {c}" for c in verify_cmds] if verify_cmds else ["  - (none)"]
+    if denied_tools:
+        lines.append(tools.prompt_line(denied_tools))
+    if requirement_ids:
+        lines.append(reqmap.prompt_line(requirement_ids))
+    if fan_out:
+        lines.append("- Subagents and workflows: allowed by this room (say in your summary what each one did)")
     if model == "sandbox":
         lines.append("- Commands you may run (one at a time):")
         lines += SANDBOX_COMMANDS_TEXT
     else:
         lines.append("- Commands you may run (exactly as written, one at a time; anything else ends your run):")
         lines += [f"  - {describe_rule(r)}" for r in allow_rules] if allow_rules else ["  - (none)"]
-    parts = [preamble.strip(), "\n".join(lines), "## Task\n\n" + body.strip()]
+    if continuation:
+        # The same conversation already holds the preamble and the task: send only what is new.
+        head = (f"## Continue task {tid}\n\nRound {continuation['of_round']} stopped before you finished "
+                f"({continuation['reason']}). The Foreman saved your partial work; it is in the working tree "
+                "as you left it. Continue the same task from where you stopped. The rules from the start of "
+                "this conversation still apply.")
+        parts = [head, "\n".join(lines)]
+    else:
+        parts = [preamble.strip(), "\n".join(lines), "## Task\n\n" + body.strip()]
+    if lessons:  # also on a continuation: a lesson may have been added since the round started
+        parts.append("## Known pitfalls in this project (from earlier tasks; avoid them)\n\n"
+                     + "\n".join(f"- {x}" for x in lessons))
     if previous:
         parts.append("## Previous round (facts recorded by The Foreman)\n\n" + previous.strip())
     if feedback:
@@ -147,6 +172,8 @@ def build_argv(agent_cfg: dict, prompt: str, schema_path: Path, settings_path: P
         argv += ["--model", agent_cfg["model"]]
     if agent_cfg["effort"]:
         argv += ["--effort", agent_cfg["effort"]]
+    if not agent_cfg.get("slash_commands"):
+        argv.append("--disable-slash-commands")  # /teamwork, /swarm and skills expand in print mode (F18)
     if conversation:
         argv += ["--conversation", conversation]
     return argv
@@ -207,6 +234,8 @@ def parse_stream(text: str, repo: Path) -> dict:
 
     init, result, conversation = {}, None, None
     steps: dict[int, dict] = {}
+    fan_steps: dict[int, dict] = {}
+    tools_used: set[str] = set()
     for e in events:
         conversation = conversation or e.get("conversation_id")
         if e.get("event") == "init":
@@ -214,10 +243,18 @@ def parse_stream(text: str, repo: Path) -> dict:
         elif e.get("event") == "result":
             result = e.get("result") or {}
         upd = e.get("step_update")
-        if isinstance(upd, dict) and upd.get("step_type") == "tool" and isinstance(upd.get("step_index"), int):
+        if not (isinstance(upd, dict) and isinstance(upd.get("step_index"), int)):
+            continue
+        if upd.get("step_type") == "tool":
             steps[upd["step_index"]] = upd  # the last update of a step carries its final state
+        if upd.get("tool_name"):
+            tools_used.add(str(upd["tool_name"]))
+        if upd.get("step_type") == "subagent" or upd.get("tool_name") in FAN_OUT_TOOLS:
+            fan_steps[upd["step_index"]] = upd  # invoke_subagent is a "subagent" step, not a tool step
 
     commands, written, refused = [], [], []
+    fan_out = [{"step": i, "tool": s.get("tool_name") or s.get("step_type"), "state": s.get("state")}
+               for i, s in sorted(fan_steps.items())]
     last_write_step, last_error = -1, None
     for idx in sorted(steps):
         s = steps[idx]
@@ -265,9 +302,29 @@ def parse_stream(text: str, repo: Path) -> dict:
                       else {"tool": str(denied[-1].get("action", "?")), "target": "?"})
     return {
         "init": init, "result": result, "conversation_id": conversation, "bad_lines": bad_lines,
+        "tools_used": sorted(tools_used),
         "commands": commands, "files_written": written, "last_write_step": last_write_step,
-        "refused": refused, "denied_actions": denied, "aborted_on": aborted_on,
+        "refused": refused, "denied_actions": denied, "aborted_on": aborted_on, "fan_out": fan_out,
     }
+
+
+def quota_exhausted(parsed: dict, stderr_text: str, exit_code: int | None) -> str | None:
+    """The quota or rate-limit message of a run that produced no usable answer, else None.
+    Only failed runs are examined, so a task that merely mentions quotas never matches."""
+    envelope = parsed["result"] or {}
+    failed = (exit_code not in (0, None) or parsed["result"] is None or bool(envelope.get("error"))
+              or envelope.get("status") not in (None, "SUCCESS") or not envelope.get("structured_output"))
+    if not failed:
+        return None
+    texts = [stderr_text[-4000:], json.dumps(envelope.get("error"), ensure_ascii=False) if envelope.get("error") else ""]
+    if not envelope.get("structured_output"):
+        texts.append(str(envelope.get("response") or "")[:4000])
+    for text in texts:
+        m = _QUOTA_RE.search(text or "")
+        if m:
+            line = next((ln for ln in text.splitlines() if m.group(0) in ln), m.group(0))
+            return line.strip()[:300]
+    return None
 
 
 # ---------------------------------------------------------------- result contract
@@ -275,7 +332,8 @@ def parse_stream(text: str, repo: Path) -> dict:
 def validate_result(obj: Any) -> list[str]:
     if not isinstance(obj, dict):
         return ["the result is not a JSON object"]
-    problems = [f"unexpected key {k!r}" for k in obj if k not in REQUIRED_KEYS and k != "blocked_reason"]
+    problems = [f"unexpected key {k!r}" for k in obj
+                if k not in REQUIRED_KEYS and k not in ("blocked_reason", "requirement_map")]
     problems += [f"missing key {k!r}" for k in REQUIRED_KEYS if k not in obj]
     if obj.get("status") not in RESULT_STATUSES:
         problems.append("status must be DONE, BLOCKED or FAILED")
@@ -294,6 +352,12 @@ def validate_result(obj: Any) -> list[str]:
         value = obj.get(key, [])
         if not (isinstance(value, list) and all(isinstance(x, str) for x in value)):
             problems.append(f"{key} must be a list of strings")
+    rmap = obj.get("requirement_map", [])
+    if not (isinstance(rmap, list) and all(
+            isinstance(e, dict) and isinstance(e.get("id"), str)
+            and all(isinstance(e.get(k), list) and all(isinstance(x, str) for x in e.get(k)) for k in ("files", "tests"))
+            for e in rmap)):
+        problems.append("requirement_map entries need an id and lists of files and tests")
     if obj.get("status") == "BLOCKED" and not str(obj.get("blocked_reason", "")).strip():
         problems.append("status BLOCKED needs blocked_reason")
     return problems

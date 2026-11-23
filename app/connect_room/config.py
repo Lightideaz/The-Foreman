@@ -8,9 +8,11 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from . import tools
 from .errors import ConfigError
 
 _NUM = "number"
+_TABLES = "tables"
 _REQUIRED = object()
 
 # sandbox: no command allow rules + toolPermission proceed-in-sandbox, so every command stays in the
@@ -21,6 +23,8 @@ ROOM_RUN_MODES = ("after_review", "after_round", "never")
 
 DEFAULT_ENV_SCRUB = ["*TOKEN*", "*SECRET*", "*PASSWORD*", "*API_KEY*", "*ACCESS_KEY*", "GITHUB_*",
                      "GH_*", "ANTHROPIC_*", "OPENAI_*", "AWS_*", "AZURE_*", "NPM_TOKEN"]
+DEFAULT_DENIED_TOOLS = ["*browser*", "run_workflow", "*subagent*", "schedule", "manage_inbox", "send_message",
+                        "generate_image", "search_marketplace", "search_web"]
 DEFAULT_SENSITIVE = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*.ppk", "*.keystore",
                      "*.jks", "id_rsa*", "id_ed25519*", "credentials.json"]
 
@@ -45,11 +49,32 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "max_prompt_chars": (int, 24000),
         "env_scrub": (list, DEFAULT_ENV_SCRUB),
         "env_passthrough": (list, []),
+        "slash_commands": (bool, False),
+        "fan_out": (bool, False),
+        "denied_tools": (list, DEFAULT_DENIED_TOOLS),
     },
     "verify": {
         "default_commands": (list, []),
         "timeout_minutes": (_NUM, 15),
         "room_run": (str, "after_review"),
+        "rerun_failed": (int, 1),
+        "inner_loop": (int, 0),
+        "inner_loop_minutes": (_NUM, 30),
+    },
+    "container": {
+        "engine": (str, "docker"),
+        "engine_args": (list, []),
+        "image": (str, ""),
+        "shell": (str, "sh"),
+        "workdir": (str, "/work"),
+        "user": (str, "1000:1000"),
+        "memory": (str, "4g"),
+        "cpus": (_NUM, 2),
+        "pids_limit": (int, 512),
+        "deps_volume": (str, ""),
+        "deps_path": (str, ""),
+        "env": (list, []),
+        "services": (_TABLES, []),
     },
     "policy": {
         "max_rounds": (int, 3),
@@ -66,7 +91,11 @@ TASK_SCHEMA = {
     "timeout_minutes": _NUM,
     "extra_allow": list,
     "max_rounds": int,
+    "model": str,
+    "effort": str,
 }
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
 
 _RULE = re.compile(r"^[a-z_]+\(.+\)$", re.S)
 
@@ -78,6 +107,8 @@ def _type_ok(value: Any, expected: Any) -> bool:
         return isinstance(value, list) and all(isinstance(x, str) for x in value)
     if expected is int:
         return isinstance(value, int) and not isinstance(value, bool)
+    if expected == _TABLES:
+        return isinstance(value, list) and all(isinstance(x, dict) for x in value)
     if expected == _NUM:
         return isinstance(value, (int, float)) and not isinstance(value, bool)
     return isinstance(value, expected)
@@ -85,7 +116,7 @@ def _type_ok(value: Any, expected: Any) -> bool:
 
 def _type_name(expected: Any) -> str:
     return {bool: "true/false", list: "a list of strings", int: "an integer", str: "a string",
-            _NUM: "a number"}.get(expected, str(expected))
+            _NUM: "a number", _TABLES: "a list of tables"}.get(expected, str(expected))
 
 
 def load_room_config(path: Path) -> dict:
@@ -127,6 +158,8 @@ def _check_values(cfg: dict, where: str) -> None:
         raise ConfigError(f"{where}: agent.permission_model must be one of {', '.join(PERMISSION_MODELS)}")
     if cfg["agent"]["permission_model"] == "sandbox" and not cfg["agent"]["sandbox"]:
         raise ConfigError(f"{where}: permission_model \"sandbox\" needs agent.sandbox = true")
+    if cfg["agent"]["effort"] and cfg["agent"]["effort"] not in EFFORTS:
+        raise ConfigError(f"{where}: agent.effort must be empty or one of {', '.join(EFFORTS)}")
     if cfg["verify"]["room_run"] not in ROOM_RUN_MODES:
         raise ConfigError(f"{where}: verify.room_run must be one of {', '.join(ROOM_RUN_MODES)}")
     for key in ("name", "repo", "base_branch", "branch_prefix"):
@@ -134,10 +167,53 @@ def _check_values(cfg: dict, where: str) -> None:
             raise ConfigError(f"{where}: project.{key} must not be empty")
     if not cfg["agent"]["command"].strip():
         raise ConfigError(f"{where}: agent.command must not be empty")
+    _check_container(cfg, where)
+    clash = tools.essential_conflicts(cfg["agent"]["denied_tools"])
+    if clash:
+        raise ConfigError(f"{where}: agent.denied_tools would deny tools the executor needs: {', '.join(clash)}")
+    if cfg["verify"]["rerun_failed"] < 0 or cfg["verify"]["rerun_failed"] > 3:
+        raise ConfigError(f"{where}: verify.rerun_failed must be between 0 and 3")
     for section, key in (("agent", "timeout_minutes"), ("verify", "timeout_minutes"),
                          ("agent", "max_prompt_chars"), ("policy", "max_rounds")):
         if cfg[section][key] <= 0:
             raise ConfigError(f"{where}: {section}.{key} must be greater than zero")
+
+
+_ENV_ITEM = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$", re.S)
+_USER = re.compile(r"^(\d+)(?::(\d+))?$")
+_WORKDIR = re.compile(r"^/[A-Za-z0-9._/-]+$")
+_NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,40}$")
+
+
+def _check_container(cfg: dict, where: str) -> None:
+    n, ct = cfg["verify"]["inner_loop"], cfg["container"]
+    if not 0 <= n <= 5:
+        raise ConfigError(f"{where}: verify.inner_loop must be between 0 and 5")
+    if cfg["verify"]["inner_loop_minutes"] <= 0:
+        raise ConfigError(f"{where}: verify.inner_loop_minutes must be greater than zero")
+    if n and not ct["image"].strip():
+        raise ConfigError(f"{where}: verify.inner_loop needs container.image (the loop verifies only in a container)")
+    m = _USER.match(ct["user"].strip())
+    if not m or int(m.group(1)) == 0:
+        raise ConfigError(f"{where}: container.user must be a numeric uid[:gid] other than 0 (never root)")
+    if not _WORKDIR.match(ct["workdir"]) or ct["workdir"].rstrip("/") == "":
+        raise ConfigError(f"{where}: container.workdir must be an absolute path like /work")
+    if bool(ct["deps_volume"]) != bool(ct["deps_path"]):
+        raise ConfigError(f"{where}: container.deps_volume and container.deps_path go together")
+    for item in ct["env"]:
+        if not _ENV_ITEM.match(item):
+            raise ConfigError(f"{where}: container.env entries look like NAME=value ({item!r})")
+    seen = set()
+    for svc in ct["services"]:
+        if (set(svc) - {"name", "image", "env"} or not isinstance(svc.get("name"), str)
+                or not isinstance(svc.get("image"), str) or not svc["image"].strip()):
+            raise ConfigError(f"{where}: each container.services entry needs name and image (and optional env)")
+        if not _NAME.match(svc["name"]) or svc["name"] in seen:
+            raise ConfigError(f"{where}: container service name {svc['name']!r} is invalid or repeated")
+        seen.add(svc["name"])
+        env = svc.get("env", [])
+        if not (isinstance(env, list) and all(isinstance(e, str) and _ENV_ITEM.match(e) for e in env)):
+            raise ConfigError(f"{where}: container service {svc['name']} env entries look like NAME=value")
 
 
 def parse_task(text: str) -> tuple[dict, str]:
@@ -166,6 +242,13 @@ def parse_task(text: str) -> tuple[dict, str]:
     for key in ("timeout_minutes", "max_rounds"):
         if key in meta and meta[key] <= 0:
             raise ConfigError(f"task.md: {key} must be greater than zero")
+    for key in ("model", "effort"):
+        if key in meta:
+            meta[key] = meta[key].strip()
+    if meta.get("model") and not _MODEL.match(meta["model"]):
+        raise ConfigError(f"task.md: model {meta['model']!r} is not a model id (see `agy models`)")
+    if meta.get("effort") and meta["effort"] not in EFFORTS:
+        raise ConfigError(f"task.md: effort must be one of {', '.join(EFFORTS)}")
     for rule in meta.get("extra_allow", []):
         if not _RULE.match(rule):
             raise ConfigError(f"task.md: extra_allow entry {rule!r} is not a rule like command(...)")

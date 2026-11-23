@@ -3,18 +3,50 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import proc
+from . import classify, proc
+
+
+def _read_log(path: Path) -> str:
+    try:
+        return path.read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return ""
 
 
 def run_room(cmds: list[str], repo: Path, timeout_minutes: float, round_dir: Path,
-             prefix: str = "verify") -> list[dict]:
+             prefix: str = "verify", rerun_failed: int = 0) -> list[dict]:
+    """Run each command and classify any failure. A code-class failure is run again up to rerun_failed
+    times, unchanged; a later pass makes it "flaky" (room_exit_code is then the passing run's)."""
     results = []
     for i, cmd in enumerate(cmds, 1):
         log = round_dir / f"{prefix}-{i}.log"
         r = proc.run_logged(cmd, repo, timeout_minutes * 60, log, shell=True)
-        results.append({"command": cmd, "room_exit_code": r["exit_code"], "timed_out": r["timed_out"],
-                        "duration_s": r["duration_s"], "log": log.name})
+        verdict = classify.classify(r["exit_code"], r["timed_out"], _read_log(log))
+        row = {"command": cmd, "room_exit_code": r["exit_code"], "timed_out": r["timed_out"],
+               "duration_s": r["duration_s"], "log": log.name, "failure_class": verdict["class"],
+               "failure_evidence": verdict["evidence"]}
+        for k in range(1, rerun_failed + 1):
+            if row["failure_class"] != "code":
+                break
+            again = round_dir / f"{prefix}-{i}-rerun-{k}.log"
+            rr = proc.run_logged(cmd, repo, timeout_minutes * 60, again, shell=True)
+            row.setdefault("reruns", []).append({"exit_code": rr["exit_code"], "timed_out": rr["timed_out"],
+                                                 "duration_s": rr["duration_s"], "log": again.name})
+            if rr["exit_code"] == 0 and not rr["timed_out"]:
+                row.update({"first_exit_code": row["room_exit_code"], "room_exit_code": 0,
+                            "failure_class": "flaky"})
+        results.append(row)
     return results
+
+
+def failure_summary(rows: list[dict]) -> dict:
+    """Counts per failure class and the dominant class (environment > timeout > code > flaky)."""
+    classes = [r.get("failure_class") for r in rows]
+    counts: dict[str, int] = {}
+    for c in classes:
+        if c:
+            counts[c] = counts.get(c, 0) + 1
+    return {"failure_class": classify.dominant(classes), "failure_classes": counts}
 
 
 def agent_evidence(cmds: list[str], parsed: dict) -> dict[str, int | None]:
@@ -44,7 +76,8 @@ def combine(cmds: list[str], evidence: dict, room_results: list[dict], eligible:
         return {"status": "NOT_RUN", "source": None, "commands": rows}
     if room_results:
         ok = all(r.get("room_exit_code") == 0 and not r.get("timed_out") for r in rows)
-        return {"status": "PASSED" if ok else "FAILED", "source": "room", "commands": rows}
+        return {"status": "PASSED" if ok else "FAILED", "source": "room", "commands": rows,
+                **failure_summary(rows)}
     if room_run == "after_review":
         return {"status": "AWAITING_ROOM_RUN", "source": None, "commands": rows}
     codes = [r["agent_exit_code"] for r in rows]
