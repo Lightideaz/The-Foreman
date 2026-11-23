@@ -268,3 +268,89 @@ exact changes in `static/logos/ATTRIBUTION.md`):
 2. Version 1.3.0. One language switch for the whole UI; Arabic in Segoe UI (system font).
 3. Logos: Python (python.org), Git (git-scm.com), Docker (Simple Icons); a neutral terminal glyph for agy.
 4. Step illustrations drop in as `static/setup/step-N.png` or `.webp`; the server lists the ones that exist.
+
+## 8. Reports page
+
+Answers one question at a glance: *is the executor getting it right the first time, and is that improving?*
+Read-only; a room picker and a range (7 days · 30 days · all, by task creation date).
+
+### 8.1 Definitions (they decide every number)
+
+| Measure | Definition |
+|---|---|
+| **First pass** (headline) | Round 1 completed; the first verify of round 1 (the room's own run in `run.json`, else the first `verify-manual-*.json`) passed; the verified head is the executor's snapshot, so the manager committed nothing before it; the task needed one round. |
+| **Clean verify, round 1** | Round 1 completed and its first verify passed. This is what a manager usually counts by hand, so it is shown beside the headline. |
+| Manager commit | A commit on `room/T-NNNN` not authored by the snapshot identity (`foreman@localhost`, or `connect-room@localhost` for older rounds). Merge commits count as hand integrations. Read with `git log base..branch` (read-only). |
+| Timeout | `run_status` TIMED_OUT, or CRASHED/INTERRUPTED with a duration of at least the round limit minus one minute (older rounds recorded timeouts as CRASHED). |
+| Failure by check | Commands that failed in the first failing verify, grouped by keyword: test (incl. coverage), typecheck, lint, format, other. |
+| Failure class | `run.json` field from 1.4 (environment / code / flaky); absent = unknown. |
+| Rates | Over finished tasks (accepted or rejected); open tasks are counted only in Outcome. |
+
+### 8.2 Layout
+
+1. **Tiles (5):** First pass, wide, with "after manager fixes" (clean verify) as a smaller second figure and
+   one line on the gap · Outcome (accepted / rejected / open) · Median round time and rounds per task ·
+   Timeouts, interruptions and permission aborts · Tasks with manager fixes.
+2. **Trend line:** first pass (strong line) and clean verify (light line) with the baseline as a dashed
+   amber rule; labels at the line ends, one axis 0–100%. Weekly once the data spans three weeks; before
+   that, groups of five tasks. A group with fewer than five tasks is drawn hollow and labelled "(only n)".
+   Under five finished tasks: "3 tasks so far — trends appear after 5."
+3. **Where verify failures come from:** horizontal bars by check and by class; zero rows stay visible and
+   faded; unknown is grey.
+4. **Manager interventions:** counts (commits on task branches, hand integrations, accepted without verify,
+   claim mismatches) and one row per task with its first manager commit subject; each row opens the task.
+5. **Executor:** model and effort, median and longest round, timeouts, permission aborts, tasks with denied
+   actions, verify runs per task. Per-round model/effort from 1.4; before that the room's setting.
+6. **Task table:** id, title, rounds, first pass, time, warnings, outcome, accepted commit; sortable by any
+   column; a row opens the task's report.
+7. **Export:** Print (print CSS hides the sidebar and controls) and "Copy JSON for the manager". The JSON
+   comes from `GET /api/report?room=&range=` now; a read-only `room.py report --json` follows after 1.4
+   merges, sharing the same module.
+
+Colour rule: series are neutral (text and grey); sage/amber/terracotta only for statuses; the baseline uses
+amber as a reference mark. No pie charts, no 3D, inline SVG, no chart library.
+
+### 8.3 Implementation
+
+- `app/foreman_ui/reports.py` (new, pure): reads `task-state.json`, `run.json`, `verify-manual-*.json`,
+  `events.jsonl` and branch commits through an injected git reader; every 1.4 field is optional. Fixture-room
+  unit tests for each definition above, the range filter, small-data states and the 1.4 fields present/absent.
+- Server: `GET /api/report` (read-only). UI: a **Reports** item in the sidebar (shortcut `R`), strings in the
+  existing catalogs (English and Arabic, right to left), works at narrow widths.
+- Does not touch `dispatch`, `agent`, `verify`, `lifecycle`, `cli` or `render` (being changed for 1.4).
+
+### 8.4 Decisions
+
+- **Headline is the strict first pass.** Clean verify is shown inside the same tile as "after manager fixes"
+  and as the light line, so a manager can still compare with a hand-counted number; the gap between them is
+  the manager's own fixing.
+- **Baseline per room, set by the manager.** The dashed rule is drawn only when a baseline is set. It is typed
+  in the trend panel and stored in `ui-prefs.json` under `baselines` (`room name → whole percent 0–100`);
+  an empty field clears it. Nothing is guessed.
+- **Program start per room.** A date typed in the trend panel (stored under `starts`, `room name → YYYY-MM-DD`)
+  is drawn as a dotted vertical marker where it falls among the points, to compare before and after a change
+  in how the room is run.
+- **TokenEconomizer panel.** When the optional manager plugin is installed (its state folder exists), a small
+  read-only panel shows its numbers for the room's repository: sessions, effective tokens, plugin overhead,
+  loop-guard redirects, hidden tools, repository facts. They come from the plugin's own `status --json`, run
+  through the launcher it writes (`~/.tokeneconomizer/bin/te.json`), with no model calls; any failure hides
+  the panel. "Copy JSON" adds them under `tokeneconomizer`. See §9.
+- **On a phone** the chart keeps a readable size and scrolls sideways, starting at the latest point.
+- No version bump or changelog line with this page, to stay clear of the 1.4 branch; it ships with the next
+  release. `room.py report --json` is added after 1.4 merges, on the same module.
+
+## 9. Get started step 8: TokenEconomizer (optional)
+
+An optional, recommended step for rooms whose manager is Claude Code:
+[TokenEconomizer](https://github.com/microsoft/TokenEconomizer) (Microsoft Research, MIT). It hides tools the
+manager does not use (through the project's `.claude/settings.local.json`, undone with
+`/tokeneconomizer:toolprune restore`) and redirects a turn that loops. What it learns stays in
+`~/.tokeneconomizer`. It is for the manager only, not for agy.
+
+- The step shows the plugin's own three install commands in copy boxes (clone; `claude plugin marketplace
+  add` with the clone's absolute path in forward slashes, written as a PowerShell expression run beside the
+  clone; `claude plugin install tokeneconomizer@tokeneconomizer`) and the check `/tokeneconomizer:status`.
+  The Foreman never runs them.
+- Detected as installed when `~/.tokeneconomizer` exists or `claude plugin list` names it. It can be skipped
+  like Docker, so the progress bar can still reach the end.
+- It is step 8, after the first task, so the ids of steps 1–7 (and the marks saved against them) do not move.

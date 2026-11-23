@@ -21,6 +21,11 @@ const state = {
   fallback: {},
   setup: null,
   gsOpen: null,
+  report: null,
+  reportTokens: null,
+  rpRoom: null,
+  rpRange: "all",
+  rpSort: { key: "id", dir: 1 },
 };
 
 /* ------------------------------------------------------------------ strings */
@@ -174,7 +179,7 @@ function goOffline(message) {
 
 /* ------------------------------------------------------------------ routing */
 
-const VIEWS = ["rooms", "room", "start", "guide", "about", "add"];
+const VIEWS = ["rooms", "room", "reports", "start", "guide", "about", "add"];
 const ALIASES = { setup: "start" };
 
 function markNav() {
@@ -203,6 +208,7 @@ function route() {
   markNav();
   if (view === "room") renderRoomPage();
   if (view === "start" && changed) loadSetup();
+  if (view === "reports" && changed) loadReport();
   if (view === "add" && (!state.wiz || state.step === 4)) resetWizard();
   placeWizard();
   if (changed || view === "room") window.scrollTo(0, 0);
@@ -778,10 +784,337 @@ async function loadRooms() {
   }
 }
 
+/* ------------------------------------------------------------------ reports */
+
+function svgEl(tag, attrs = {}, text) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function percent(rate) {
+  return rate === null || rate === undefined ? "—" : `${Math.round(rate * 100)}%`;
+}
+
+function minutes(seconds) {
+  return seconds ? Math.round(seconds / 60) : null;
+}
+
+async function loadReport() {
+  const rooms = state.rooms.filter((r) => !r.error).map((r) => r.name);
+  const select = $("rp-room");
+  if (!rooms.length) {
+    $("rp-empty").hidden = false;
+    $("rp-content").hidden = true;
+    $("rp-empty-text").textContent = t(state.roomsLoaded ? "rp.no_rooms" : "rp.loading");
+    return;
+  }
+  if (!rooms.includes(state.rpRoom)) state.rpRoom = rooms.includes(select.value) ? select.value : rooms[0];
+  select.replaceChildren(...rooms.map((n) => el("option", { value: n, text: n })));
+  select.value = state.rpRoom;
+  for (const b of document.querySelectorAll("[data-range]")) b.setAttribute("aria-pressed", String(b.dataset.range === state.rpRange));
+  $("rp-empty").hidden = false;
+  $("rp-content").hidden = true;
+  $("rp-empty-text").textContent = t("rp.loading");
+  try {
+    state.report = await api(`/api/report?room=${encodeURIComponent(state.rpRoom)}&range=${encodeURIComponent(state.rpRange)}`);
+  } catch (err) {
+    $("rp-empty-text").textContent = err.message;
+    return;
+  }
+  renderReport();
+  loadTokens(state.rpRoom);
+}
+
+function renderReport() {
+  const r = state.report;
+  if (!r) return;
+  const c = r.counts;
+  $("rp-empty").hidden = true;
+  $("rp-content").hidden = false;
+  $("rp-generated").textContent = t("rp.generated", { room: r.room, date: formatDate(r.generated_at.slice(0, 10)) });
+  const n = c.finished;
+  const none = t("rp.none_yet");
+  const hero = statCard(t("rp.t_first"), percent(r.rates.first_pass), "",
+                        n ? t("rp.t_first_note", { n: c.first_pass, total: n }) : none, "hero");
+  if (n) {
+    hero.append(el("div", { class: "stat-second" },
+      el("b", { text: t("rp.t_first_after", { pct: Math.round(r.rates.clean_verify * 100) }) }),
+      el("span", { text: t("rp.t_first_gap", { n: c.clean_verify, total: n }) })));
+  }
+  $("rp-tiles").replaceChildren(hero,
+    statCard(t("rp.t_outcome"), String(c.accepted), t("rp.accepted"), t("rp.t_outcome_note", { rejected: c.rejected, open: c.open })),
+    statCard(t("rp.t_round"), minutes(r.rounds.median_s) === null ? "—" : String(minutes(r.rounds.median_s)), t("rp.min"),
+             r.rounds.per_task === null ? none : t("rp.t_round_note", { n: r.rounds.per_task })),
+    statCard(t("rp.t_timeouts"), String(c.timeouts), t(c.timeouts === 1 ? "unit.task" : "unit.tasks"),
+             t("rp.t_timeouts_note", { interrupted: c.interrupted, aborted: c.aborted })),
+    statCard(t("rp.t_fixes"), String(c.with_manager_commits), t(c.with_manager_commits === 1 ? "unit.task" : "unit.tasks"),
+             n ? t("rp.t_fixes_note", { pct: Math.round((100 * c.with_manager_commits) / n) }) : none));
+  renderTrend(r);
+  renderFailures(r);
+  renderInterventions(r);
+  renderExecutor(r);
+  renderTaskTable(r);
+}
+
+function fmtTokens(n) {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+  return String(n);
+}
+
+/* TokenEconomizer (optional manager plugin): read-only numbers, shown only when it answers. */
+async function loadTokens(room) {
+  state.reportTokens = null;
+  $("rp-te").hidden = true;
+  let res;
+  try {
+    res = await api(`/api/report/tokens?room=${encodeURIComponent(room)}`);
+  } catch {
+    return;
+  }
+  if (room !== state.rpRoom || !res.status) return;
+  state.reportTokens = res.status;
+  const s = res.status;
+  const rows = s.sessions || s.imported_sessions || s.turns ? [
+    kv(t("rp.te_sessions"), s.imported_sessions ? `${s.sessions} · ${t("rp.te_earlier", { n: s.imported_sessions })}` : String(s.sessions)),
+    kv(t("rp.te_effective"), fmtTokens(s.effective_tokens)),
+    kv(t("rp.te_overhead"), t("rp.te_overhead_v", { tokens: fmtTokens(s.overhead_tokens), pct: (s.overhead_frac * 100).toFixed(1) })),
+  ] : [el("p", { class: "muted small", text: t("rp.te_empty") })];
+  rows.push(
+    kv(t("rp.te_guard"), t("rp.te_guard_v", { mode: s.loopguard, nudges: s.nudges, aborts: s.aborts, turns: s.turns })),
+    kv(t("rp.te_prune"), t("rp.te_prune_v", { mode: s.toolprune, n: s.tools_pruned })),
+    kv(t("rp.te_facts"), t("rp.te_facts_v", { mode: s.microskills, n: s.facts })));
+  $("rp-te-list").replaceChildren(...rows);
+  $("rp-te").hidden = false;
+}
+
+function statCard(label, value, unit, note, extra = "") {
+  const card = stat(label, value, unit, note, !/^\d+%?$|^—$/.test(value));
+  if (extra) card.classList.add(extra);
+  return card;
+}
+
+function renderTrend(r) {
+  const tr = r.trend;
+  const baseline = Number.isInteger(r.baseline) ? r.baseline : null;
+  $("rp-baseline").value = baseline === null ? "" : String(baseline);
+  $("rp-start").value = typeof r.start === "string" ? r.start : "";
+  $("rp-trend-unit").textContent = tr.unit === "week" ? t("rp.per_week") : tr.unit ? t("rp.per_group") : "";
+  if (!tr.unit) {
+    $("rp-trend").replaceChildren(el("div", { class: "empty-state" }, el("span", { text: t("rp.trend_small", { n: tr.finished, needed: tr.needed }) })));
+    $("rp-trend-note").hidden = true;
+    return;
+  }
+  $("rp-trend-note").hidden = false;
+  $("rp-trend-note").textContent = t(tr.unit === "week" ? "rp.trend_week_note" : "rp.trend_group_note");
+  const pts = tr.points;
+  const W = 760, H = 250, L = 46, R = 150, T = 14, B = 36;
+  const rtl = state.lang === "ar";
+  const span = W - L - R;
+  const xOf = (i) => {
+    const x = L + (pts.length === 1 ? span / 2 : (i * span) / (pts.length - 1));
+    return rtl ? W - x : x;
+  };
+  const yOf = (v) => T + ((100 - v) * (H - T - B)) / 100;
+  const endX = rtl ? R - 8 : W - R + 8;
+  // text-anchor is logical: under dir=rtl "start" is the right edge, so the same
+  // anchors keep axis labels outside the plot and end labels beside it.
+  const svg = svgEl("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": t("rp.chart_label") });
+  for (const v of [0, 25, 50, 75, 100]) {
+    const x1 = rtl ? R : L, x2 = rtl ? W - L : W - R;
+    svg.append(svgEl("line", { class: v ? "grid" : "axis", x1, x2, y1: yOf(v), y2: yOf(v) }));
+    svg.append(svgEl("text", { x: rtl ? W - L + 8 : L - 8, y: yOf(v) + 4, "text-anchor": "end" }, `${v}%`));
+  }
+  // Physical alignment for SVG text whatever the page direction (text-anchor is logical).
+  const anchor = (side) => (side === "middle" ? "middle" : (side === "left") !== rtl ? "start" : "end");
+  const start = typeof r.start === "string" ? r.start : null;
+  if (start) {
+    // Where the date falls among the points (fractional between two groups), clamped to the drawn range.
+    let f = start <= pts[0].from ? 0 : pts.length - 1;
+    for (let i = 0; i < pts.length && start > pts[0].from; i += 1) {
+      if (start <= pts[i].to) { f = start >= pts[i].from || i === 0 ? i : i - 0.5; break; }
+    }
+    const x = xOf(f);
+    svg.append(svgEl("line", { class: "start-mark", x1: x, x2: x, y1: yOf(100) - 2, y2: yOf(0) }));
+    const side = x < W / 3 ? "left" : x > (2 * W) / 3 ? "right" : "middle";
+    svg.append(svgEl("text", { class: "lbl-start", x: side === "left" ? x + 6 : side === "right" ? x - 6 : x, y: T - 3,
+                               "text-anchor": anchor(side) }, t("rp.start_mark", { date: formatDate(start) })));
+  }
+  const labels = [];
+  if (baseline !== null) {
+    const x1 = rtl ? R : L, x2 = rtl ? W - L : W - R;
+    svg.append(svgEl("line", { class: "baseline", x1, x2, y1: yOf(baseline), y2: yOf(baseline) }));
+    labels.push({ y: yOf(baseline), text: t("rp.baseline", { pct: baseline }), cls: "lbl-base" });
+  }
+  const series = (key, cls, dot, labelKey) => {
+    const values = pts.map((p) => (p[key] === null ? null : Math.round(p[key] * 100)));
+    svg.append(svgEl("polyline", { class: cls, points: values.map((v, i) => `${xOf(i)},${yOf(v ?? 0)}`).join(" ") }));
+    values.forEach((v, i) => svg.append(svgEl("circle", { class: `${dot}${pts[i].small ? " small" : ""}`, cx: xOf(i), cy: yOf(v ?? 0), r: 3.6 })));
+    labels.push({ y: yOf(values[values.length - 1] ?? 0), text: `${t(labelKey)} ${values[values.length - 1] ?? 0}%`,
+                  cls: cls === "s-main" ? "lbl-main" : "" });
+  };
+  series("clean_verify", "s-alt", "dot-alt", "rp.l_clean");
+  series("first_pass", "s-main", "dot-main", "rp.l_first");
+  // End labels: keep them at least 14px apart so they never overlap.
+  labels.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < labels.length; i += 1) labels[i].y = Math.max(labels[i].y, labels[i - 1].y + 14);
+  for (const l of labels) svg.append(svgEl("text", { class: l.cls, x: endX, y: l.y + 4, "text-anchor": "start" }, l.text));
+  pts.forEach((p, i) => {
+    const name = tr.unit === "week" ? formatDate(p.label) : t("rp.group_label", { range: p.label });
+    svg.append(svgEl("text", { x: xOf(i), y: H - 12, "text-anchor": "middle" }, p.small ? `${name} ${t("rp.only", { n: p.size })}` : name));
+  });
+  const box = $("rp-trend");
+  box.replaceChildren(svg);
+  // On a phone the chart scrolls sideways: start at the latest point.
+  box.scrollLeft = rtl ? -box.scrollWidth : box.scrollWidth;
+}
+
+function hbars(target, rows) {
+  const max = Math.max(1, ...rows.map((r) => r[1]));
+  target.replaceChildren(...rows.map(([label, n, cls]) => {
+    const fill = el("span", { class: `fill ${cls || ""}`.trim() });
+    fill.style.width = `${(100 * n) / max}%`;
+    return el("div", { class: `bar-row${n ? "" : " zero"}` }, el("span", { text: label }),
+      el("span", { class: "track", role: "img", "aria-label": `${label}: ${n}` }, fill), el("span", { class: "n", text: String(n) }));
+  }));
+}
+
+function renderFailures(r) {
+  const f = r.failures;
+  hbars($("rp-by-check"), ["test", "typecheck", "lint", "format", "other"]
+    .filter((k) => k !== "other" || f.by_check.other).map((k) => [t(`rp.c_${k}`), f.by_check[k]]));
+  hbars($("rp-by-class"), ["code", "environment", "flaky", "unknown"].map((k) => [t(`rp.k_${k}`), f.by_class[k], k === "unknown" ? "unknown" : ""]));
+}
+
+function renderInterventions(r) {
+  const c = r.counts;
+  $("rp-iv-count").textContent = t("rp.iv_count", { n: c.with_manager_commits, total: c.finished });
+  const mini = (n, key) => el("div", {}, el("b", { text: String(n) }), el("span", { text: t(key) }));
+  $("rp-iv-mini").replaceChildren(mini(c.manager_commits, "rp.iv_commits"), mini(c.merges, "rp.iv_merges"),
+                                  mini(c.skipped_verify, "rp.iv_skipped"), mini(c.claim_mismatch, "rp.iv_claims"));
+  const rows = r.interventions.map((iv) => {
+    const open = () => openReport({ room: r.room, task: iv.task });
+    return el("div", { class: "iv" },
+      el("button", { type: "button", class: "iv-task", onclick: open, text: iv.task }),
+      el("span", { class: "subj", dir: "auto", title: iv.commits.map((x) => x.subject).join("\n"), text: iv.commits[0].subject }),
+      el("span", { class: "n", text: iv.commits.length === 1 ? t("rp.iv_one") : t("rp.iv_n", { n: iv.commits.length }) }));
+  });
+  const notes = [];
+  if (c.git_unknown) notes.push(el("p", { class: "note-box", text: t("rp.git_unknown", { n: c.git_unknown }) }));
+  $("rp-iv-list").replaceChildren(...(rows.length ? rows : [el("p", { class: "muted small", text: t("rp.iv_none") })]), ...notes);
+}
+
+function renderExecutor(r) {
+  const ex = r.executor;
+  const names = (obj) => Object.keys(obj).map((k) => (k === "default" ? t("rp.default") : k)).join(", ");
+  $("rp-model-chip").replaceChildren(chip(names(ex.models), "neutral"));
+  const c = r.counts;
+  const fmt = (s) => (s ? `${minutes(s)} ${t("rp.min")}` : "—");
+  $("rp-exec").replaceChildren(
+    kv(t("rp.ex_model"), names(ex.models)), kv(t("rp.ex_effort"), names(ex.efforts)),
+    kv(t("rp.ex_median"), fmt(r.rounds.median_s)), kv(t("rp.ex_longest"), fmt(r.rounds.longest_s)),
+    kv(t("rp.ex_timeouts"), String(c.timeouts)), kv(t("rp.ex_aborts"), String(c.aborted)),
+    kv(t("rp.ex_denied"), String(c.denied_tasks)),
+    kv(t("rp.ex_verify"), r.rounds.verify_runs_per_task === null ? "—" : String(r.rounds.verify_runs_per_task)));
+  $("rp-exec-note").hidden = ex.source !== "room";
+}
+
+const RP_COLUMNS = [["id", "rp.h_id"], ["title", "rp.h_title"], ["rounds", "rp.h_rounds"], ["first_pass", "rp.h_first"],
+                    ["duration_s", "rp.h_time"], ["warnings", "rp.h_warn"], ["status", "rp.h_outcome"], ["accepted_commit", "rp.h_commit"]];
+
+function renderTaskTable(r) {
+  const { key, dir } = state.rpSort;
+  const value = (task) => {
+    const v = task[key];
+    if (Array.isArray(v)) return v.length + (task.timed_out ? 1 : 0);
+    if (typeof v === "boolean") return v ? 1 : 0;
+    return v ?? "";
+  };
+  const rows = [...r.tasks].sort((a, b) => {
+    const va = value(a), vb = value(b);
+    return (va > vb ? 1 : va < vb ? -1 : 0) * dir;
+  });
+  const head = el("tr", {}, RP_COLUMNS.map(([k, label]) => el("th", { scope: "col",
+    "aria-sort": k === key ? (dir > 0 ? "ascending" : "descending") : "none" },
+    el("button", { type: "button", class: "th-btn", text: t(label), onclick: () => {
+      state.rpSort = { key: k, dir: k === key ? -dir : 1 };
+      renderTaskTable(r);
+    } }))));
+  const outcome = (s) => (s === "ACCEPTED" ? chip(taskStatus(s), "good") : s === "REJECTED" ? chip(taskStatus(s), "crit")
+    : chip(taskStatus(s), "warn"));
+  const body = rows.map((task) => {
+    const open = () => task.report_round && openReport({ room: r.room, task: task.id });
+    const warn = el("span", { class: "wchips" }, task.warnings.map((w) => chip(w.replace(/_/g, " ").toLowerCase(), "warn")),
+                    task.timed_out ? chip(t("rp.timeout"), "crit") : null);
+    return el("tr", { tabindex: 0, onclick: open, onkeydown: (e) => { if (e.key === "Enter") open(); } },
+      el("td", { class: "mono", text: task.id }), el("td", { class: "title", dir: "auto", text: task.title }),
+      el("td", { class: "num", text: String(task.rounds) }),
+      el("td", {}, task.status === "ACCEPTED" || task.status === "REJECTED"
+        ? el("span", { class: task.first_pass ? "yes" : "no", text: t(task.first_pass ? "rp.yes" : "rp.no") }) : "—"),
+      el("td", { class: "num", text: task.duration_s ? `${minutes(task.duration_s)} ${t("rp.min")}` : "—" }),
+      el("td", {}, warn), el("td", {}, outcome(task.status)), el("td", { class: "mono", text: task.accepted_commit || "—" }));
+  });
+  $("rp-tasks").replaceChildren(el("thead", {}, head),
+    el("tbody", {}, body.length ? body : [el("tr", {}, el("td", { colspan: RP_COLUMNS.length, class: "muted", text: t("rp.empty_tasks") }))]));
+}
+
+async function saveBaseline() {
+  const raw = $("rp-baseline").value.trim();
+  const value = raw === "" ? null : Number(raw);
+  if (value !== null && !(Number.isInteger(value) && value >= 0 && value <= 100)) {
+    toast(t("rp.baseline_bad"), 5000);
+    return;
+  }
+  try {
+    await api("/api/prefs", { baseline: { room: state.rpRoom, value } });
+  } catch (err) {
+    toast(err.message, 6000);
+    return;
+  }
+  if (state.report) {
+    state.report.baseline = value;
+    renderTrend(state.report);
+  }
+  toast(t("rp.baseline_saved"), 2500);
+}
+
+async function saveStart() {
+  const raw = $("rp-start").value;
+  const value = raw === "" ? null : raw;
+  if (value !== null && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    toast(t("rp.start_bad"), 5000);
+    return;
+  }
+  try {
+    await api("/api/prefs", { start: { room: state.rpRoom, value } });
+  } catch (err) {
+    toast(err.message, 6000);
+    return;
+  }
+  if (state.report) {
+    state.report.start = value;
+    renderTrend(state.report);
+  }
+  toast(t("rp.start_saved"), 2500);
+}
+
+async function copyReport() {
+  if (!state.report) return;
+  const data = state.reportTokens ? { ...state.report, tokeneconomizer: state.reportTokens } : state.report;
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(data));
+    toast(t("rp.copied"), 3000);
+  } catch {
+    openPanel(t("rp.copy"), [el("pre", { class: "code ltr", text: JSON.stringify(state.report, null, 1) })]);
+  }
+}
+
 /* ------------------------------------------------------------------ get started */
 
 const STEP_TEXT = { python: "gs.python", git: "gs.git", docker: "gs.docker", agy: "gs.agy",
-                    manager: "gs.manager", project: "gs.project", task: "gs.task" };
+                    manager: "gs.manager", project: "gs.project", task: "gs.task", tokens: "gs.tokens" };
 const CHIP_TONE = { ready: "good", missing: "crit", signin: "warn", notrunning: "warn", optional: "neutral",
                     skipped: "neutral", todo: "neutral", checkfail: "warn" };
 
@@ -847,10 +1180,17 @@ function stepBody(meta, status) {
   const parts = [el("p", { class: "why", text: t(`${base}.why`) })];
   if (meta.key === "docker" && status.chip === "notrunning") parts.push(el("div", { class: "banner warn", text: t("gs.docker.start") }));
   if (meta.command) parts.push(...copyBox(meta.command, "gs.install"));
+  if (meta.key === "tokens") {
+    parts.push(el("div", { class: "banner info", text: t("gs.tokens.only") }),
+      el("p", { class: "quiet", text: t("gs.tokens.facts") }),
+      ...(meta.commands || []).flatMap(([label, cmd]) => copyBox(cmd, label)),
+      ...copyBox(meta.check_command, "gs.tokens.check"),
+      el("p", { class: "quiet", text: t("gs.tokens.python") }));
+  }
   if (meta.signin) parts.push(el("div", { class: "cmd-label", text: t("gs.agy.signin_label") }),
                               el("p", { class: "quiet", text: t("gs.agy.signin") }), ...copyBox("agy"));
   if (meta.url) parts.push(el("p", { class: "quiet" },
-    el("a", { href: meta.url, target: "_blank", rel: "noopener noreferrer" }, t("gs.official"), " ", icon(ICONS.external, "ext"))));
+    el("a", { href: meta.url, target: "_blank", rel: "noopener noreferrer" }, t(meta.key === "tokens" ? "gs.tokens.repo" : "gs.official"), " ", icon(ICONS.external, "ext"))));
   if (meta.key === "manager") {
     const room = (state.rooms.find((r) => !r.error) || {}).name;
     const text = instructions(room || "<your-room>");
@@ -878,7 +1218,7 @@ function stepBody(meta, status) {
     const skip = el("input", { type: "checkbox" });
     skip.checked = status.done === "skipped";
     skip.addEventListener("change", () => markStep(meta.id, skip.checked ? "skipped" : null));
-    acts.push(el("label", { class: "tick" }, skip, t("gs.docker.skip")));
+    acts.push(el("label", { class: "tick" }, skip, t(meta.key === "tokens" ? "gs.tokens.skip" : "gs.docker.skip")));
   }
   if (status.done !== "verified") {
     const box = el("input", { type: "checkbox" });
@@ -1324,6 +1664,8 @@ async function create() {
 
 const ACTIONS = {
   theme: () => cycleTheme(),
+  "rp-print": () => window.print(),
+  "rp-copy": () => copyReport(),
   lang: () => switchLanguage(),
   "gs-reset": () => resetSetup(),
   "copy-room-instructions": () => copyInstructions(state.roomView),
@@ -1362,6 +1704,13 @@ $("wizard-done").addEventListener("click", (event) => {
 });
 window.addEventListener("hashchange", route);
 
+$("rp-room").addEventListener("change", (event) => { state.rpRoom = event.target.value; loadReport(); });
+$("rp-baseline").addEventListener("change", saveBaseline);
+$("rp-start").addEventListener("change", saveStart);
+for (const b of document.querySelectorAll("[data-range]")) {
+  b.addEventListener("click", () => { state.rpRange = b.dataset.range; loadReport(); });
+}
+
 /* Get started: arrow keys move between step headers. */
 $("gs-steps").addEventListener("keydown", (event) => {
   const heads = [...document.querySelectorAll(".gs-head")];
@@ -1373,8 +1722,8 @@ $("gs-steps").addEventListener("keydown", (event) => {
   heads[j].focus();
 });
 
-/* Shortcuts: 1-4 switch views, N starts a new room. Ignored while typing or in a dialog. */
-const SHORTCUTS = { 1: "#rooms", 2: "#start", 3: "#guide", 4: "#about", n: "#add", N: "#add" };
+/* Shortcuts: 1-4 switch views, R opens Reports, N starts a new room. Ignored while typing or in a dialog. */
+const SHORTCUTS = { 1: "#rooms", 2: "#start", 3: "#guide", 4: "#about", n: "#add", N: "#add", r: "#reports", R: "#reports" };
 document.addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
   const target = event.target;
@@ -1404,6 +1753,7 @@ async function start() {
   await loadRooms();
   loadAbout();
   if (state.view === "start") renderStart();
+  if (state.view === "reports") loadReport();
 }
 
 start();

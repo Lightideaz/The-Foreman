@@ -13,14 +13,16 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from connect_room import __version__
+from connect_room import __version__, config
+from connect_room.errors import RoomError
 
-from . import setup, stacks
-from .commands import DEFAULT_ROOMS_DIR, TOOL_HOME, Commands, InvalidInput, console_python, run, suggest_room_name, task_id
+from . import reports, setup, stacks, token_economizer
+from .commands import DEFAULT_ROOMS_DIR, ROOM_NAME, TOOL_HOME, Commands, InvalidInput, console_python, run, suggest_room_name, task_id
 
 STATIC = Path(__file__).with_name("static")
 PICK_FOLDER = Path(__file__).with_name("pick_folder.py")
@@ -48,15 +50,42 @@ def load_prefs(path: Path | None = None) -> dict:
         data = {}
     theme, lang = data.get("theme"), data.get("lang")
     return {"theme": theme if theme in THEMES else "system", "lang": lang if lang in LANGS else "en",
-            "setup": setup.clean_marks(data.get("setup"))}
+            "setup": setup.clean_marks(data.get("setup")), "baselines": clean_baselines(data.get("baselines")),
+            "starts": clean_starts(data.get("starts"))}
+
+
+def valid_day(value: object) -> bool:
+    """A real calendar date written YYYY-MM-DD."""
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def clean_starts(raw: object) -> dict[str, str]:
+    """Per-room program start dates (YYYY-MM-DD), drawn as a marker on the Reports trend."""
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(k, str) and ROOM_NAME.match(k) and valid_day(v)}
+
+
+def clean_baselines(raw: object) -> dict[str, int]:
+    """Per-room first-pass baselines in percent (0-100), keyed by valid room names."""
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(k, str) and ROOM_NAME.match(k)
+            and isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 100}
 
 
 def save_prefs(changes: dict, path: Path | None = None) -> dict:
     """Merge validated changes (theme, lang, setup) into the saved preferences."""
     path = path or PREFS
     prefs = load_prefs(path)
-    if not changes or not set(changes) & {"theme", "lang", "setup"}:
-        raise InvalidInput("nothing to save: send theme, lang or setup")
+    if not changes or not set(changes) & {"theme", "lang", "setup", "baseline", "start"}:
+        raise InvalidInput("nothing to save: send theme, lang, setup, baseline or start")
     if "theme" in changes:
         if changes["theme"] not in THEMES:
             raise InvalidInput(f"theme must be one of {', '.join(THEMES)}")
@@ -67,6 +96,28 @@ def save_prefs(changes: dict, path: Path | None = None) -> dict:
         prefs["lang"] = changes["lang"]
     if "setup" in changes:
         prefs["setup"] = setup.clean_marks(changes["setup"])
+    if "baseline" in changes:
+        b = changes["baseline"]
+        if not isinstance(b, dict) or not ROOM_NAME.match(str(b.get("room", ""))):
+            raise InvalidInput("baseline needs a room and a value")
+        value = b.get("value")
+        if value is None:
+            prefs["baselines"].pop(b["room"], None)
+        elif isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 100:
+            prefs["baselines"][b["room"]] = value
+        else:
+            raise InvalidInput("baseline must be a whole percent from 0 to 100")
+    if "start" in changes:
+        b = changes["start"]
+        if not isinstance(b, dict) or not ROOM_NAME.match(str(b.get("room", ""))):
+            raise InvalidInput("start needs a room and a value")
+        value = b.get("value")
+        if value is None:
+            prefs["starts"].pop(b["room"], None)
+        elif valid_day(value):
+            prefs["starts"][b["room"]] = value
+        else:
+            raise InvalidInput("start must be a date written YYYY-MM-DD")
     path.write_text(json.dumps(prefs) + "\n", encoding="utf-8")
     return prefs
 
@@ -392,9 +443,37 @@ class Handler(BaseHTTPRequestHandler):
         check = self._room_json(self.server.commands.check())
         rooms = self._room_json(self.server.commands.list())
         checks = check["data"] if isinstance(check["data"], list) else []
+        checks = checks + [{"check": "tokeneconomizer", "level": "OK" if token_economizer.detect() else "FAIL", "text": ""}]
         room_rows = rooms["data"] if isinstance(rooms["data"], list) else []
         return {"catalog": setup.catalog(), "checks": checks, "images": setup.illustrations(STATIC / "setup"),
                 **setup.statuses(checks, room_rows, marks)}
+
+    def api_report(self, query: dict, body: dict) -> dict:
+        """Read-only report for one room (docs/UI-DESIGN.md §8)."""
+        room_dir = self.server.commands.room_dir((query.get("room") or [""])[0])
+        if not (room_dir / "room.toml").is_file():
+            raise InvalidInput("room not found")
+        try:
+            report = reports.build_report(room_dir, (query.get("range") or ["all"])[0])
+            prefs = load_prefs()
+            report["baseline"] = prefs["baselines"].get(room_dir.name)
+            report["start"] = prefs["starts"].get(room_dir.name)
+            return report
+        except (ValueError, RoomError) as exc:
+            raise InvalidInput(str(exc)) from None
+
+    def api_report_tokens(self, query: dict, body: dict) -> dict:
+        """TokenEconomizer's numbers for the room's repository, read-only; status None when unavailable."""
+        room_dir = self.server.commands.room_dir((query.get("room") or [""])[0])
+        if not (room_dir / "room.toml").is_file():
+            raise InvalidInput("room not found")
+        if not token_economizer.state_dir().is_dir():
+            return {"installed": False, "status": None}
+        try:
+            repo = Path(config.load_room_config(room_dir / "room.toml")["project"]["repo"])
+        except (RoomError, KeyError, TypeError):
+            return {"installed": True, "status": None}
+        return {"installed": True, "status": token_economizer.status(repo)}
 
     def api_setup(self, query: dict, body: dict) -> dict:
         return self._setup_view(load_prefs()["setup"])
@@ -433,6 +512,8 @@ ROUTES = {
     ("POST", "/api/stop"): Handler.api_stop,
     ("POST", "/api/open-folder"): Handler.api_open_folder,
     ("POST", "/api/prefs"): Handler.api_prefs,
+    ("GET", "/api/report"): Handler.api_report,
+    ("GET", "/api/report/tokens"): Handler.api_report_tokens,
     ("GET", "/api/setup"): Handler.api_setup,
     ("POST", "/api/setup"): Handler.api_setup_mark,
     ("POST", "/api/heartbeat"): Handler.api_heartbeat,

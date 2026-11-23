@@ -30,6 +30,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-3.5v-6h-6v6H5.5A1.5 1.5 0 0 1 4 19z"></path></svg>
       <span data-t="nav.home"></span><kbd>1</kbd>
     </a>
+    <a href="#reports" data-view="reports">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 19.5h15"></path><path d="M7.5 16v-5"></path><path d="M12 16V7"></path><path d="M16.5 16v-8"></path></svg>
+      <span data-t="nav.reports"></span><kbd>R</kbd>
+    </a>
     <a href="#start" data-view="start">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="m8.5 12.2 2.4 2.4 4.6-4.9"></path></svg>
       <span data-t="nav.start"></span><kbd>2</kbd>
@@ -179,6 +183,79 @@
         </section>
       </div>
     </div>
+  </div>
+</main>
+
+<!-- ------------------------------------------------------------ Reports -->
+<main id="view-reports" class="view" hidden>
+  <header class="page-head">
+    <div>
+      <h1 data-t="rp.title"></h1>
+      <p class="sub" data-t="rp.sub"></p>
+      <p class="print-only muted small" id="rp-generated"></p>
+    </div>
+    <div class="rp-tools">
+      <select class="input" id="rp-room" data-t-aria="rp.room"></select>
+      <div class="seg" role="group" data-t-aria="rp.range">
+        <button type="button" data-range="7d" data-t="rp.r7"></button>
+        <button type="button" data-range="30d" data-t="rp.r30"></button>
+        <button type="button" data-range="all" data-t="rp.rall"></button>
+      </div>
+      <button type="button" class="btn ghost" data-action="rp-print" data-t="rp.print"></button>
+      <button type="button" class="btn ghost" data-action="rp-copy" data-t="rp.copy"></button>
+    </div>
+  </header>
+
+  <div id="rp-empty" class="panel" hidden><div class="empty-state"><span id="rp-empty-text"></span></div></div>
+
+  <div id="rp-content">
+    <div class="stats rp-tiles" id="rp-tiles"></div>
+
+    <section class="panel" aria-labelledby="rp-trend-title">
+      <div class="panel-head"><h2 id="rp-trend-title" data-t="rp.trend"></h2>
+        <span class="row-inline"><span class="muted small" id="rp-trend-unit"></span>
+          <label class="baseline-field"><span data-t="rp.baseline_label"></span>
+            <input id="rp-baseline" class="input" type="number" min="0" max="100" step="1" inputmode="numeric" data-t-aria="rp.baseline_label"></label>
+          <label class="baseline-field"><span data-t="rp.start_label"></span>
+            <input id="rp-start" class="input" type="date" data-t-aria="rp.start_label"></label></span></div>
+      <div id="rp-trend"></div>
+      <p class="note-box" id="rp-trend-note"></p>
+    </section>
+
+    <div class="board">
+      <div class="stack">
+        <section class="panel">
+          <div class="panel-head"><h2 data-t="rp.fail"></h2><span class="muted small" data-t="rp.fail_note"></span></div>
+          <h3 class="small muted" data-t="rp.by_check"></h3>
+          <div class="hbars" id="rp-by-check"></div>
+          <h3 class="small muted" data-t="rp.by_class"></h3>
+          <div class="hbars" id="rp-by-class"></div>
+          <p class="note-box" data-t="rp.class_note"></p>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2 data-t="rp.iv"></h2><span class="muted small" id="rp-iv-count"></span></div>
+          <div class="mini" id="rp-iv-mini"></div>
+          <div class="iv-list" id="rp-iv-list"></div>
+        </section>
+      </div>
+      <div class="board-side">
+        <section class="panel">
+          <div class="panel-head"><h2 data-t="rp.ex"></h2><span id="rp-model-chip"></span></div>
+          <div class="kv-list" id="rp-exec"></div>
+          <p class="note-box" id="rp-exec-note" data-t="rp.ex_room_note"></p>
+        </section>
+        <section class="panel" id="rp-te" hidden>
+          <div class="panel-head"><h2 data-t="rp.te"></h2><span class="chip neutral">TokenEconomizer</span></div>
+          <div class="kv-list" id="rp-te-list"></div>
+          <p class="note-box" data-t="rp.te_note"></p>
+        </section>
+      </div>
+    </div>
+
+    <section class="panel">
+      <div class="panel-head"><h2 data-t="rp.tasks"></h2><span class="muted small" data-t="rp.tasks_note"></span></div>
+      <div class="table-wrap"><table class="tasks" id="rp-tasks"></table></div>
+    </section>
   </div>
 </main>
 

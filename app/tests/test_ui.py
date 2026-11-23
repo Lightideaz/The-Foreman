@@ -2,15 +2,17 @@
 import http.client
 import json
 import re
+import shutil
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
-from helpers import PY, TOOL_HOME, RoomCase, make_repo, run_cli
+from helpers import PY, TOOL_HOME, RoomCase, make_repo, make_room, run_cli
 
 from connect_room import cli, config
-from foreman_ui import commands, server, setup, stacks
+from foreman_ui import commands, server, setup, stacks, token_economizer
 from foreman_ui.commands import Commands, InvalidInput
 
 
@@ -320,8 +322,9 @@ class LiveServerTests(unittest.TestCase):
             r, body = self.request("GET", "/api/setup")
             d = json.loads(body)
             self.assertEqual(r.status, 200, d)
-            self.assertEqual([s["id"] for s in d["catalog"]], [1, 2, 3, 4, 5, 6, 7])
-            self.assertEqual(d["total"], 7)
+            self.assertEqual([s["id"] for s in d["catalog"]], [1, 2, 3, 4, 5, 6, 7, 8])
+            self.assertEqual(d["total"], 8)
+            self.assertIn("tokeneconomizer", {c["check"] for c in d["checks"]})
             r, body = self.request("POST", "/api/setup", body={"step": 5, "mark": "marked"})
             self.assertEqual(json.loads(body)["steps"][4]["done"], "marked")
             self.assertEqual(server.load_prefs()["setup"], {"5": "marked"})
@@ -340,6 +343,38 @@ class LiveServerTests(unittest.TestCase):
         for path in ("logos/ATTRIBUTION.md", "i18n/../server.py", "setup/README.txt", "other/x.json"):
             r, _ = self.request("GET", f"/static/{path}?t={self.srv.token}", token_header=False)
             self.assertEqual(r.status, 404, path)
+
+    def test_report_api(self):
+        work = Path(self._tmp.name) / "report-work"
+        work.mkdir()
+        room = make_room(work, make_repo(work / "repo"))
+        tdir = room / "tasks" / "T-0001"
+        tdir.mkdir(parents=True)
+        (tdir / "task-state.json").write_text(json.dumps(
+            {"id": "T-0001", "title": "One", "status": "ACCEPTED", "rounds": 1, "branch": "room/T-0001",
+             "base_sha": "base", "created_at": "2026-11-01T10:00:00+00:00"}), encoding="utf-8")
+        shutil.move(str(room), str(self.rooms / "reportdemo"))
+        saved = server.PREFS
+        server.PREFS = Path(self._tmp.name) / "report-prefs.json"
+        try:
+            server.save_prefs({"baseline": {"room": "reportdemo", "value": 41}})
+            server.save_prefs({"start": {"room": "reportdemo", "value": "2026-11-22"}})
+            r, body = self.request("GET", "/api/report?room=reportdemo&range=all")
+            d = json.loads(body)
+            self.assertEqual(r.status, 200, d)
+            self.assertEqual((d["room"], d["counts"]["tasks"], d["baseline"]), ("reportdemo", 1, 41))
+            self.assertIn("first_pass", d["rates"])
+            self.assertEqual(d["start"], "2026-11-22")
+            with mock.patch.object(token_economizer, "state_dir", return_value=Path(self._tmp.name) / "no-te"):
+                r, body = self.request("GET", "/api/report/tokens?room=reportdemo")
+            self.assertEqual((r.status, json.loads(body)), (200, {"installed": False, "status": None}))
+            r, _ = self.request("GET", "/api/report/tokens?room=nope")
+            self.assertEqual(r.status, 400)
+        finally:
+            server.PREFS = saved
+        for query in ("room=reportdemo&range=1y", "room=nope", "room=../x", ""):
+            r, _ = self.request("GET", f"/api/report?{query}")
+            self.assertEqual(r.status, 400, query)
 
     def test_detect_reads_a_repository(self):
         repo = make_repo(Path(self._tmp.name) / "detect")
@@ -435,21 +470,49 @@ class PrefsTests(unittest.TestCase):
     def test_preferences_round_trip_and_validation(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "ui-prefs.json"
-            default = {"theme": "system", "lang": "en", "setup": {}}
+            default = {"theme": "system", "lang": "en", "setup": {}, "baselines": {}, "starts": {}}
             self.assertEqual(server.load_prefs(path), default)
             saved = server.save_prefs({"theme": "dark", "extra": 1}, path)
-            self.assertEqual(saved, {"theme": "dark", "lang": "en", "setup": {}})
+            self.assertEqual(saved, {"theme": "dark", "lang": "en", "setup": {}, "baselines": {}, "starts": {}})
             self.assertEqual(server.save_prefs({"lang": "ar"}, path)["theme"], "dark")   # merged, not replaced
             self.assertEqual(server.save_prefs({"setup": {"4": "marked", "9": "marked", "1": "skipped"}}, path)["setup"],
                              {"4": "marked"})
-            self.assertEqual(server.load_prefs(path), {"theme": "dark", "lang": "ar", "setup": {"4": "marked"}})
+            self.assertEqual(server.load_prefs(path), {"theme": "dark", "lang": "ar", "setup": {"4": "marked"},
+                                                       "baselines": {}, "starts": {}})
             path.write_text('{"theme": "neon", "lang": "fr"}', encoding="utf-8")
             self.assertEqual(server.load_prefs(path), default)
             path.write_text("not json", encoding="utf-8")
             self.assertEqual(server.load_prefs(path), default)
-            for bad in ({"theme": '" onload="x'}, {"lang": "fr"}, {}, {"nothing": 1}):
+            for bad in ({"theme": '" onload="x'}, {"lang": "fr"}, {}, {"nothing": 1}, {"baseline": 41},
+                        {"baseline": {"room": "../x", "value": 4}}, {"baseline": {"room": "a", "value": 101}},
+                        {"baseline": {"room": "a", "value": True}}, {"baseline": {"room": "a", "value": 4.5}},
+                        {"start": "2026-11-22"}, {"start": {"room": "a", "value": "2026-02-30"}},
+                        {"start": {"room": "a", "value": "22/11/2026"}}, {"start": {"room": "a", "value": 20261122}}):
                 with self.assertRaises(InvalidInput, msg=bad):
                     server.save_prefs(bad, path)
+
+    def test_baselines_per_room(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "ui-prefs.json"
+            server.save_prefs({"baseline": {"room": "alpha", "value": 41}}, path)
+            server.save_prefs({"baseline": {"room": "beta", "value": 0}}, path)
+            self.assertEqual(server.load_prefs(path)["baselines"], {"alpha": 41, "beta": 0})
+            server.save_prefs({"baseline": {"room": "alpha", "value": None}}, path)   # cleared
+            self.assertEqual(server.load_prefs(path)["baselines"], {"beta": 0})
+            path.write_text('{"baselines": {"ok": 50, "../bad": 5, "high": 300, "word": "x", "flag": true}}',
+                            encoding="utf-8")
+            self.assertEqual(server.load_prefs(path)["baselines"], {"ok": 50})
+
+    def test_program_start_per_room(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "ui-prefs.json"
+            server.save_prefs({"start": {"room": "alpha", "value": "2026-11-22"}}, path)
+            self.assertEqual(server.load_prefs(path)["starts"], {"alpha": "2026-11-22"})
+            server.save_prefs({"start": {"room": "alpha", "value": None}}, path)
+            self.assertEqual(server.load_prefs(path)["starts"], {})
+            path.write_text('{"starts": {"ok": "2026-01-31", "bad": "2026-13-01", "../x": "2026-01-01", "n": 5}}',
+                            encoding="utf-8")
+            self.assertEqual(server.load_prefs(path)["starts"], {"ok": "2026-01-31"})
 
     def test_html_attributes_are_fixed_text(self):
         self.assertEqual(server.theme_attr("dark"), b' data-theme="dark"')
@@ -477,7 +540,7 @@ class SetupStepTests(unittest.TestCase):
 
     def test_catalog_commands_and_links(self):
         cat = setup.catalog()
-        self.assertEqual([s["id"] for s in cat], [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual([s["id"] for s in cat], [1, 2, 3, 4, 5, 6, 7, 8])
         for step in cat:
             if step.get("command"):
                 m = re.fullmatch(r"winget install --id (\S+) -e", step["command"])
@@ -489,6 +552,19 @@ class SetupStepTests(unittest.TestCase):
         ids = {s["key"]: s.get("command") for s in cat}
         self.assertEqual(ids["agy"], "winget install --id Google.AntigravityCLI -e")
         self.assertEqual(ids["git"], "winget install --id Git.Git -e")
+        tokens = next(s for s in cat if s["key"] == "tokens")
+        self.assertTrue(tokens["optional"] and tokens["command"] is None)   # shown for the user to run, never run here
+        self.assertEqual([c[1] for c in tokens["commands"]][0], "git clone https://github.com/microsoft/TokenEconomizer.git")
+        self.assertEqual(tokens["commands"][2][1], "claude plugin install tokeneconomizer@tokeneconomizer")
+        self.assertTrue(tokens["commands"][1][1].startswith('claude plugin marketplace add "$((Resolve-Path '))
+        self.assertEqual(tokens["check_command"], "/tokeneconomizer:status")
+
+    def test_token_economizer_step_is_optional(self):
+        self.assertEqual(self.status([])[8]["chip"], "optional")   # not checked yet
+        self.assertEqual(self.status([check("FAIL", "tokeneconomizer")])[8]["chip"], "optional")
+        st = self.status([check("OK", "tokeneconomizer")])
+        self.assertEqual((st[8]["done"], st[8]["chip"]), ("verified", "ready"))
+        self.assertEqual(self.status([], marks={"8": "skipped"})[8]["done"], "skipped")
 
     def test_probes_verify_steps(self):
         st = self.status(GOOD_CHECKS, [room_row({"ACCEPTED": 1})])
@@ -521,12 +597,14 @@ class SetupStepTests(unittest.TestCase):
 
     def test_progress_and_current_step(self):
         view = setup.statuses(GOOD_CHECKS, [], {})
-        self.assertEqual((view["current"], view["done"], view["total"]), (4, 3, 7))
+        self.assertEqual((view["current"], view["done"], view["total"]), (4, 3, 8))
         view = setup.statuses(GOOD_CHECKS, [room_row({"ACCEPTED": 1})], {"4": "marked", "5": "marked"})
-        self.assertEqual((view["current"], view["done"]), (None, 7))
+        self.assertEqual((view["current"], view["done"]), (8, 7))   # the optional step 8 is next
+        view = setup.statuses(GOOD_CHECKS, [room_row({"ACCEPTED": 1})], {"4": "marked", "5": "marked", "8": "skipped"})
+        self.assertEqual((view["current"], view["done"]), (None, 8))
 
     def test_marks_are_validated(self):
-        self.assertEqual(setup.clean_marks({"1": "marked", "3": "skipped", "2": "skipped", "x": "marked", "8": "marked",
+        self.assertEqual(setup.clean_marks({"1": "marked", "3": "skipped", "2": "skipped", "x": "marked", "9": "marked",
                                             "5": "verified"}), {"1": "marked", "3": "skipped"})
         self.assertEqual(setup.clean_marks("nope"), {})
         marks = setup.apply_mark({}, 5, "marked")
@@ -565,24 +643,29 @@ class CatalogTests(unittest.TestCase):
         used = set(re.findall(r'data-t(?:-aria)?="([^"]+)"', html))
         used |= set(re.findall(r'\bt\("([a-z0-9_.]+)"', js))
         used |= set(re.findall(r'"((?:theme|status|badge|machine|greet|stat|unit|gs|act|task)\.[A-Za-z0-9_.]+)"', js))
-        used |= {f"gs.{key}.{part}" for key in ("python", "git", "docker", "agy", "manager", "project", "task")
+        used |= {f"gs.{key}.{part}" for key in ("python", "git", "docker", "agy", "manager", "project", "task", "tokens")
                  for part in ("title", "why")}
         used |= {f"gs.chip.{chip}" for chip in ("ready", "missing", "signin", "notrunning", "optional", "skipped", "todo",
                                                 "checkfail")}
         used |= {f"task.{s}" for s in ("DRAFT", "RUNNING", "AWAITING_REVIEW", "REWORK_READY", "ACCEPTED", "REJECTED")}
+        used |= set(re.findall(r'"(rp\.[a-z0-9_]+)"', js))
+        used |= {f"rp.c_{k}" for k in ("test", "typecheck", "lint", "format", "other")}      # rp.c_${kind}
+        used |= {f"rp.k_{k}" for k in ("code", "environment", "flaky", "unknown")}          # rp.k_${class}
         prefixes = {f"gs.{s['key']}" for s in setup.STEPS}   # STEP_TEXT bases; full keys are added above
         missing = sorted(k for k in used - prefixes if k not in en)
         self.assertEqual(missing, [])
         steps = {s["key"] for s in setup.STEPS}
-        self.assertEqual(steps, {"python", "git", "docker", "agy", "manager", "project", "task"})
+        self.assertEqual(steps, {"python", "git", "docker", "agy", "manager", "project", "task", "tokens"})
+        labels = {label for s in setup.STEPS for label, _ in s.get("commands", [])}
+        self.assertEqual(sorted(k for k in labels if k not in en), [])
 
     def test_no_hard_coded_copy_in_markup(self):
         html = (self.STATIC / "index.html").read_text(encoding="utf-8")
         body = re.sub(r"<(script|style|svg)[\s\S]*?</\1>", "", html.split("<body", 1)[1])
         texts = [t.strip() for t in re.findall(r">([^<>]+)<", body) if t.strip()]
-        allowed = {"1", "2", "3", "4", "N", "Foreman.cmd", "room.toml", "LOCAL · 127.0.0.1", "—", "0", "2", "00:00",
+        allowed = {"1", "2", "3", "4", "N", "R", "Foreman.cmd", "room.toml", "LOCAL · 127.0.0.1", "—", "0", "2", "00:00",
                    "01", "02", "03", "04", "Inter", "IBM Plex Mono", "Doto", "Google Antigravity CLI", "OFL 1.1",
-                   "PSF", "MIT", "™"}
+                   "PSF", "MIT", "™", "TokenEconomizer"}
         self.assertEqual([x for x in texts if x not in allowed], [])
 
 

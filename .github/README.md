@@ -144,7 +144,7 @@ Double-click **`Foreman.cmd`** in the tool folder. It starts the UI in the backg
 window. (From a terminal: `python app\foreman_ui.py`, which also prints the page address.)
 
 Your browser opens The Foreman's control panel at **Get started**: seven steps, in English or Arabic, from
-a fresh clone to your first delegated task. It checks this computer (Python, Git, Docker, agy) and gives
+a fresh clone to your first delegated task, and an optional eighth that saves the manager's tokens. It checks this computer (Python, Git, Docker, agy) and gives
 each missing piece its `winget` command and official download page. Then it connects your manager agent
 and adds your first project: pick the folder, confirm the test commands and executor rules it suggests
 from your stack, and it runs `init` and `doctor` for you, with a plain fix for anything that needs

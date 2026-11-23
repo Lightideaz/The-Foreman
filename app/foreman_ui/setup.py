@@ -7,6 +7,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+# PowerShell, run beside the clone: Claude Code wants the clone's absolute path, with forward slashes on Windows.
+TE_MARKET = ('claude plugin marketplace add "$((Resolve-Path .\\TokenEconomizer).Path'
+             " -replace '\\\\','/')\"")
+
 STEPS: list[dict] = [
     {"id": 1, "key": "python", "logo": "python.svg", "probe": "python", "winget": "Python.Python.3.13",
      "url": "https://www.python.org/downloads/windows/"},
@@ -19,6 +23,14 @@ STEPS: list[dict] = [
     {"id": 5, "key": "manager"},
     {"id": 6, "key": "project", "probe": "rooms"},
     {"id": 7, "key": "task", "probe": "rounds"},
+    # Optional and for the manager only; the page shows the plugin's own install commands and never runs them.
+    {"id": 8, "key": "tokens", "probe": "tokeneconomizer", "optional": True,
+     "url": "https://github.com/microsoft/TokenEconomizer",
+     # From the plugin's README (checked 2026-11-22); on Windows the marketplace path needs forward slashes.
+     "commands": [["gs.tokens.clone", "git clone https://github.com/microsoft/TokenEconomizer.git"],
+                  ["gs.tokens.market", TE_MARKET],
+                  ["gs.tokens.install", "claude plugin install tokeneconomizer@tokeneconomizer"]],
+     "check_command": "/tokeneconomizer:status"},
 ]
 STEP_IDS = {s["id"] for s in STEPS}
 MARKS = ("marked", "skipped")
@@ -94,6 +106,11 @@ def probe_state(step: dict, checks: list[dict], rooms: list[dict]) -> tuple[str,
         if r:
             return "pass", _version(r.get("text", ""))
         return ("fail", "") if by.get("agent") else ("unknown", "")
+    if probe == "tokeneconomizer":
+        r = by.get("tokeneconomizer")
+        if not r:
+            return "unknown", ""
+        return ("pass", "") if r.get("level") == "OK" else ("fail", "")
     good_rooms = [r for r in rooms if not r.get("error") and r.get("status")]
     if probe == "rooms":
         return ("pass", str(len(good_rooms))) if good_rooms else ("fail", "")
