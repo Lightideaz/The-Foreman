@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 from connect_room import __version__, config
 from connect_room.errors import RoomError
 
-from . import reports, setup, stacks, token_economizer
+from . import attention, reports, setup, stacks, token_economizer
 from .commands import DEFAULT_ROOMS_DIR, ROOM_NAME, TOOL_HOME, Commands, InvalidInput, console_python, run, suggest_room_name, task_id
 
 STATIC = Path(__file__).with_name("static")
@@ -35,6 +35,7 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'
 MAX_BODY = 64 * 1024
 TOKEN_HEADER = "X-Foreman-Token"
 PREFS = TOOL_HOME / "ui-prefs.json"
+CHECKS_MAX_AGE = 600   # seconds; machine checks change rarely (Docker started, agy updated)
 THEMES = ("system", "light", "dark")
 LANGS = ("en", "ar")
 
@@ -213,6 +214,32 @@ class UIServer(ThreadingHTTPServer):
         self.idle_s = idle_minutes * 60
         self.last_seen = time.monotonic()
         self._stopping = threading.Event()
+        # Machine checks for the attention list: kept from the last check, refreshed in the background.
+        self.checks: list | None = None
+        self.checks_at = 0.0
+        self._checks_busy = threading.Lock()
+
+    def remember_checks(self, data: object) -> None:
+        if isinstance(data, list):
+            self.checks, self.checks_at = data, time.monotonic()
+
+    def refresh_checks_soon(self) -> None:
+        """Re-run `room.py check` in the background when the kept result is missing or old."""
+        if self.checks is not None and time.monotonic() - self.checks_at < CHECKS_MAX_AGE:
+            return
+        if not self._checks_busy.acquire(blocking=False):
+            return
+
+        def work() -> None:
+            try:
+                code, out, _ = run(self.commands.check())
+                try:
+                    self.remember_checks(json.loads(out) if out.strip() else None)
+                except json.JSONDecodeError:
+                    pass
+            finally:
+                self._checks_busy.release()
+        threading.Thread(target=work, daemon=True).start()
 
     @property
     def url(self) -> str:
@@ -370,10 +397,16 @@ class Handler(BaseHTTPRequestHandler):
                 "changelog": changelog}
 
     def api_machine(self, query: dict, body: dict) -> dict:
-        return self._room_json(self.server.commands.check())
+        res = self._room_json(self.server.commands.check())
+        self.server.remember_checks(res["data"])
+        return res
 
     def api_rooms(self, query: dict, body: dict) -> dict:
-        return self._room_json(self.server.commands.list())
+        res = self._room_json(self.server.commands.list())
+        if isinstance(res["data"], list):
+            self.server.refresh_checks_soon()
+            res["attention"] = attention.collect(res["data"], self.server.checks)
+        return res
 
     def api_show(self, query: dict, body: dict) -> dict:
         room, tid = (query.get("room") or [""])[0], (query.get("task") or [""])[0]

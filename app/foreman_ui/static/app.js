@@ -23,6 +23,8 @@ const state = {
   gsOpen: null,
   report: null,
   reportTokens: null,
+  attention: null,
+  attnKey: null,
   rpRoom: null,
   rpRange: "all",
   rpSort: { key: "id", dir: 1 },
@@ -340,6 +342,8 @@ async function loadMachine() {
   }
   $("machine-rows").replaceChildren(...rows);
   renderStatus();
+  // The attention list reads these checks on the server: refresh it now rather than at the next poll.
+  if (state.roomsLoaded) loadRooms();
 }
 
 /* Sidebar status card and the machine panel's chip: one summary of the setup checks. */
@@ -351,14 +355,20 @@ function renderStatus() {
     : fails ? ["status.setup", "crit", "status.setup"]
     : warns ? ["status.notes", "warn", "status.ready"]
     : ["status.ready", "good", "status.ready"];
-  $("status-dot").className = `dot ${tone}`;
-  $("status-text").textContent = t(text);
-  const short = (check) => versionOf((results.find((r) => r.check === check) || {}).text || "");
-  const keys = [["Python", short("python")], ["Git", short("git")]].filter(([, v]) => v);
-  $("status-keys").replaceChildren(...keys.map(([k, v]) => el("kbd", { text: `${k} ${v.split(".").slice(0, 2).join(".")}` })));
-  const agy = short("agent_version") || short("agent");
-  $("status-meta").textContent = agy ? `AGY ${agy} · 127.0.0.1` : "LOCAL · 127.0.0.1";
   $("machine-chip").replaceChildren(chip(t(label), tone));
+  renderVersions(results, text);
+}
+
+/* Tool versions on this computer: a chip row on Get started and a panel on About. */
+function renderVersions(results, summaryKey) {
+  const short = (check) => versionOf((results.find((r) => r.check === check) || {}).text || "");
+  const agy = short("agent_version") || short("agent");
+  const rows = [["Python", short("python")], ["Git", short("git")], ["agy", agy]].filter(([, v]) => v);
+  $("gs-versions").replaceChildren(...rows.map(([k, v]) => el("span", { class: "chip neutral ltr", text: `${k} ${v}` })),
+    ...(rows.length ? [el("span", { class: "chip neutral ltr", text: "127.0.0.1" })] : []));
+  $("about-machine").replaceChildren(...(rows.length
+    ? [...rows.map(([k, v]) => kv(k, v)), kv(t("about.address"), t("about.address_v")), kv(t("about.checks"), t(summaryKey))]
+    : [el("p", { class: "muted small", text: t("home.checking") })]));
 }
 
 function renderPaths() {
@@ -765,6 +775,7 @@ async function loadRooms() {
     if (!Array.isArray(res.data)) throw new Error(res.error || "room.py list failed");
     state.rooms = res.data;
     state.roomsLoaded = true;
+    renderAttention(res.attention);
     $("room-list").replaceChildren(...(state.rooms.length ? state.rooms.map(roomCard)
       : [el("div", { class: "empty-state" }, el("span", { text: t("home.no_rooms") }),
            el("a", { class: "btn primary", href: "#start", text: t("nav.start") }))]));
@@ -782,6 +793,105 @@ async function loadRooms() {
     const running = state.rooms.some((r) => r.status && r.status.running);
     state.pollTimer = setTimeout(loadRooms, running ? 5000 : 30000);
   }
+}
+
+/* ------------------------------------------------------------------ needs your attention */
+
+const ATTN_VISIBLE = 5;
+const ACCEPTANCE_URL = "https://github.com/Lightideaz/The-Foreman/blob/main/app/docs/ACCEPTANCE-TESTS.md";
+// PowerShell; Docker Desktop's default install path.
+const DOCKER_START = String.raw`Start-Process "$Env:ProgramFiles\Docker\Docker\Docker Desktop.exe"`;
+
+function attnText(item) {
+  const v = item.vars || {};
+  if (item.kind === "long") {
+    return v.stuck ? t("attn.long_stuck", { elapsed: secondsText(v.elapsed_s) })
+      : t("attn.long", { elapsed: secondsText(v.elapsed_s), usual: secondsText(v.usual_s) });
+  }
+  return t(`attn.${item.kind}`, { task: item.task || "", cause: v.cause || "", installed: v.installed || "", tested: v.tested || "" });
+}
+
+function secondsText(s) {
+  const m = Math.floor((s || 0) / 60);
+  if (m < 1) return t("time.under_min");
+  return m < 60 ? t("time.min", { n: m }) : t("time.h_min", { h: Math.floor(m / 60), m: m % 60 });
+}
+
+async function copyCommand(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t("attn.copied"), 3500);
+  } catch {
+    openPanel(t("attn.title"), [el("pre", { class: "code ltr", text })]);
+  }
+}
+
+function attnAction(item) {
+  const label = t(`attn.act_${item.action}`);
+  if (item.action === "acceptance") {
+    return el("a", { class: "attn-act", href: ACCEPTANCE_URL, target: "_blank", rel: "noopener noreferrer", text: label });
+  }
+  const run = {
+    report: () => openReport({ room: item.room, task: item.task }),
+    open: () => { location.hash = roomHref(item.room); },
+    stop: () => copyCommand(`${roomCommand(item.room)} stop --reason="recover interrupted round"`),
+    unpause: () => copyCommand(`${roomCommand(item.room)} unpause`),
+    docker: () => copyCommand(DOCKER_START),
+  }[item.action];
+  return run ? el("button", { type: "button", class: "attn-act", onclick: () => { closePanelIfOpen(); run(); }, text: label }) : null;
+}
+
+function closePanelIfOpen() {
+  const panel = $("panel");
+  if (panel.open) panel.close();
+}
+
+function attnRow(item) {
+  const meta = [item.room, item.task && item.kind !== "review" ? item.task : null,
+                item.kind === "paused" && item.vars.reason ? `"${item.vars.reason}"` : null,
+                item.kind === "env" && item.vars.docker ? t("attn.env_docker") : null,
+                item.ts ? ago(item.ts) : null].filter(Boolean).join(" · ");
+  return el("li", {}, el("span", { class: `dot ${item.tone === "neutral" ? "" : item.tone}`.trim(), "aria-hidden": "true" }),
+    el("span", { class: "attn-what", text: attnText(item) }), meta ? el("span", { class: "attn-meta", text: meta }) : null,
+    attnAction(item));
+}
+
+function renderAttention(att) {
+  if (!att) return;
+  // Re-draw only when something changed, so screen readers are not told the same list every poll.
+  const key = JSON.stringify([state.lang, att.items.map((i) => [i.kind, i.room, i.task, i.ts, i.action]),
+                              att.items.length ? null : att.last_activity]);
+  if (key === state.attnKey) return;
+  state.attnKey = key;
+  state.attention = att;
+  const body = $("attn-body");
+  if (!att.items.length) {
+    const last = att.last_activity;
+    const when = last ? new Date(last.ts) : null;
+    const time = when && !Number.isNaN(when.getTime())
+      ? (new Date().toDateString() === when.toDateString()
+        ? when.toLocaleTimeString(state.lang === "ar" ? "ar-u-nu-latn" : "en-GB", { hour: "2-digit", minute: "2-digit" })
+        : formatDate(last.ts.slice(0, 10)))
+      : "";
+    body.replaceChildren(el("div", { class: "attn-quiet" }, icon(ICONS.check, "ico"),
+      el("div", {}, el("b", { text: t("attn.quiet") }),
+        el("span", { text: last ? t("attn.last", { time, room: last.room }) : t("attn.none_yet") }))));
+    return;
+  }
+  const shown = att.items.slice(0, ATTN_VISIBLE);
+  const more = att.items.length > ATTN_VISIBLE || (matchMedia("(max-width: 820px)").matches && att.items.length > 2);
+  body.replaceChildren(...[
+    el("div", { class: "attn-head" }, el("b", { text: t("attn.title") }),
+      el("span", { class: "attn-count", text: String(att.items.length), "aria-label": t("attn.count", { n: att.items.length }) })),
+    el("ul", { class: "attn-list" }, shown.map(attnRow)),
+    more ? el("button", { type: "button", class: "attn-more", onclick: showAllAttention, text: t("attn.more", { n: att.items.length }) })
+      : null].filter(Boolean));
+}
+
+function showAllAttention() {
+  const att = state.attention;
+  if (!att) return;
+  openPanel(t("attn.all"), [el("ul", { class: "attn-list" }, att.items.map(attnRow))]);
 }
 
 /* ------------------------------------------------------------------ reports */
@@ -1238,6 +1348,7 @@ function renderStart() {
   $("gs-progress-text").textContent = s.current ? t("gs.progress", { n: s.current, total: s.total }) : t("gs.all_done");
   const seg = $("gs-segments");
   seg.setAttribute("aria-valuenow", String(s.done));
+  seg.setAttribute("aria-valuemax", String(s.total));
   seg.setAttribute("aria-valuetext", $("gs-progress-text").textContent);
   seg.replaceChildren(...s.catalog.map((m) => el("span", {
     class: byId[m.id].done ? "done" : m.id === s.current ? "current" : "" })));

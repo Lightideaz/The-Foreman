@@ -70,11 +70,10 @@
         <span data-t="nav.quit"></span>
       </button>
     </nav>
-    <div class="status-card" id="status-card">
-      <div class="status-line"><span class="dot neutral" id="status-dot"></span><span id="status-text" data-t="status.checking"></span></div>
-      <div class="status-keys" id="status-keys"></div>
-      <div class="status-meta mono" id="status-meta">LOCAL · 127.0.0.1</div>
-    </div>
+    <section class="attn" id="attn" aria-labelledby="attn-title">
+      <h2 class="visually-hidden" id="attn-title" data-t="attn.title"></h2>
+      <div id="attn-body" aria-live="polite"><p class="muted small" data-t="status.checking"></p></div>
+    </section>
   </div>
 </aside>
 
@@ -266,13 +265,14 @@
       <h1 data-t="gs.title"></h1>
       <p class="sub" data-t="gs.sub"></p>
     </div>
+    <div class="ver-chips" id="gs-versions" role="group" data-t-aria="about.machine"></div>
   </header>
   <section class="panel gs-progress" aria-labelledby="gs-progress-text">
     <div class="gs-progress-top">
       <b id="gs-progress-text" data-t="gs.loading"></b>
       <button type="button" class="link-btn" data-action="gs-reset" data-t="gs.reset"></button>
     </div>
-    <div class="gs-segments" id="gs-segments" role="progressbar" aria-valuemin="0" aria-valuemax="7"></div>
+    <div class="gs-segments" id="gs-segments" role="progressbar" aria-valuemin="0" aria-valuemax="8"></div>
   </section>
   <ol class="gs-steps" id="gs-steps"></ol>
 </main>
@@ -382,6 +382,10 @@
       <section class="panel">
         <div class="panel-head"><h2 data-t="about.release"></h2></div>
         <div class="kv-list" id="about-facts"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2 data-t="about.machine"></h2><span class="muted small" data-t="about.machine_note"></span></div>
+        <div class="kv-list" id="about-machine"></div>
       </section>
       <section class="panel">
         <div class="panel-head"><h2 data-t="about.credits"></h2><span class="muted small" data-t="about.thanks"></span></div>

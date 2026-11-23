@@ -362,3 +362,25 @@ page titles, buttons, empty states, the Get started steps and Reports. This is t
 `room.toml`, the `--room` flag, the API parameters and code identifiers keep their names; a `projects/` layout
 and a `--project` alias come later, backward compatible. The per-room records folder is shown as "Records
 folder", so it is not mistaken for the project's repository.
+
+## 11. Sidebar: "Needs your attention"
+
+Replaces the "Ready, with notes" card. A short live list across all projects, newest first (undated items last),
+five at most with "Show all" (two on a phone). Each item has a coloured dot (red: something broke; amber:
+waiting on you; grey: information), one line, the project and time, and one action. Copy actions copy a
+ready `room.py` or PowerShell command and say so; nothing runs from the sidebar. When nothing needs the user
+it shows one calm line: "All quiet" with the time and project of the last activity.
+
+| Situation | Rule | Action |
+|---|---|---|
+| Waiting for review | open task `AWAITING_REVIEW`, no round running | Open review |
+| Verify failed for an environment cause | newest verify of that round failed, and its failure class is `environment` (1.4) or a failed log ends with a known message (ECONNREFUSED, connection refused, Docker daemon unreachable) | Copy the Docker Desktop start command when the Docker check says the engine is stopped; else Open review |
+| Executor newer than tested | machine check `agent_version` is WARN | Acceptance steps (docs/ACCEPTANCE-TESTS.md) |
+| Round far longer than usual | the executor's `likely_stuck` flag (1.4), else elapsed > 2 × the project's median completed round (needs 3 rounds) | Open project (stop / continue) |
+| Stale lock or interrupted round | lock holder gone, or the dispatcher is gone | Copy `stop` |
+| Paused | `PAUSE` present | Copy `unpause` |
+
+The rules are `foreman_ui/attention.py` (pure, tested on fixture projects) and come back with `GET /api/rooms`,
+so the existing poll refreshes them. Machine checks are reused from the last check and re-run in the
+background when older than ten minutes. The list is re-drawn only when it changes, inside a polite live
+region. The tool versions moved to the Get started header and a "This computer" panel on About.

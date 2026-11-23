@@ -308,6 +308,13 @@ class LiveServerTests(unittest.TestCase):
                                                                            "Content-Type": "application/json"})
         self.assertEqual(r.status, 400)
 
+    def test_rooms_come_with_the_attention_list(self):
+        r, body = self.request("GET", "/api/rooms")
+        d = json.loads(body)
+        self.assertEqual(r.status, 200, d)
+        self.assertIsInstance(d["attention"]["items"], list)
+        self.assertIn("last_activity", d["attention"])
+
     def test_about(self):
         from connect_room import __version__
         r, body = self.request("GET", "/api/about")
@@ -651,6 +658,8 @@ class CatalogTests(unittest.TestCase):
         used |= set(re.findall(r'"(rp\.[a-z0-9_]+)"', js))
         used |= {f"rp.c_{k}" for k in ("test", "typecheck", "lint", "format", "other")}      # rp.c_${kind}
         used |= {f"rp.k_{k}" for k in ("code", "environment", "flaky", "unknown")}          # rp.k_${class}
+        used |= {f"attn.{k}" for k in ("review", "env", "stale", "paused", "version")}       # attn.${kind}
+        used |= {f"attn.act_{a}" for a in ("report", "open", "stop", "unpause", "docker", "acceptance")}
         prefixes = {f"gs.{s['key']}" for s in setup.STEPS}   # STEP_TEXT bases; full keys are added above
         missing = sorted(k for k in used - prefixes if k not in en)
         self.assertEqual(missing, [])
