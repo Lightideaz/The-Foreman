@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 from connect_room import __version__, config
 from connect_room.errors import RoomError
 
-from . import attention, reports, setup, stacks, token_economizer
+from . import attention, reports, setup, stacks, starter, token_economizer
 from .commands import DEFAULT_ROOMS_DIR, ROOM_NAME, TOOL_HOME, Commands, InvalidInput, console_python, run, suggest_room_name, task_id
 
 STATIC = Path(__file__).with_name("static")
@@ -508,6 +508,11 @@ class Handler(BaseHTTPRequestHandler):
             return {"installed": True, "status": None}
         return {"installed": True, "status": token_economizer.status(repo)}
 
+    def api_setup_prompt(self, query: dict, body: dict) -> dict:
+        """The starter prompt for "Let your manager set it up for you", in the page's language."""
+        return starter.starter_prompt(load_prefs()["lang"], (query.get("name") or [""])[0],
+                                      (query.get("repo") or [""])[0], self.server.commands.rooms_dir)
+
     def api_setup(self, query: dict, body: dict) -> dict:
         return self._setup_view(load_prefs()["setup"])
 
@@ -546,6 +551,7 @@ ROUTES = {
     ("POST", "/api/open-folder"): Handler.api_open_folder,
     ("POST", "/api/prefs"): Handler.api_prefs,
     ("GET", "/api/report"): Handler.api_report,
+    ("GET", "/api/setup/prompt"): Handler.api_setup_prompt,
     ("GET", "/api/report/tokens"): Handler.api_report_tokens,
     ("GET", "/api/setup"): Handler.api_setup,
     ("POST", "/api/setup"): Handler.api_setup_mark,

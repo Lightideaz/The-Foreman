@@ -21,6 +21,9 @@ STEPS: list[dict] = [
     {"id": 4, "key": "agy", "logo": "terminal.svg", "probe": "agent", "signin": True,
      "winget": "Google.AntigravityCLI", "url": "https://antigravity.google/"},
     {"id": 5, "key": "manager"},
+    # Ids are stable keys for saved marks; the page numbers steps by position. Step 9 is the conversational
+    # alternative to step 6 and turns green the same way (a project exists).
+    {"id": 9, "key": "manage", "probe": "rooms", "optional": True},
     {"id": 6, "key": "project", "probe": "rooms"},
     {"id": 7, "key": "task", "probe": "rounds"},
     # Optional and for the manager only; the page shows the plugin's own install commands and never runs them.

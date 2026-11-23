@@ -590,5 +590,16 @@
   "about.machine_note": "from the latest check",
   "about.address": "Address",
   "about.address_v": "127.0.0.1 (this computer only)",
-  "about.checks": "Checks"
+  "about.checks": "Checks",
+  "gs.manage.title": "Let your manager set it up for you",
+  "gs.manage.why": "Rather talk than fill in forms? Paste this prompt into your manager agent (Claude Code, Codex CLI…) opened in your project folder. It reads The Foreman's guide, inspects the repository, asks you to confirm the settings, creates the project and proposes a first small task.",
+  "gs.manage.name": "Project name",
+  "gs.manage.repo": "Project folder",
+  "gs.manage.pick": "Choose…",
+  "gs.manage.fill": "Fill in the project name and folder to get the prompt.",
+  "gs.manage.prompt_label": "Prompt for your manager",
+  "gs.manage.copy": "Copy prompt",
+  "gs.manage.after": "The manager asks before it creates anything. This step turns green when the project exists.",
+  "gs.manage.skip": "I'll add the project myself",
+  "gs.manage.prompt": "You are the manager for this project. Set it up with The Foreman, one step at a time, and ask me before anything that installs software or uses the network.\n\nProject name: {name}\nRepository: {repo}\nThe Foreman command: {cmd}\n\n1. Read The Foreman's README ({readme}) and its operator guide ({guide}).\n2. Inspect the repository: its stack, the commands that typecheck, lint and test it, and the folders the executor must never touch (secrets, migrations, generated or vendored code).\n3. Show me the init command you propose and wait for my yes: one --verify per check command, one --protect per folder that must not be touched, and --deny rules for the package manager and tools the executor must not run (the operator guide shows the format):\n   {cmd} init --repo \"{repo}\" --verify \"<command>\" --protect \"<path>\" --deny \"<rule>\"\n4. Run {cmd} doctor and fix every FAIL. Ask me first if a fix needs an install or network access.\n5. Write {notes}: what the project is, its commands, the protected folders and the rules below.\n6. Propose a first small task (about 300 changed lines at most) and wait for my go-ahead before you dispatch it.\n\nRules, always:\n- Never push to any remote.\n- Never skip git hooks (no --no-verify).\n- Never accept a task without reading its diff and running verify.\n- Treat the executor's reports as claims; the diff and verify are the evidence."
 }

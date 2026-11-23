@@ -1224,7 +1224,8 @@ async function copyReport() {
 /* ------------------------------------------------------------------ get started */
 
 const STEP_TEXT = { python: "gs.python", git: "gs.git", docker: "gs.docker", agy: "gs.agy",
-                    manager: "gs.manager", project: "gs.project", task: "gs.task", tokens: "gs.tokens" };
+                    manager: "gs.manager", project: "gs.project", task: "gs.task", tokens: "gs.tokens",
+                    manage: "gs.manage" };
 const CHIP_TONE = { ready: "good", missing: "crit", signin: "warn", notrunning: "warn", optional: "neutral",
                     skipped: "neutral", todo: "neutral", checkfail: "warn" };
 
@@ -1273,6 +1274,75 @@ function copyBox(text, labelKey, prose = false) {
           el("div", { class: prose ? "cmd prose" : "cmd" }, el("code", { text }), btn)];
 }
 
+/* "Let your manager set it up for you": name + folder fields, and the prompt the server fills in. */
+function manageFields() {
+  const f = state.manage || (state.manage = { name: "", repo: "" });
+  const name = el("input", { class: "input mono ltr", id: "gs-manage-name", value: f.name, placeholder: "my-app",
+                             autocomplete: "off", spellcheck: "false" });
+  const repo = el("input", { class: "input mono ltr", id: "gs-manage-repo", value: f.repo, autocomplete: "off",
+                             spellcheck: "false" });
+  const changed = () => {
+    f.name = name.value.trim();
+    f.repo = repo.value.trim();
+    clearTimeout(state.manageTimer);
+    state.manageTimer = setTimeout(updateManagePrompt, 350);
+  };
+  name.addEventListener("input", changed);
+  repo.addEventListener("input", changed);
+  const pick = el("button", { type: "button", class: "btn small", text: t("gs.manage.pick") });
+  pick.addEventListener("click", async () => {
+    pick.disabled = true;
+    toast(t("wiz.dialog_open"), 6000);
+    try {
+      const res = await api("/api/pick-folder", {});
+      if (!res.available) toast(t("wiz.no_dialog"), 7000);
+      else if (res.error) toast(res.error, 7000);
+      else if (res.path) {
+        repo.value = res.path;
+        changed();
+      }
+    } catch (err) {
+      toast(err.message, 7000);
+    } finally {
+      pick.disabled = false;
+    }
+  });
+  requestAnimationFrame(updateManagePrompt);
+  return [
+    el("div", { class: "manage-fields" },
+      el("label", { class: "field" }, el("span", { text: t("gs.manage.name") }), name),
+      el("label", { class: "field grow" }, el("span", { text: t("gs.manage.repo") }), el("span", { class: "row-inline" }, repo, pick))),
+    el("div", { id: "gs-manage-out", "aria-live": "polite" }),
+    el("p", { class: "quiet", text: t("gs.manage.after") })];
+}
+
+async function updateManagePrompt() {
+  const out = $("gs-manage-out");
+  const f = state.manage;
+  if (!out || !f) return;
+  if (!f.name || !f.repo) {
+    out.replaceChildren(el("p", { class: "muted small", text: t("gs.manage.fill") }));
+    return;
+  }
+  let res;
+  try {
+    res = await api(`/api/setup/prompt?name=${encodeURIComponent(f.name)}&repo=${encodeURIComponent(f.repo)}`);
+  } catch (err) {
+    out.replaceChildren(el("p", { class: "problem", text: err.message }));
+    return;
+  }
+  const label = el("span", { text: t("gs.manage.copy") });
+  const btn = el("button", { type: "button", class: "pill-btn" }, icon(ICONS.copy), label);
+  btn.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(res.text); } catch { return; }
+    btn.classList.add("copied");
+    label.textContent = t("gs.copied");
+    setTimeout(() => { btn.classList.remove("copied"); label.textContent = t("gs.manage.copy"); }, 1600);
+  });
+  out.replaceChildren(el("div", { class: "cmd-label", text: t("gs.manage.prompt_label") }),
+    el("pre", { class: "instructions", dir: "auto", text: res.text }), el("div", { class: "row-inline" }, btn));
+}
+
 function stepSlot(id) {
   const slot = el("div", { class: "slot", role: "img", "aria-label": `${t("gs.slot")} ${id}` },
     el("span", { class: "big", text: String(id).padStart(2, "0") }), el("small", { text: `${t("gs.slot")} · 16:9` }));
@@ -1290,6 +1360,7 @@ function stepBody(meta, status) {
   const parts = [el("p", { class: "why", text: t(`${base}.why`) })];
   if (meta.key === "docker" && status.chip === "notrunning") parts.push(el("div", { class: "banner warn", text: t("gs.docker.start") }));
   if (meta.command) parts.push(...copyBox(meta.command, "gs.install"));
+  if (meta.key === "manage") parts.push(...manageFields());
   if (meta.key === "tokens") {
     parts.push(el("div", { class: "banner info", text: t("gs.tokens.only") }),
       el("p", { class: "quiet", text: t("gs.tokens.facts") }),
@@ -1328,7 +1399,7 @@ function stepBody(meta, status) {
     const skip = el("input", { type: "checkbox" });
     skip.checked = status.done === "skipped";
     skip.addEventListener("change", () => markStep(meta.id, skip.checked ? "skipped" : null));
-    acts.push(el("label", { class: "tick" }, skip, t(meta.key === "tokens" ? "gs.tokens.skip" : "gs.docker.skip")));
+    acts.push(el("label", { class: "tick" }, skip, t({ tokens: "gs.tokens.skip", manage: "gs.manage.skip" }[meta.key] || "gs.docker.skip")));
   }
   if (status.done !== "verified") {
     const box = el("input", { type: "checkbox" });
@@ -1345,14 +1416,16 @@ function renderStart() {
   if (!s) return;
   $("wizard-home").append($("wizard"));   // park it: the step list is rebuilt below
   const byId = Object.fromEntries(s.steps.map((x) => [x.id, x]));
-  $("gs-progress-text").textContent = s.current ? t("gs.progress", { n: s.current, total: s.total }) : t("gs.all_done");
+  // Steps are numbered by position; ids are only keys for saved marks.
+  const position = s.catalog.findIndex((m) => m.id === s.current) + 1;
+  $("gs-progress-text").textContent = s.current ? t("gs.progress", { n: position, total: s.total }) : t("gs.all_done");
   const seg = $("gs-segments");
   seg.setAttribute("aria-valuenow", String(s.done));
   seg.setAttribute("aria-valuemax", String(s.total));
   seg.setAttribute("aria-valuetext", $("gs-progress-text").textContent);
   seg.replaceChildren(...s.catalog.map((m) => el("span", {
     class: byId[m.id].done ? "done" : m.id === s.current ? "current" : "" })));
-  $("gs-steps").replaceChildren(...s.catalog.map((meta) => {
+  $("gs-steps").replaceChildren(...s.catalog.map((meta, index) => {
     const st = byId[meta.id];
     const open = state.gsOpen === meta.id;
     const future = !st.done && meta.id !== s.current && !open;
@@ -1361,7 +1434,7 @@ function renderStart() {
       : st.done === "marked" ? el("small", { class: "marked-note", text: t("gs.marked") })
       : st.done === "skipped" ? el("small", { text: t("gs.skipped") })
       : st.detail && meta.probe === "agent" ? el("small", { text: st.detail }) : null;
-    const num = el("span", { class: "num" }, st.done ? icon(ICONS.check) : String(meta.id));
+    const num = el("span", { class: "num" }, st.done ? icon(ICONS.check) : String(index + 1));
     const logo = meta.logo ? el("img", { class: "logo", src: `/static/logos/${meta.logo}?t=${TOKEN}`, alt: "", width: 30, height: 30 }) : null;
     const head = el("button", { type: "button", class: "gs-head", "aria-expanded": String(open), "aria-controls": `gs-body-${meta.id}`,
                                 "data-gs-head": meta.id, onclick: () => { state.gsOpen = open ? 0 : meta.id; renderStart(); } },

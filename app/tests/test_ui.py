@@ -329,8 +329,8 @@ class LiveServerTests(unittest.TestCase):
             r, body = self.request("GET", "/api/setup")
             d = json.loads(body)
             self.assertEqual(r.status, 200, d)
-            self.assertEqual([s["id"] for s in d["catalog"]], [1, 2, 3, 4, 5, 6, 7, 8])
-            self.assertEqual(d["total"], 8)
+            self.assertEqual([s["id"] for s in d["catalog"]], [1, 2, 3, 4, 5, 9, 6, 7, 8])
+            self.assertEqual(d["total"], 9)
             self.assertIn("tokeneconomizer", {c["check"] for c in d["checks"]})
             r, body = self.request("POST", "/api/setup", body={"step": 5, "mark": "marked"})
             self.assertEqual(json.loads(body)["steps"][4]["done"], "marked")
@@ -482,7 +482,7 @@ class PrefsTests(unittest.TestCase):
             saved = server.save_prefs({"theme": "dark", "extra": 1}, path)
             self.assertEqual(saved, {"theme": "dark", "lang": "en", "setup": {}, "baselines": {}, "starts": {}})
             self.assertEqual(server.save_prefs({"lang": "ar"}, path)["theme"], "dark")   # merged, not replaced
-            self.assertEqual(server.save_prefs({"setup": {"4": "marked", "9": "marked", "1": "skipped"}}, path)["setup"],
+            self.assertEqual(server.save_prefs({"setup": {"4": "marked", "10": "marked", "1": "skipped"}}, path)["setup"],
                              {"4": "marked"})
             self.assertEqual(server.load_prefs(path), {"theme": "dark", "lang": "ar", "setup": {"4": "marked"},
                                                        "baselines": {}, "starts": {}})
@@ -547,7 +547,7 @@ class SetupStepTests(unittest.TestCase):
 
     def test_catalog_commands_and_links(self):
         cat = setup.catalog()
-        self.assertEqual([s["id"] for s in cat], [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual([s["id"] for s in cat], [1, 2, 3, 4, 5, 9, 6, 7, 8])   # shown by position
         for step in cat:
             if step.get("command"):
                 m = re.fullmatch(r"winget install --id (\S+) -e", step["command"])
@@ -596,6 +596,11 @@ class SetupStepTests(unittest.TestCase):
         self.assertEqual(self.status([check("INFO", "docker")])[3]["chip"], "optional")
         self.assertEqual(self.status([check("FAIL", "python")], marks={"1": "marked"})[1]["chip"], "checkfail")
 
+    def test_manage_step_turns_green_with_the_project(self):
+        self.assertEqual(self.status([])[9]["chip"], "optional")
+        self.assertEqual(self.status([], [room_row({"DRAFT": 1})])[9]["done"], "verified")
+        self.assertEqual(self.status([], marks={"9": "skipped"})[9]["done"], "skipped")
+
     def test_project_and_task_steps(self):
         self.assertIsNone(self.status([], [room_row(error="bad room")])[6]["done"])
         st = self.status([], [room_row({"DRAFT": 2})])
@@ -604,19 +609,19 @@ class SetupStepTests(unittest.TestCase):
 
     def test_progress_and_current_step(self):
         view = setup.statuses(GOOD_CHECKS, [], {})
-        self.assertEqual((view["current"], view["done"], view["total"]), (4, 3, 8))
+        self.assertEqual((view["current"], view["done"], view["total"]), (4, 3, 9))
         view = setup.statuses(GOOD_CHECKS, [room_row({"ACCEPTED": 1})], {"4": "marked", "5": "marked"})
-        self.assertEqual((view["current"], view["done"]), (8, 7))   # the optional step 8 is next
+        self.assertEqual((view["current"], view["done"]), (8, 8))   # step 9 is green with the project; 8 is next
         view = setup.statuses(GOOD_CHECKS, [room_row({"ACCEPTED": 1})], {"4": "marked", "5": "marked", "8": "skipped"})
-        self.assertEqual((view["current"], view["done"]), (None, 8))
+        self.assertEqual((view["current"], view["done"]), (None, 9))
 
     def test_marks_are_validated(self):
-        self.assertEqual(setup.clean_marks({"1": "marked", "3": "skipped", "2": "skipped", "x": "marked", "9": "marked",
+        self.assertEqual(setup.clean_marks({"1": "marked", "3": "skipped", "2": "skipped", "x": "marked", "10": "marked",
                                             "5": "verified"}), {"1": "marked", "3": "skipped"})
         self.assertEqual(setup.clean_marks("nope"), {})
         marks = setup.apply_mark({}, 5, "marked")
         self.assertEqual(setup.apply_mark(marks, 5, None), {})
-        for step, mark in ((9, "marked"), ("5", "marked"), (5, "verified"), (5, "skipped")):
+        for step, mark in ((10, "marked"), ("5", "marked"), (5, "verified"), (5, "skipped")):
             with self.assertRaises(ValueError, msg=(step, mark)):
                 setup.apply_mark({}, step, mark)
 
@@ -650,7 +655,8 @@ class CatalogTests(unittest.TestCase):
         used = set(re.findall(r'data-t(?:-aria)?="([^"]+)"', html))
         used |= set(re.findall(r'\bt\("([a-z0-9_.]+)"', js))
         used |= set(re.findall(r'"((?:theme|status|badge|machine|greet|stat|unit|gs|act|task)\.[A-Za-z0-9_.]+)"', js))
-        used |= {f"gs.{key}.{part}" for key in ("python", "git", "docker", "agy", "manager", "project", "task", "tokens")
+        used |= {f"gs.{key}.{part}" for key in ("python", "git", "docker", "agy", "manager", "project", "task", "tokens",
+                                                "manage")
                  for part in ("title", "why")}
         used |= {f"gs.chip.{chip}" for chip in ("ready", "missing", "signin", "notrunning", "optional", "skipped", "todo",
                                                 "checkfail")}
@@ -664,7 +670,7 @@ class CatalogTests(unittest.TestCase):
         missing = sorted(k for k in used - prefixes if k not in en)
         self.assertEqual(missing, [])
         steps = {s["key"] for s in setup.STEPS}
-        self.assertEqual(steps, {"python", "git", "docker", "agy", "manager", "project", "task", "tokens"})
+        self.assertEqual(steps, {"python", "git", "docker", "agy", "manager", "project", "task", "tokens", "manage"})
         labels = {label for s in setup.STEPS for label, _ in s.get("commands", [])}
         self.assertEqual(sorted(k for k in labels if k not in en), [])
 
