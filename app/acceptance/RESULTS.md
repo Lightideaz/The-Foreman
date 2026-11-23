@@ -214,3 +214,10 @@ both by digest with `--pull never`; nothing was pulled.
   users at start. Services therefore keep the default capabilities (still `no-new-privileges`, limits,
   internal network only); task code keeps `--cap-drop ALL`. The service was then reachable by its name.
 - No container or network with the `foreman.room` label was left behind.
+
+### X6 — removing built-in tools (2026-11-23, agy 1.5.14)
+Settings with `disabledTools`, `excludeTools` or `tools.exclude` listing browser, workflow and subagent
+tools: each run exited 1 at once with `--settings: unknown setting "<key>"`. No other CLI settings key for
+tools was found in the binary.
+- **F28** agy 1.5.14 cannot remove a built-in tool from a headless run; with F27, a tool can be neither
+  denied nor removed by name. Tool pruning is therefore detection only (`agent.denied_tools`).

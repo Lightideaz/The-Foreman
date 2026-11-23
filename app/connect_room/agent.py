@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import reqmap
+from . import reqmap, tools
 from .errors import ConfigError
 
 STREAM_FORMAT = "stream-json"
@@ -114,7 +114,7 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
                  verify_cmds: list[str], allow_rules: list[str], feedback: str | None = None,
                  previous: str | None = None, model: str = "sandbox", fan_out: bool = False,
                  continuation: dict | None = None, lessons: list[str] | None = None,
-                 requirement_ids: list[str] | None = None) -> str:
+                 requirement_ids: list[str] | None = None, denied_tools: list[str] | None = None) -> str:
     allowed = meta.get("allowed_paths") or []
     lines = [
         "## Task metadata",
@@ -125,6 +125,8 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
         "- Verification commands (run after your last edit):",
     ]
     lines += [f"  - {c}" for c in verify_cmds] if verify_cmds else ["  - (none)"]
+    if denied_tools:
+        lines.append(tools.prompt_line(denied_tools))
     if requirement_ids:
         lines.append(reqmap.prompt_line(requirement_ids))
     if fan_out:
@@ -233,6 +235,7 @@ def parse_stream(text: str, repo: Path) -> dict:
     init, result, conversation = {}, None, None
     steps: dict[int, dict] = {}
     fan_steps: dict[int, dict] = {}
+    tools_used: set[str] = set()
     for e in events:
         conversation = conversation or e.get("conversation_id")
         if e.get("event") == "init":
@@ -244,6 +247,8 @@ def parse_stream(text: str, repo: Path) -> dict:
             continue
         if upd.get("step_type") == "tool":
             steps[upd["step_index"]] = upd  # the last update of a step carries its final state
+        if upd.get("tool_name"):
+            tools_used.add(str(upd["tool_name"]))
         if upd.get("step_type") == "subagent" or upd.get("tool_name") in FAN_OUT_TOOLS:
             fan_steps[upd["step_index"]] = upd  # invoke_subagent is a "subagent" step, not a tool step
 
@@ -297,6 +302,7 @@ def parse_stream(text: str, repo: Path) -> dict:
                       else {"tool": str(denied[-1].get("action", "?")), "target": "?"})
     return {
         "init": init, "result": result, "conversation_id": conversation, "bad_lines": bad_lines,
+        "tools_used": sorted(tools_used),
         "commands": commands, "files_written": written, "last_write_step": last_write_step,
         "refused": refused, "denied_actions": denied, "aborted_on": aborted_on, "fan_out": fan_out,
     }

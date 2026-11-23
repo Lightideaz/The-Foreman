@@ -26,7 +26,9 @@ class Emitter:
     def init(self):
         self.emit({"event": "init", "conversation_id": self.conversation,
                    "init": {"cwd": os.getcwd(), "permission_mode": "request-review",
-                            "tools": ["run_command", "write_file", "read_file"]}})
+                            "tools": ["run_command", "write_file", "read_file", "browser_click_element",
+                                      "open_browser_url", "run_workflow", "invoke_subagent", "search_web",
+                                      "generate_image"]}})
 
     def step(self, name, params, state="DONE", output=None, error=None, step_type="tool"):
         idx, self.index = self.index, self.index + 1
@@ -170,6 +172,10 @@ def main(argv):
             {"id": "R1", "files": ["./src/greet.js", "src/greet.test.js"], "tests": ["greets the user by name"]},
             {"id": "r2", "files": ["src/other.js"], "tests": ["a test nobody wrote"]},
             {"id": "R9", "files": [], "tests": []}]))
+    elif scenario == "uses_denied_tool":
+        em.step("search_web", {"Query": "how to greet"})
+        em.write("src/greet.js", "// after a web search\n")
+        em.result(answer(commands=run_verify(em, cmds)))
     elif scenario == "risky":
         em.write("src/greet.js", "// TODO handle errors\ntry { run() } catch (e) {}\n")
         em.write("src/greet.test.js", "it.skip('greets', () => {})\n")

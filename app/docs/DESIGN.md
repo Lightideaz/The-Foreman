@@ -70,6 +70,7 @@ Each project must have exactly **one** working copy that agents use. Its room na
 
 | F18–F22 | (agy 1.5.14) `/teamwork`, `/swarm` and skills expand in print mode; teamwork workers' actions are missing from the stream; see `acceptance/RESULTS.md` (X1). | X1 |
 | F27 | (agy 1.5.14) Deny rules named after tools (`run_workflow(*)`, `invoke_subagent(*)`, `define_subagent(*)`) are accepted silently but **match nothing**. The rule kinds the binary knows are `command`, `read_file`, `write_file`, `read_url`, `execute_url`, `download_url`, `mcp` and `unsandboxed`. `run_workflow` is checked as an unsandboxed **command**: in the sandbox model it needs approval, so it ends the round. `define_subagent` and `invoke_subagent` **ran with no approval** in the sandbox model; `invoke_subagent` appears as a step of type `subagent` with no tool details, and the subagent's own actions are not in the stream. | probes 2026-11-22 |
+| F28 | (agy 1.5.14) Settings keys `disabledTools`, `excludeTools` and `tools` are rejected (`--settings: unknown setting`); no settings key removes a built-in tool. With F27, tools can be neither denied nor removed by name. | X6 |
 
 **Key consequences** (applied in §4–§12):
 - The Foreman parses the event stream itself (§8).
@@ -315,6 +316,7 @@ agy -p <prompt> --output-format stream-json --mode accept-edits
 - **Never passed:** `--add-dir`, `--dangerously-skip-permissions`.
 - **`--sandbox`:** only if `[agent] sandbox = true`.
 - **`--disable-slash-commands`:** always, unless the room sets `slash_commands = true`. Without it a task text that contains `/teamwork` or a skill name starts a team or a skill in print mode (F18–F22).
+- **Denied tools** (`agent.denied_tools`, fnmatch patterns; default `*browser*`, `run_workflow`, `*subagent*`, `schedule`, `manage_inbox`, `send_message`, `generate_image`, `search_marketplace`, `search_web`): agy offers about 60 tools and none can be removed (F27, F28), so this is **detection, not pruning**: the prompt names the patterns, `run.json` records `tools {mode, enforcement: "detect", denied_patterns, offered, denied_offered, used, used_denied}`, and using a denied tool that is not fan-out is warning `DENIED_TOOL_USED`. Patterns that would match a tool the executor needs (`run_command`, the file tools, search, `finish`…) are a config error. It saves no tokens until agy can drop tools.
 - **Fan-out (subagents, workflows, scheduled jobs):** agy cannot deny these tools by name (F27), so they are **detected, not prevented**. The preamble forbids them; every step named in `agent.FAN_OUT_TOOLS`, and every step of type `subagent`, is listed in `activity.fan_out`, and any such step is warning `FAN_OUT_USED` (a notice when the room sets `fan_out = true`). `run_workflow` itself already ends a sandbox-model round (F27).
 - **`--conversation`:** only on rework rounds, with the previous round's `conversation_id` (F11). Phase 5 checks that a resumed conversation behaves well in print mode. If it does not, every round is a fresh conversation, with full context in the prompt.
 - **Effective settings**, written to the round folder and passed as a file (F5, F9). They always start from `agy-settings.base.json`, with `{REPO}` replaced by the absolute repo path in forward-slash form. Then:
@@ -967,8 +969,9 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `inner_loop` | object \| null | §15.7 |
 | `review` | `"review.md"` \| null | The round's review brief |
 | `lessons_count` | int | Lessons injected into the prompt |
+| `tools` | `{mode, enforcement, denied_patterns, offered, denied_offered[], used[], used_denied[]}` | §6 denied tools |
 | `requirement_map` | `{ids, rows: [{id, files, tests, check}], gaps}` \| null | §7 |
-| new warnings | | `FAN_OUT_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS` |
+| new warnings | | `FAN_OUT_USED`, `DENIED_TOOL_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS` |
 | new notices | | `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)` |
 
 **`verify-manual-<k>.json`:** `failure_class`, `failure_classes`, commands as above, `rebased_from` (the reviewed head, when accept verified a rebased head).

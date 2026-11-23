@@ -26,6 +26,7 @@ WARNING_TEXT = {
     "RECOVERED": "the dispatcher died; this round was recovered",
     "ROOM_ERROR": "The Foreman itself failed during the round",
     "FAN_OUT_USED": "the executor used subagents or workflows, whose actions are not in the stream",
+    "DENIED_TOOL_USED": "the executor used a tool this room denies (see run.json tools)",
     "QUOTA_EXHAUSTED": "the executor's model ran out of quota",
     "FLAKY_VERIFY": "a verify command passed only when run again",
     "CONTAINER_VERIFY_FAILED": "the inner loop ended without a passing container verify",

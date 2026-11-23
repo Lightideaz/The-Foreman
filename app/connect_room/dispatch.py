@@ -11,7 +11,7 @@ import traceback
 from pathlib import Path
 
 from . import (__version__, agent, gitops, innerloop, lessons, lifecycle, proc, render, reqmap, review, rounds,
-               store, verify)
+               store, tools, verify)
 from .errors import ConfigError, Refused
 from .state import Room, transition
 
@@ -88,7 +88,8 @@ def _prepare(room: Room, tid: str) -> dict:
     prompt = agent.build_prompt(store.read_text(PREAMBLE_PATH), tid, n, branch, meta, body, verify_cmds,
                                 settings["permissions"]["allow"], feedback, previous, model,
                                 fan_out=cfg["agent"]["fan_out"], continuation=continuation,
-                                lessons=known_pitfalls, requirement_ids=req_ids)
+                                lessons=known_pitfalls, requirement_ids=req_ids,
+                                denied_tools=cfg["agent"]["denied_tools"])
     limit = cfg["agent"]["max_prompt_chars"]
     if len(prompt) > limit:
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "
@@ -266,6 +267,10 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         if marker.exists() and inner.get("stopped_because") == "stopped":
             stop_reason = store.read_text(marker).strip() or "stop requested"
             marker.unlink()
+    tools_part = tools.report((parsed["init"] or {}).get("tools") or [], parsed["tools_used"],
+                              acfg["denied_tools"], "active")
+    if [x for x in tools_part["used_denied"] if x not in agent.FAN_OUT_TOOLS]:  # fan-out has its own warning
+        warnings.append("DENIED_TOOL_USED")
     req_map = None
     if c["requirement_ids"] and data is not None:
         base_sha, head_now = task.get("base_sha"), gitops.rev(repo)
@@ -318,7 +323,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         "git": git_part["git"], "checks": git_part["checks"], "verify": verify_part,
         "claim_mismatches": mismatches, "warnings": warnings, "notices": notices,
         "continuation": c["continuation"], "inner_loop": inner, "lessons_count": len(c["lessons"]),
-        "requirement_map": req_map,
+        "requirement_map": req_map, "tools": tools_part,
         "result_summary": (data or {}).get("summary", ""),
         "open_issues_count": len((data or {}).get("open_issues", [])),
         "questions_count": len((data or {}).get("questions", [])),

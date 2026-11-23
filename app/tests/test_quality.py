@@ -191,3 +191,31 @@ class RequirementMapRound(RoomCase):
         run = read_run(self.room, tid)
         self.assertIsNone(run["requirement_map"])
         self.assertNotIn("REQUIREMENT_MAP_GAPS", run["warnings"])
+
+
+class ToolPruneTests(RoomCase):
+    def test_denied_tools_are_named_recorded_and_flagged(self):
+        state_dir = self.root / "agent-state"
+        tid = self.new_task()
+        code, _, err = self.dispatch(tid, "uses_denied_tool", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, err)
+        import json
+        prompt = json.loads((state_dir / "argv.json").read_text(encoding="utf-8"))["prompt"]
+        self.assertIn("Tools you must not use in this project: *browser*, run_workflow", prompt)
+        run = read_run(self.room, tid)
+        t = run["tools"]
+        self.assertEqual(t["enforcement"], "detect")
+        self.assertEqual(t["offered"], 9)
+        self.assertEqual(t["denied_offered"], ["browser_click_element", "generate_image", "invoke_subagent",
+                                               "open_browser_url", "run_workflow", "search_web"])
+        self.assertEqual(t["used_denied"], ["search_web"])
+        self.assertIn("DENIED_TOOL_USED", run["warnings"])
+
+    def test_essential_tools_cannot_be_denied(self):
+        from connect_room import config
+        from connect_room.errors import ConfigError
+        toml = self.room / "room.toml"
+        toml.write_text(toml.read_text(encoding="utf-8").replace(
+            'mode = "accept-edits"', 'mode = "accept-edits"\ndenied_tools = ["run_*"]'), encoding="utf-8")
+        with self.assertRaisesRegex(ConfigError, "run_command"):
+            config.load_room_config(toml)

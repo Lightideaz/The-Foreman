@@ -8,6 +8,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from . import tools
 from .errors import ConfigError
 
 _NUM = "number"
@@ -22,6 +23,8 @@ ROOM_RUN_MODES = ("after_review", "after_round", "never")
 
 DEFAULT_ENV_SCRUB = ["*TOKEN*", "*SECRET*", "*PASSWORD*", "*API_KEY*", "*ACCESS_KEY*", "GITHUB_*",
                      "GH_*", "ANTHROPIC_*", "OPENAI_*", "AWS_*", "AZURE_*", "NPM_TOKEN"]
+DEFAULT_DENIED_TOOLS = ["*browser*", "run_workflow", "*subagent*", "schedule", "manage_inbox", "send_message",
+                        "generate_image", "search_marketplace", "search_web"]
 DEFAULT_SENSITIVE = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*.ppk", "*.keystore",
                      "*.jks", "id_rsa*", "id_ed25519*", "credentials.json"]
 
@@ -48,6 +51,7 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "env_passthrough": (list, []),
         "slash_commands": (bool, False),
         "fan_out": (bool, False),
+        "denied_tools": (list, DEFAULT_DENIED_TOOLS),
     },
     "verify": {
         "default_commands": (list, []),
@@ -164,6 +168,9 @@ def _check_values(cfg: dict, where: str) -> None:
     if not cfg["agent"]["command"].strip():
         raise ConfigError(f"{where}: agent.command must not be empty")
     _check_container(cfg, where)
+    clash = tools.essential_conflicts(cfg["agent"]["denied_tools"])
+    if clash:
+        raise ConfigError(f"{where}: agent.denied_tools would deny tools the executor needs: {', '.join(clash)}")
     if cfg["verify"]["rerun_failed"] < 0 or cfg["verify"]["rerun_failed"] > 3:
         raise ConfigError(f"{where}: verify.rerun_failed must be between 0 and 3")
     for section, key in (("agent", "timeout_minutes"), ("verify", "timeout_minutes"),
