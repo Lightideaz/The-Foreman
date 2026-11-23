@@ -40,7 +40,7 @@ class InvalidInput(ValueError):
 
 def room_name(value: str) -> str:
     if not isinstance(value, str) or not ROOM_NAME.match(value):
-        raise InvalidInput("room name: use 1-40 lower-case letters, digits and dashes")
+        raise InvalidInput("project name: use 1-40 lower-case letters, digits and dashes")
     return value
 
 

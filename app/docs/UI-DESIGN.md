@@ -354,3 +354,11 @@ manager does not use (through the project's `.claude/settings.local.json`, undon
 - Detected as installed when `~/.tokeneconomizer` exists or `claude plugin list` names it. It can be skipped
   like Docker, so the progress bar can still reach the end.
 - It is step 8, after the first task, so the ids of steps 1–7 (and the marks saved against them) do not move.
+
+## 10. Wording: "project", not "room"
+
+The interface says **project / projects** (Arabic «مشروع / المشاريع») wherever it used to say room: navigation,
+page titles, buttons, empty states, the Get started steps and Reports. This is text only. The `rooms/` folder,
+`room.toml`, the `--room` flag, the API parameters and code identifiers keep their names; a `projects/` layout
+and a `--project` alias come later, backward compatible. The per-room records folder is shown as "Records
+folder", so it is not mistaken for the project's repository.

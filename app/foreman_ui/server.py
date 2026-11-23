@@ -452,7 +452,7 @@ class Handler(BaseHTTPRequestHandler):
         """Read-only report for one room (docs/UI-DESIGN.md §8)."""
         room_dir = self.server.commands.room_dir((query.get("room") or [""])[0])
         if not (room_dir / "room.toml").is_file():
-            raise InvalidInput("room not found")
+            raise InvalidInput("project not found")
         try:
             report = reports.build_report(room_dir, (query.get("range") or ["all"])[0])
             prefs = load_prefs()
@@ -466,7 +466,7 @@ class Handler(BaseHTTPRequestHandler):
         """TokenEconomizer's numbers for the room's repository, read-only; status None when unavailable."""
         room_dir = self.server.commands.room_dir((query.get("room") or [""])[0])
         if not (room_dir / "room.toml").is_file():
-            raise InvalidInput("room not found")
+            raise InvalidInput("project not found")
         if not token_economizer.state_dir().is_dir():
             return {"installed": False, "status": None}
         try:
