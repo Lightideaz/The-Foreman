@@ -1,10 +1,11 @@
 # The Foreman — Design
 
-**Version:** 1.2 · 2026-11-19
+**Version:** 1.4 · 2026-11-22
 **Status:**
 - Architecture approved.
 - Phase 0 complete: every former *[Phase 0]* item is confirmed and applied here. Evidence: `acceptance/RESULTS.md`.
 - Phases 1–4 built and tested. v1.2 records the implementation details that refine this design (§4, §8, §9, §10, §12).
+- v1.4 adds the first-pass program: slash commands off and fan-out flagged (F27), per-task model with quota fallback, `rework --continue`, failure classification, the review brief, the executor inner loop (§15), the lessons ledger, rebase on accept and the requirement map. Appendix D lists every new record field.
 **Companion docs:** `IMPLEMENTATION-PLAN.md`, `ACCEPTANCE-TESTS.md`, `OPERATOR-GUIDE.md`
 
 ---
@@ -942,3 +943,40 @@ Rules — not optional:
   "verdict_hint": "READY_FOR_REVIEW"
 }
 ```
+
+## Appendix D — Data contract additions in 1.4 (for reports)
+
+Every field below is **additive**: nothing existing was renamed or removed, and a reader must treat a missing field as "not recorded" (older rounds).
+
+**`run.json`**
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `agent.model` | string \| null | The model that actually ran the final attempt (null = agy default). Before 1.4: the room model |
+| `agent.effort` | string \| null | Effort of the final attempt |
+| `agent.model_requested`, `agent.model_source` | string \| null, `task`\|`room`\|`default` | What the task or room asked for |
+| `agent.model_fallback` | `{from, to, reason}` \| null | Set when the task model ran out of quota and the room model took over |
+| `agent.attempts[]` | `{model, effort, exit_code, timed_out, quota_exhausted, conversation_id, files_written}` | One per agy launch of the main round |
+| `agent.slash_commands`, `agent.fan_out_allowed` | bool | The room's opt-ins |
+| `activity.fan_out[]` | `{step, tool, state}` | Subagent / workflow steps seen in the stream |
+| `continuation` | `{round, of_round, conversation_id, reason}` \| null | This round continued a stopped one |
+| `verify.failure_class` | `environment`\|`timeout`\|`code`\|`flaky` \| null | Dominant class of the room run |
+| `verify.failure_classes` | `{class: count}` | |
+| `verify.commands[].failure_class`, `.failure_evidence`, `.reruns[]`, `.first_exit_code` | | Per command; `first_exit_code` only for flaky |
+| `verify.container` | `{status, head, failure_class}` | Last container verify of the inner loop (evidence only; not the gate) |
+| `inner_loop` | object \| null | §15.7 |
+| `review` | `"review.md"` \| null | The round's review brief |
+| `lessons_count` | int | Lessons injected into the prompt |
+| `requirement_map` | `{ids, rows: [{id, files, tests, check}], gaps}` \| null | §7 |
+| new warnings | | `FAN_OUT_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS` |
+| new notices | | `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)` |
+
+**`verify-manual-<k>.json`:** `failure_class`, `failure_classes`, commands as above, `rebased_from` (the reviewed head, when accept verified a rebased head).
+
+**`task-state.json`:** `continuation` (pending continuation), `rebases[] {ts, from_base, to_base, old_head, new_head, backup}`.
+
+**`events.jsonl`** new events: `model_fallback {from, to, reason}`, `inner_loop_verify {k, status, failure_class}`, `inner_loop_fix {k, run_status, snapshot}`, `lesson_added {text}`, `rebased {from_base, to_base, old_head, new_head, backup}`, `rebase_refused {conflicts, backup}`; `rework_ready` may carry `continuation`; `manual_verify` may carry `rebased_from`; `verify_gate_skipped` may carry `after: "rebase"`.
+
+**`show --json`:** `review` (the brief's text).
+
+**Files per round:** `review.md`; `agy-stdout.attempt-<k>.jsonl` / `agy-stderr.attempt-<k>.log` (quota fallback); `verify-<i>-rerun-<k>.log`; `inner/<k>/` (prompt.md, agy-stdout.jsonl, agy-stderr.log, container-verify-<i>.log, container-verify-engine.log).

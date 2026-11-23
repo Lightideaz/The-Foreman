@@ -85,6 +85,8 @@ Fill in `task.md`:
 - **Context:** name the exact spec sections and files to read, by path. Gemini reads them from the repo.
 - **Requirements and acceptance criteria:** testable statements, not wishes.
 - **Do not:** the tempting wrong moves, such as no new dependencies or not touching the public API of X.
+- **Number the requirements** `R1`, `R2`… in `## Requirements`. Gemini must then map each one to its files and test names, and The Foreman checks the map against the diff (`REQUIREMENT_MAP_GAPS`).
+- **`model` / `effort` (optional):** e.g. a small-quota model for a short, high-value job. If its quota runs out, the round falls back to the room model by itself (notice `MODEL_FALLBACK`).
 - **Size:** one reviewable change. Follow the size limit in the project's notes.
 - **Permissions depend on the room's `permission_model`:**
   - **sandbox (default):**
@@ -115,6 +117,9 @@ ROOM dispatch T-0007          # run as a BACKGROUND command; you are notified wh
 
 Review in this order, and never accept on the report alone:
 
+0. **`rounds\<n>\review.md` first.** One page: requirements, warnings with their meaning, checks with failure classes, diff stats, the hunks to read first, the requirement map and the inner loop's iterations. Then read the flagged hunks and the contracts; read generated tests and fixtures only when the brief gives a reason.
+   - A verify failure of class `environment` or `timeout` is the machine, not the code: fix the environment or tell the user; do not rework.
+   - `FLAKY_VERIFY`: a command passed only on a re-run. `TESTS_CHANGED_IN_LOOP`: a fix iteration edited a test; check it was not weakened.
 1. **Summary line and `verdict_hint`.** `NEEDS_ATTENTION` tells you to look closer. Notices (`ANTIGRAVITY_IDE_RUNNING`, `AGENT_VERSION_CHANGED`) do not affect the verdict.
 2. **Warnings and activity in `run.json`:**
    - Run status `ABORTED_PERMISSION`: Gemini tried something unlisted, and the round ended with **no answer**. `run.json` names the attempted command or path. Decide whether to add an `extra_allow` and rework, or do it yourself.
@@ -145,7 +150,12 @@ Review in this order, and never accept on the report alone:
 | Accept | `ROOM accept T-0007 -m "<message>"` | Needs a passing `verify` of the branch head. Produces one squash commit on the base branch; use the project's commit-message convention (see the notes). Nothing is pushed. `--skip-verify-gate "<reason>"` exists but is logged; use it only with a real reason. |
 | Rework | `ROOM rework T-0007`, write `rounds\<n>\feedback.md`, then `ROOM dispatch T-0007` | Feedback must say exactly what is wrong and what to change. The cap is 3 rounds by default. |
 | Reject | `ROOM reject T-0007 --reason "…"` | The branch is kept. Use `--stash-leftovers` if the tree is dirty. |
+| Continue | `ROOM rework T-0007 --continue`, then `ROOM dispatch T-0007` | Only after `TIMED_OUT` or `INTERRUPTED`: the same agy conversation goes on with a short prompt. Add to the default feedback only if needed. |
 | Take over | Reject, then implement it yourself | Always allowed. |
+
+**Accept when the base moved:** accept rebases the task branch onto the new base (the reviewed head is kept as `room/T-…-pre-rebase-<sha>`), verifies the rebased head, then merges. It refuses on conflicts (nothing changes) or a failing verify (nothing is merged).
+
+**Lessons:** when you fix the same kind of executor mistake a second time, add it once: `ROOM lesson add "<one-line pitfall>"`. Every later prompt lists it under "Known pitfalls".
 
 ---
 
@@ -208,10 +218,11 @@ ROOM new "<title>"
 ROOM dispatch T-NNNN                 # background
 ROOM show T-NNNN [--round N] [--diff]
 ROOM verify T-NNNN
-ROOM rework T-NNNN [--override-cap "<reason>"]
+ROOM rework T-NNNN [--override-cap "<reason>"] [--continue]
 ROOM accept T-NNNN -m "<commit message>" [--skip-verify-gate "<reason>"]
 ROOM reject T-NNNN [--reason "<why>"] [--stash-leftovers]
 ROOM stop [--reason "<why>"]
 ROOM pause ["<reason>"]  /  ROOM unpause
+ROOM lesson add "<pitfall>"  /  ROOM lesson list
 ROOM doctor
 ```
