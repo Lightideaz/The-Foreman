@@ -348,6 +348,10 @@ def cmd_status(room: Room, args: argparse.Namespace) -> list[str]:
                  f"running: {r['task']} round {r['round']} | dispatcher pid {r['dispatcher_pid']} "
                  f"({'alive' if r['dispatcher_alive'] else 'gone'}) | agent pid {r.get('agent_pid')} "
                  f"({'alive' if r['agent_alive'] else 'gone'}) | since {r['started_at']}")
+    if r and r.get("likely_stuck"):
+        s = r["likely_stuck"]
+        lines.append(f"LIKELY STUCK: running past {s['threshold_s']:g}s ({s['samples']} accepted rounds took a "
+                     f"median of {s['median_s']:g}s); it is not killed: check it, or `stop` it")
     lk = d["lock"]
     lines.append("lock: free" if not lk else
                  f"lock: pid {(lk['holder'] or {}).get('pid')} `{(lk['holder'] or {}).get('command')}` "

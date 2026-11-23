@@ -219,3 +219,47 @@ class ToolPruneTests(RoomCase):
             'mode = "accept-edits"', 'mode = "accept-edits"\ndenied_tools = ["run_*"]'), encoding="utf-8")
         with self.assertRaisesRegex(ConfigError, "run_command"):
             config.load_room_config(toml)
+
+
+class LikelyStuckTests(RoomCase):
+    def seed_history(self, durations):
+        from connect_room import store
+        for i, d in enumerate(durations, 90):
+            tdir = self.room / "tasks" / f"T-{i:04d}"
+            (tdir / "rounds" / "1").mkdir(parents=True)
+            store.write_json(tdir / "task-state.json", {"id": f"T-{i:04d}", "status": "ACCEPTED", "rounds": 1})
+            store.write_json(tdir / "rounds" / "1" / "run.json", {"run_status": "COMPLETED", "duration_s": d})
+
+    def test_usual_round_needs_five_accepted_rounds(self):
+        from connect_room import history
+        from connect_room.state import Room
+        self.seed_history([10, 20, 30, 40])
+        self.assertIsNone(history.usual_round(Room.open(self.room)))
+        from connect_room import store
+        tdir = self.room / "tasks" / "T-0099"
+        (tdir / "rounds" / "1").mkdir(parents=True)
+        store.write_json(tdir / "task-state.json", {"id": "T-0099", "status": "ACCEPTED", "rounds": 1})
+        store.write_json(tdir / "rounds" / "1" / "run.json", {"run_status": "COMPLETED", "duration_s": 50})
+        self.assertEqual(history.usual_round(Room.open(self.room)),
+                         {"median_s": 30.0, "samples": 5, "threshold_s": 75.0})
+
+    def test_a_slow_round_is_flagged_but_not_killed(self):
+        self.seed_history([0.2, 0.2, 0.3, 0.3, 0.4])
+        tid = self.new_task()
+        code, out, err = self.dispatch(tid, "slow", FAKE_AGENT_SLEEP="2.5")
+        self.assertEqual(code, 0, err)
+        run = read_run(self.room, tid)
+        self.assertEqual(run["run_status"], "COMPLETED")
+        sw = run["stuck_watch"]
+        self.assertEqual((sw["median_s"], sw["samples"], sw["threshold_s"]), (0.3, 5, 0.8))
+        self.assertIsNotNone(sw["flagged_at_s"])
+        self.assertTrue(any(n.startswith("LIKELY_STUCK") for n in run["notices"]))
+        self.assertIn("LIKELY_STUCK", out)
+        self.assertIn("round_likely_stuck", (self.room / "events.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual(run["verdict_hint"], "READY_FOR_REVIEW")  # a notice, not a warning
+
+    def test_no_history_means_no_watch(self):
+        tid = self.new_task()
+        self.dispatch(tid, "done_ok")
+        sw = read_run(self.room, tid)["stuck_watch"]
+        self.assertEqual((sw["samples"], sw["threshold_s"], sw["flagged_at_s"]), (0, None, None))

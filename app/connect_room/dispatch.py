@@ -10,7 +10,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import (__version__, agent, gitops, innerloop, lessons, lifecycle, proc, render, reqmap, review, rounds,
+from . import (__version__, agent, gitops, history, innerloop, lessons, lifecycle, proc, render, reqmap, review, rounds,
                store, tools, verify)
 from .errors import ConfigError, Refused
 from .state import Room, transition
@@ -166,13 +166,15 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     started_at, t0 = store.now_iso(), time.monotonic()
     timeout_s = c["timeout_min"] * 60
     deadline = t0 + timeout_s + min(90.0, 0.25 * timeout_s)  # agy's own --print-timeout should fire first
+    usual = history.usual_round(room)
+    watch = {"t0": t0, "flagged_at_s": None, **(usual or {"median_s": None, "samples": 0, "threshold_s": None})}
     model, effort = c["model"], c["effort"]
     prompt, attempts, fallback = c["prompt"], [], None
     while True:
         minutes = c["timeout_min"] if not attempts else max(1.0, round((deadline - time.monotonic()) / 60, 1))
         argv = agent.build_argv({**acfg, "model": model, "effort": effort}, prompt, SCHEMA_PATH, settings_path,
                                 minutes, conversation)
-        exit_code, timed_out = _attempt(room, tid, n, argv, env, out_path, err_path, marker, deadline)
+        exit_code, timed_out = _attempt(room, tid, n, argv, env, out_path, err_path, marker, deadline, watch)
         parsed = agent.parse_stream(out_path.read_bytes().decode("utf-8", "replace"), repo)
         stderr_text = err_path.read_bytes().decode("utf-8", "replace")
         quota = agent.quota_exhausted(parsed, stderr_text, exit_code)
@@ -218,6 +220,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         warnings.append("AGENT_SETTINGS_REJECTED")
     if quota:
         warnings.append("QUOTA_EXHAUSTED")
+    if watch["flagged_at_s"] is not None:
+        notices.append(f"LIKELY_STUCK (ran past {watch['threshold_s']:g}s, {history.STUCK_FACTOR:g}x the usual "
+                       f"{watch['median_s']:g}s)")
     if fallback:
         notices.append(f"MODEL_FALLBACK ({fallback['from']} -> {fallback['to'] or 'agy default'})")
     envelope = parsed["result"] or {}
@@ -324,6 +329,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         "claim_mismatches": mismatches, "warnings": warnings, "notices": notices,
         "continuation": c["continuation"], "inner_loop": inner, "lessons_count": len(c["lessons"]),
         "requirement_map": req_map, "tools": tools_part,
+        "stuck_watch": {k: watch[k] for k in ("median_s", "samples", "threshold_s", "flagged_at_s")},
         "result_summary": (data or {}).get("summary", ""),
         "open_issues_count": len((data or {}).get("open_issues", [])),
         "questions_count": len((data or {}).get("questions", [])),
@@ -347,8 +353,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
 
 
 def _attempt(room: Room, tid: str, n: int, argv: list[str], env: dict, out_path: Path, err_path: Path,
-             marker: Path, deadline: float) -> tuple[int, bool]:
-    """Run agy once; returns (exit code, timed out). A stop request or the deadline kills its tree."""
+             marker: Path, deadline: float, watch: dict | None = None) -> tuple[int, bool]:
+    """Run agy once; returns (exit code, timed out). A stop request or the deadline kills its tree.
+    With `watch`, a round running past the room's usual time is flagged once as likely stuck (never killed)."""
     timed_out = False
     with open(out_path, "wb") as out, open(err_path, "wb") as err:
         p = subprocess.Popen(argv, cwd=room.repo, stdout=out, stderr=err, stdin=subprocess.DEVNULL, env=env,
@@ -366,6 +373,10 @@ def _attempt(room: Room, tid: str, n: int, argv: list[str], env: dict, out_path:
                     timed_out = True
                     proc.kill_tree(p.pid)
                     break
+                if watch and watch.get("threshold_s") and watch.get("flagged_at_s") is None:
+                    elapsed = time.monotonic() - watch["t0"]
+                    if elapsed > watch["threshold_s"]:
+                        _flag_likely_stuck(room, tid, n, watch, elapsed)
                 time.sleep(0.5)
             exit_code = p.wait()
         finally:
@@ -373,6 +384,17 @@ def _attempt(room: Room, tid: str, n: int, argv: list[str], env: dict, out_path:
                 proc.kill_tree(p.pid)
                 p.wait()
     return exit_code, timed_out
+
+
+def _flag_likely_stuck(room: Room, tid: str, n: int, watch: dict, elapsed: float) -> None:
+    watch["flagged_at_s"] = round(elapsed, 1)
+    note = {"at": store.now_iso(), "elapsed_s": watch["flagged_at_s"], "median_s": watch["median_s"],
+            "threshold_s": watch["threshold_s"], "samples": watch["samples"]}
+    st = room.load_state()
+    if st.get("running"):
+        st["running"]["likely_stuck"] = note
+        room.save_state(st)
+    room.event("round_likely_stuck", tid, n, **note)
 
 
 def _fail_round(room: Room, c: dict, exc: BaseException) -> None:

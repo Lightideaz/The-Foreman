@@ -172,6 +172,10 @@ def main(argv):
             {"id": "R1", "files": ["./src/greet.js", "src/greet.test.js"], "tests": ["greets the user by name"]},
             {"id": "r2", "files": ["src/other.js"], "tests": ["a test nobody wrote"]},
             {"id": "R9", "files": [], "tests": []}]))
+    elif scenario == "slow":
+        em.write("src/greet.js", "// slow but fine\n")
+        time.sleep(float(os.environ.get("FAKE_AGENT_SLEEP", "3")))
+        em.result(answer(commands=run_verify(em, cmds)))
     elif scenario == "uses_denied_tool":
         em.step("search_web", {"Query": "how to greet"})
         em.write("src/greet.js", "// after a web search\n")

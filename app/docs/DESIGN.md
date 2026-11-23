@@ -479,6 +479,8 @@ Environment and timeout failures are never re-run. The verify block (and each `v
   - `AGENT_VERSION_CHANGED`.
   - `STREAM_BAD_LINES`.
 
+**Likely stuck** (`history.py`, 1.4). The room learns its usual round time: the median `duration_s` of the final round of its accepted tasks (the latest 50; `COMPLETED` rounds only; at least 5 samples). When a running round passes 2.5× that, The Foreman logs event `round_likely_stuck`, adds `likely_stuck {at, elapsed_s, median_s, threshold_s, samples}` to `state.running` (so `status` shows it) and, at the end, notice `LIKELY_STUCK (…)`. It never kills the round: the hard timeout below still applies. `run.json` records `stuck_watch {median_s, samples, threshold_s, flagged_at_s}` (nulls and 0 samples when there is no history yet).
+
 **Timeouts:**
 - `timeout_minutes` accepts decimals.
 - room.py kills the agent tree at the timeout plus a grace period of `min(90 s, 25 % of the timeout)`, so agy's own `--print-timeout` normally fires first.
@@ -969,16 +971,17 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `inner_loop` | object \| null | §15.7 |
 | `review` | `"review.md"` \| null | The round's review brief |
 | `lessons_count` | int | Lessons injected into the prompt |
+| `stuck_watch` | `{median_s, samples, threshold_s, flagged_at_s}` | §8 likely stuck |
 | `tools` | `{mode, enforcement, denied_patterns, offered, denied_offered[], used[], used_denied[]}` | §6 denied tools |
 | `requirement_map` | `{ids, rows: [{id, files, tests, check}], gaps}` \| null | §7 |
 | new warnings | | `FAN_OUT_USED`, `DENIED_TOOL_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS` |
-| new notices | | `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)` |
+| new notices | | `LIKELY_STUCK (…)`, `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)` |
 
 **`verify-manual-<k>.json`:** `failure_class`, `failure_classes`, commands as above, `rebased_from` (the reviewed head, when accept verified a rebased head).
 
 **`task-state.json`:** `continuation` (pending continuation), `rebases[] {ts, from_base, to_base, old_head, new_head, backup}`.
 
-**`events.jsonl`** new events: `model_fallback {from, to, reason}`, `inner_loop_verify {k, status, failure_class}`, `inner_loop_fix {k, run_status, snapshot}`, `lesson_added {text}`, `rebased {from_base, to_base, old_head, new_head, backup}`, `rebase_refused {conflicts, backup}`; `rework_ready` may carry `continuation`; `manual_verify` may carry `rebased_from`; `verify_gate_skipped` may carry `after: "rebase"`.
+**`events.jsonl`** new events: `model_fallback {from, to, reason}`, `inner_loop_verify {k, status, failure_class}`, `inner_loop_fix {k, run_status, snapshot}`, `lesson_added {text}`, `round_likely_stuck {at, elapsed_s, median_s, threshold_s, samples}`, `rebased {from_base, to_base, old_head, new_head, backup}`, `rebase_refused {conflicts, backup}`; `rework_ready` may carry `continuation`; `manual_verify` may carry `rebased_from`; `verify_gate_skipped` may carry `after: "rebase"`.
 
 **`show --json`:** `review` (the brief's text).
 
