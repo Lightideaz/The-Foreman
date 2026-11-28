@@ -14,6 +14,7 @@ permission_model = "sandbox"          # sandbox: every agent command stays in th
                                       # the round; allowlist: exact allow rules (bypassable, DESIGN F17)
 mode             = "accept-edits"     # the only accepted value
 model            = ""                 # empty = agy default
+fallback_model   = ""                 # fallback when the round's model runs out of quota (empty = room model only)
 effort           = ""                 # empty = agy default
 sandbox          = true
 settings_file    = "agy-settings.base.json"

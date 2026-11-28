@@ -221,16 +221,16 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         attempts.append({"model": model or None, "effort": effort or None, "exit_code": exit_code,
                          "timed_out": timed_out, "quota_exhausted": quota,
                          "conversation_id": parsed["conversation_id"], "files_written": parsed["files_written"]})
-        room_model = acfg["model"]
-        if (quota and fallback is None and not timed_out and not marker.exists() and model != room_model
+        fallback_target = acfg["fallback_model"] or acfg["model"]
+        if (quota and fallback is None and not timed_out and not marker.exists() and model != fallback_target
                 and deadline - time.monotonic() > 180):
-            # the task's model ran out of quota: keep this attempt's evidence and go on with the room model
+            # the round's model ran out of quota: keep this attempt's evidence and fall back
             k = len(attempts)
             os.replace(out_path, rdir / f"agy-stdout.attempt-{k}.jsonl")
             os.replace(err_path, rdir / f"agy-stderr.attempt-{k}.log")
-            fallback = {"from": model, "to": room_model or None, "reason": quota}
+            fallback = {"from": model or None, "to": fallback_target or None, "reason": quota}
             room.event("model_fallback", tid, n, **fallback)
-            model, effort = room_model, acfg["effort"]
+            model, effort = fallback_target, acfg["effort"]
             if gitops.dirty_entries(repo):
                 prompt = c["prompt"] + ("\n## Note from The Foreman\n\nAn earlier attempt of this round stopped "
                                         "because its model ran out of quota. The files it changed are still in the "
@@ -264,7 +264,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         notices.append(f"LIKELY_STUCK (ran past {watch['threshold_s']:g}s, {history.STUCK_FACTOR:g}x the usual "
                        f"{watch['median_s']:g}s)")
     if fallback:
-        notices.append(f"MODEL_FALLBACK ({fallback['from']} -> {fallback['to'] or 'agy default'})")
+        notices.append(f"MODEL_FALLBACK ({fallback['from'] or 'agy default'} -> {fallback['to'] or 'agy default'})")
     envelope = parsed["result"] or {}
     if run_status == "COMPLETED" and (parsed["result"] is None or envelope.get("error")
                                       or envelope.get("status") not in (None, "SUCCESS")):

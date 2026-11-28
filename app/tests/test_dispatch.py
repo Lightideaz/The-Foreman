@@ -7,7 +7,7 @@ from pathlib import Path
 
 from helpers import FAIL_CMD, OK_CMD, RoomCase, git, read_run, scenario
 
-from connect_room import gitops
+from connect_room import gitops, roomtoml_edit
 
 
 class DispatchScenarios(RoomCase):
@@ -120,6 +120,55 @@ class DispatchScenarios(RoomCase):
         self.assertIn("QUOTA_EXHAUSTED", run["warnings"])
         self.assertIsNone(run["agent"]["model_fallback"])
         self.assertEqual(len(run["agent"]["attempts"]), 1)
+
+    def test_room_model_falls_back_to_fallback_model_on_quota(self):
+        roomtoml_edit.set_values(self.room / "room.toml", {
+            "agent.model": "small-model",
+            "agent.fallback_model": "backup-model",
+        })
+        state_dir = Path(self._tmp.name) / "agent-state"
+        tid = self.new_task(extra="timeout_minutes = 5")
+        code, _, err = self.dispatch(tid, "quota_small_model", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, err)
+        run = read_run(self.room, tid)
+        a = run["agent"]
+        self.assertEqual((a["model_requested"], a["model_source"], a["model"]),
+                         ("small-model", "room", "backup-model"))
+        self.assertEqual(a["model_fallback"]["from"], "small-model")
+        self.assertEqual(a["model_fallback"]["to"], "backup-model")
+        self.assertEqual([x["model"] for x in a["attempts"]], ["small-model", "backup-model"])
+        self.assertIn("MODEL_FALLBACK (small-model -> backup-model)", run["notices"])
+        self.assertNotIn("QUOTA_EXHAUSTED", run["warnings"])
+        self.assertEqual(run["verdict_hint"], "READY_FOR_REVIEW")
+        calls = [json.loads(x) for x in (state_dir / "argv-log.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--model") + 1], "backup-model")
+
+    def test_task_model_falls_back_to_fallback_model_when_configured(self):
+        roomtoml_edit.set_values(self.room / "room.toml", {"agent.fallback_model": "backup-model"})
+        state_dir = Path(self._tmp.name) / "agent-state"
+        tid = self.new_task(extra='model = "small-model"\ntimeout_minutes = 5')
+        code, _, err = self.dispatch(tid, "quota_small_model", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, err)
+        run = read_run(self.room, tid)
+        a = run["agent"]
+        self.assertEqual((a["model_requested"], a["model_source"], a["model"]),
+                         ("small-model", "task", "backup-model"))
+        self.assertEqual([x["model"] for x in a["attempts"]], ["small-model", "backup-model"])
+        self.assertIn("MODEL_FALLBACK (small-model -> backup-model)", run["notices"])
+        calls = [json.loads(x) for x in (state_dir / "argv-log.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--model") + 1], "backup-model")
+
+    def test_fallback_model_also_out_of_quota_warns(self):
+        roomtoml_edit.set_values(self.room / "room.toml", {"agent.fallback_model": "backup-model"})
+        tid = self.new_task(extra="timeout_minutes = 5")
+        code, _, err = self.dispatch(tid, "quota_any")
+        self.assertEqual(code, 0, err)
+        run = read_run(self.room, tid)
+        self.assertIn("QUOTA_EXHAUSTED", run["warnings"])
+        self.assertEqual([x["model"] for x in run["agent"]["attempts"]], [None, "backup-model"])
+        self.assertEqual(run["agent"]["model_fallback"]["from"], None)
+        self.assertEqual(run["agent"]["model_fallback"]["to"], "backup-model")
+        self.assertIn("MODEL_FALLBACK (agy default -> backup-model)", run["notices"])
 
     def test_blocked(self):
         _, run, out = self.run_scenario("blocked")

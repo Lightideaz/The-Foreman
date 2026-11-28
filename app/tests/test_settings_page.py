@@ -1,16 +1,20 @@
-"""Tests for the Settings page, update banner, settings_store and API routes."""
+"""Tests for the Settings page, update banner, settings_store, project settings and API routes."""
 import http.client
 import json
+import os
 import re
+import shutil
+import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from helpers import TOOL_HOME  # noqa: F401 - puts app/ on sys.path
+from helpers import TOOL_HOME, make_room  # noqa: F401 - puts app/ on sys.path
 
-from connect_room import __version__
-from foreman_ui import server, settings_store
+from connect_room import __version__, config, lock
+from foreman_ui import commands, server, settings_store
 
 
 class SettingsStoreTests(unittest.TestCase):
@@ -162,6 +166,26 @@ class SettingsApiTests(unittest.TestCase):
         if foreman.exists():
             for child in foreman.iterdir():
                 child.unlink()
+        for child in self.rooms.iterdir():
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink()
+
+    def make_project(self, name="demo"):
+        work = Path(tempfile.mkdtemp(dir=self.root))
+        repo = work / "repo"
+        repo.mkdir()
+        room = make_room(work, repo)
+        toml_path = room / "room.toml"
+        text = toml_path.read_text(encoding="utf-8")
+        toml_path.write_text(
+            text.replace('mode = "accept-edits"', 'mode = "accept-edits"\nmodel = "" # keep model comment'),
+            encoding="utf-8",
+        )
+        dest = self.rooms / name
+        shutil.move(str(room), str(dest))
+        return dest
 
     def request(self, method, path, body=None, headers=None, token_header=True):
         conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=30)
@@ -183,6 +207,9 @@ class SettingsApiTests(unittest.TestCase):
             ("GET", "/api/settings", None),
             ("PUT", "/api/settings", {"updates": {"mode": "manual", "check_hours": 12}}),
             ("GET", "/api/update-status", None),
+            ("GET", "/api/models", None),
+            ("GET", "/api/project-settings?project=demo", None),
+            ("PUT", "/api/project-settings", {"project": "demo", "settings": {"policy.max_rounds": 4}}),
         ):
             r, payload = self.request(method, path, body=body, token_header=False)
             self.assertEqual((r.status, payload), (403, b""), (method, path))
@@ -282,6 +309,153 @@ class SettingsApiTests(unittest.TestCase):
         self.assertEqual(r.status, 200)
         self.assertEqual(json.loads(body), {"status": sample, "current": __version__})
 
+    def test_project_settings_get_and_put_round_trip(self):
+        room_dir = self.make_project("demo")
+
+        for bad_q in ("", "nope", "../x"):
+            r, _ = self.request("GET", f"/api/project-settings?project={bad_q}")
+            self.assertEqual(r.status, 400, bad_q)
+
+        r, body = self.request("GET", "/api/project-settings?project=demo")
+        self.assertEqual(r.status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["project"], "demo")
+        self.assertFalse(data["running"])
+        self.assertEqual(data["settings"], {
+            "agent.model": "",
+            "agent.fallback_model": "",
+            "agent.effort": "",
+            "agent.timeout_minutes": 1,
+            "policy.max_rounds": 3,
+            "verify.room_run": "after_round",
+            "verify.inner_loop": 0,
+            "verify.review_pass": False,
+            "policy.shadow": [],
+            "policy.protected_paths": ["docs/"],
+        })
+
+        updated_payload = {
+            "project": "demo",
+            "settings": {
+                "agent.model": "gemini-2.5-pro",
+                "agent.fallback_model": "gemini-2.5-flash",
+                "agent.effort": "high",
+                "agent.timeout_minutes": 30,
+                "policy.max_rounds": 5,
+                "verify.room_run": "after_review",
+                "verify.inner_loop": 0,
+                "verify.review_pass": True,
+                "policy.shadow": ["inner_loop", "review_pass"],
+                "policy.protected_paths": ["src/db/", "infra/"],
+            },
+        }
+        r, body = self.request("PUT", "/api/project-settings", body=updated_payload)
+        self.assertEqual(r.status, 200, body)
+        self.assertEqual(json.loads(body)["settings"], updated_payload["settings"])
+
+        toml_text = (room_dir / "room.toml").read_text(encoding="utf-8")
+        self.assertIn("# keep model comment", toml_text)
+        self.assertTrue((room_dir / "room.toml.bak").is_file())
+
+        r, body = self.request("GET", "/api/project-settings?project=demo")
+        self.assertEqual((r.status, json.loads(body)["settings"]), (200, updated_payload["settings"]))
+
+        before_bad = (room_dir / "room.toml").read_bytes()
+        for bad in (
+            {"project": "demo", "settings": {}},
+            {"project": "demo", "settings": {"project.repo": "C:/other"}},
+            {"project": "demo", "settings": {"policy.max_rounds": 0}},
+            {"project": "demo", "settings": {"policy.max_rounds": True}},
+            {"project": "demo", "settings": {"agent.timeout_minutes": -1}},
+            {"project": "demo", "settings": {"agent.effort": "turbo"}},
+            {"project": "demo", "settings": {"verify.room_run": "always"}},
+            {"project": "demo", "settings": {"verify.inner_loop": 2}},  # container.image is empty
+            {"project": "demo", "settings": {"verify.inner_loop": 6}},
+            {"project": "demo", "settings": {"verify.review_pass": "yes"}},
+            {"project": "demo", "settings": {"policy.shadow": ["bogus"]}},
+            {"project": "demo", "settings": {"policy.protected_paths": ["../outside"]}},
+            {"project": "demo", "settings": {"agent.model": "bad model"}},
+        ):
+            r, _ = self.request("PUT", "/api/project-settings", body=bad)
+            self.assertEqual(r.status, 400, bad)
+            self.assertEqual((room_dir / "room.toml").read_bytes(), before_bad, bad)
+
+    def test_project_settings_refuses_while_round_is_running(self):
+        room_dir = self.make_project("demo")
+        before = (room_dir / "room.toml").read_bytes()
+
+        lock.acquire(room_dir, "dispatch T-0001")
+        try:
+            r, body = self.request("GET", "/api/project-settings?project=demo")
+            self.assertEqual(r.status, 200)
+            self.assertTrue(json.loads(body)["running"])
+
+            r, body = self.request("PUT", "/api/project-settings", body={
+                "project": "demo",
+                "settings": {"policy.max_rounds": 7},
+            })
+            self.assertEqual(r.status, 400)
+            self.assertIn("running", json.loads(body)["error"].lower())
+            self.assertEqual((room_dir / "room.toml").read_bytes(), before)
+        finally:
+            lock.release(room_dir)
+
+        # Stale lock (dead PID) must not block edits
+        (room_dir / lock.LOCK_NAME).write_text(
+            json.dumps({"pid": 99999999, "command": "dispatch T-0001", "started_at": "2026-01-01T00:00:00+00:00",
+                        "image": "python.exe"}),
+            encoding="utf-8",
+        )
+        r, body = self.request("PUT", "/api/project-settings", body={
+            "project": "demo",
+            "settings": {"policy.max_rounds": 4},
+        })
+        self.assertEqual(r.status, 200, body)
+        self.assertEqual(config.load_room_config(room_dir / "room.toml")["policy"]["max_rounds"], 4)
+
+        # Live dispatcher PID in state.json also blocks edits
+        state_path = room_dir / "state.json"
+        st = json.loads(state_path.read_text(encoding="utf-8"))
+        st["running"] = {"task": "T-0001", "round": 1, "dispatcher_pid": os.getpid(),
+                         "dispatcher_image": sys.executable, "agent_pid": None, "agent_image": None}
+        state_path.write_text(json.dumps(st), encoding="utf-8")
+        r, _ = self.request("PUT", "/api/project-settings", body={
+            "project": "demo",
+            "settings": {"policy.max_rounds": 8},
+        })
+        self.assertEqual(r.status, 400)
+
+    def test_models_endpoint_and_parser(self):
+        self.assertEqual(
+            commands.parse_models_output(
+                "\x1b[1mAvailable models:\x1b[0m\n"
+                "ID                 Name\n"
+                "----------------   ----------------\n"
+                "gemini-2.5-pro     Gemini 2.5 Pro\n"
+                "gemini-2.5-flash   Gemini 2.5 Flash\n"
+                "- claude-sonnet-4  Claude Sonnet\n"
+            ),
+            ["gemini-2.5-pro", "gemini-2.5-flash", "claude-sonnet-4"],
+        )
+        self.assertEqual(
+            commands.parse_models_output('[{"id": "m-1"}, {"name": "m-2"}, {"id": "m-1"}]'),
+            ["m-1", "m-2"],
+        )
+
+        with mock.patch.object(commands.room_cli, "resolve_agent", return_value=sys.executable), \
+             mock.patch.object(commands, "run", return_value=(0, "gemini-2.5-pro\ngemini-2.5-flash\n", "")) as mrun:
+            res = commands.agy_models()
+        self.assertEqual(res, {"ok": True, "models": ["gemini-2.5-pro", "gemini-2.5-flash"], "error": ""})
+        self.assertEqual(mrun.call_args.kwargs.get("timeout"), 30)
+
+        with mock.patch.object(server, "agy_models", return_value={"ok": True, "models": ["m-a", "m-b"], "error": ""}):
+            r, body = self.request("GET", "/api/models")
+        self.assertEqual((r.status, json.loads(body)), (200, {"ok": True, "models": ["m-a", "m-b"], "error": ""}))
+
+        with mock.patch.object(server, "agy_models", return_value={"ok": False, "models": [], "error": "timed out"}):
+            r, body = self.request("GET", "/api/models")
+        self.assertEqual((r.status, json.loads(body)), (200, {"ok": False, "models": [], "error": "timed out"}))
+
 
 class SettingsUiAndI18nTests(unittest.TestCase):
     STATIC = TOOL_HOME / "foreman_ui" / "static"
@@ -306,16 +480,38 @@ class SettingsUiAndI18nTests(unittest.TestCase):
         self.assertIn('id="settings-last-check"', html)
         self.assertIn('id="settings-save"', html)
         self.assertIn('id="settings-save-state"', html)
+        for ps_id in (
+            'id="project-settings-panel"',
+            'id="ps-project"',
+            'id="ps-model-slot"',
+            'id="ps-fallback-model-slot"',
+            'id="ps-effort"',
+            'id="ps-room-run"',
+            'id="ps-timeout"',
+            'id="ps-max-rounds"',
+            'id="ps-inner-loop"',
+            'id="ps-review-pass"',
+            'id="ps-shadow-inner_loop"',
+            'id="ps-shadow-lessons_auto"',
+            'id="ps-shadow-review_pass"',
+            'id="ps-protected-paths"',
+            'id="ps-save"',
+        ):
+            self.assertIn(ps_id, html)
 
         for token in (
             '"/api/settings"',
             '"/api/update-status"',
+            '"/api/models"',
+            '"/api/project-settings"',
             '"PUT"',
             "python app/room.py update",
             "localStorage",
             '"installed"',
             '"failed"',
             '"rolled_back"',
+            "loadModelsOnce",
+            "saveProjectSettings",
         ):
             self.assertIn(token, js)
 
@@ -339,6 +535,19 @@ class SettingsUiAndI18nTests(unittest.TestCase):
             "updates.banner_available",
             "updates.banner_installed",
             "updates.dismiss",
+            "ps.title",
+            "ps.project",
+            "ps.model",
+            "ps.fallback_model",
+            "ps.effort",
+            "ps.timeout_minutes",
+            "ps.max_rounds",
+            "ps.room_run",
+            "ps.inner_loop",
+            "ps.review_pass",
+            "ps.shadow",
+            "ps.protected_paths",
+            "ps.saved_state",
         }
         self.assertTrue(expected <= set(en))
         self.assertEqual(

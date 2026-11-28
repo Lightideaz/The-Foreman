@@ -32,6 +32,12 @@ const state = {
   updateStatus: null,
   updateCurrent: null,
   settingsSaved: false,
+  models: null,
+  modelsLoaded: false,
+  modelsPromise: null,
+  psRoom: null,
+  projectSettings: null,
+  psSaved: false,
 };
 
 /* ------------------------------------------------------------------ strings */
@@ -792,6 +798,7 @@ async function loadRooms() {
     renderSideRooms();
     renderRunPill();
     renderRoomPage();
+    if (state.view === "settings" && !state.projectSettings) loadProjectSettings();
   } catch (err) {
     if (!state.offline) $("room-list").replaceChildren(el("p", { class: "problem", text: t("home.read_failed", { error: err.message }) }));
   }
@@ -2019,7 +2026,188 @@ function renderSettings() {
     : "";
 }
 
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const ROOM_RUN_MODES = ["after_review", "after_round", "never"];
+const SHADOW_MODES = ["inner_loop", "lessons_auto", "review_pass"];
+
+function clearPsSaved() {
+  state.psSaved = false;
+  $("ps-saved-chip").hidden = true;
+  $("ps-save-state").textContent = "";
+}
+
+async function loadModelsOnce() {
+  if (state.modelsLoaded) return state.models;
+  if (!state.modelsPromise) {
+    state.modelsPromise = api("/api/models")
+      .then((res) => (res && res.ok && Array.isArray(res.models) && res.models.length ? res.models : null))
+      .catch(() => null)
+      .finally(() => { state.modelsLoaded = true; });
+  }
+  state.models = await state.modelsPromise;
+  return state.models;
+}
+
+function renderModelField(slotId, inputId, currentValue) {
+  const slot = $(slotId);
+  const val = typeof currentValue === "string" ? currentValue : "";
+  if (Array.isArray(state.models)) {
+    const opts = [el("option", { value: "", text: t("ps.model_default") }),
+                  ...state.models.map((m) => el("option", { value: m, text: m }))];
+    if (val && !state.models.includes(val)) opts.push(el("option", { value: val, text: val }));
+    const select = el("select", { id: inputId, class: "input ltr", onchange: clearPsSaved, oninput: clearPsSaved }, opts);
+    select.value = val;
+    slot.replaceChildren(select);
+    return;
+  }
+  const input = el("input", {
+    id: inputId, class: "input mono ltr", type: "text", value: val,
+    placeholder: t("ps.model_default"), autocomplete: "off", spellcheck: "false", oninput: clearPsSaved,
+  });
+  slot.replaceChildren(input);
+}
+
+function renderProjectSettings() {
+  const rooms = state.rooms.filter((r) => !r.error).map((r) => r.name);
+  const picker = $("ps-project");
+  if (!rooms.length) {
+    picker.replaceChildren();
+    picker.disabled = true;
+    $("ps-form").hidden = true;
+    $("ps-empty").hidden = false;
+    $("ps-empty-text").textContent = t(state.roomsLoaded ? "ps.no_rooms" : "ps.loading");
+    return;
+  }
+  picker.disabled = false;
+  if (!rooms.includes(state.psRoom)) state.psRoom = rooms[0];
+  picker.replaceChildren(...rooms.map((n) => el("option", { value: n, text: n })));
+  picker.value = state.psRoom;
+
+  const data = state.projectSettings;
+  if (!data || data.project !== state.psRoom) {
+    $("ps-form").hidden = true;
+    $("ps-empty").hidden = false;
+    $("ps-empty-text").textContent = t("ps.loading");
+    return;
+  }
+  $("ps-empty").hidden = true;
+  $("ps-form").hidden = false;
+  $("ps-running-banner").hidden = !data.running;
+
+  const s = data.settings || {};
+  $("ps-model-hint").hidden = Array.isArray(state.models);
+  renderModelField("ps-model-slot", "ps-model", s["agent.model"] || "");
+  renderModelField("ps-fallback-model-slot", "ps-fallback-model", s["agent.fallback_model"] || "");
+
+  const effortSel = $("ps-effort");
+  effortSel.replaceChildren(
+    el("option", { value: "", text: t("ps.effort_default") }),
+    ...EFFORTS.map((e) => el("option", { value: e, text: t(`ps.effort_${e}`) })),
+  );
+  effortSel.value = s["agent.effort"] || "";
+
+  const roomRunSel = $("ps-room-run");
+  roomRunSel.replaceChildren(...ROOM_RUN_MODES.map((m) => el("option", { value: m, text: t(`ps.room_run_${m}`) })));
+  roomRunSel.value = s["verify.room_run"] || "after_review";
+
+  $("ps-timeout").value = s["agent.timeout_minutes"] ?? 45;
+  $("ps-max-rounds").value = s["policy.max_rounds"] ?? 3;
+  $("ps-inner-loop").value = s["verify.inner_loop"] ?? 0;
+  $("ps-review-pass").checked = Boolean(s["verify.review_pass"]);
+
+  const shadow = new Set(Array.isArray(s["policy.shadow"]) ? s["policy.shadow"] : []);
+  for (const m of SHADOW_MODES) $(`ps-shadow-${m}`).checked = shadow.has(m);
+
+  const prot = Array.isArray(s["policy.protected_paths"]) ? s["policy.protected_paths"] : [];
+  $("ps-protected-paths").value = prot.join("\n");
+
+  $("ps-saved-chip").hidden = !state.psSaved;
+  $("ps-save-state").textContent = state.psSaved ? t("ps.saved_state", { project: data.project }) : "";
+}
+
+async function loadProjectSettings(keepSaved = false) {
+  const rooms = state.rooms.filter((r) => !r.error).map((r) => r.name);
+  if (!rooms.length) {
+    state.projectSettings = null;
+    if (!keepSaved) state.psSaved = false;
+    renderProjectSettings();
+    return;
+  }
+  if (!rooms.includes(state.psRoom)) state.psRoom = rooms[0];
+  const target = state.psRoom;
+  if (!keepSaved) state.psSaved = false;
+  renderProjectSettings();
+  try {
+    const [, res] = await Promise.all([
+      loadModelsOnce(),
+      api(`/api/project-settings?project=${encodeURIComponent(target)}`),
+    ]);
+    if (state.psRoom !== target) return;
+    state.projectSettings = res;
+  } catch (err) {
+    if (state.psRoom !== target) return;
+    state.projectSettings = null;
+    $("ps-form").hidden = true;
+    $("ps-empty").hidden = false;
+    $("ps-empty-text").textContent = err.message;
+    return;
+  }
+  renderProjectSettings();
+}
+
+async function saveProjectSettings() {
+  const project = state.psRoom;
+  if (!project) return;
+  const timeoutRaw = $("ps-timeout").value.trim();
+  const timeout = timeoutRaw === "" ? NaN : Number(timeoutRaw);
+  if (!Number.isFinite(timeout) || timeout <= 0) {
+    toast(t("ps.bad_timeout"), 5000);
+    $("ps-timeout").focus();
+    return;
+  }
+  const maxRaw = $("ps-max-rounds").value.trim();
+  const maxRounds = maxRaw === "" ? NaN : Number(maxRaw);
+  if (!Number.isInteger(maxRounds) || maxRounds <= 0) {
+    toast(t("ps.bad_max_rounds"), 5000);
+    $("ps-max-rounds").focus();
+    return;
+  }
+  const loopRaw = $("ps-inner-loop").value.trim();
+  const innerLoop = loopRaw === "" ? NaN : Number(loopRaw);
+  if (!Number.isInteger(innerLoop) || innerLoop < 0 || innerLoop > 5) {
+    toast(t("ps.bad_inner_loop"), 5000);
+    $("ps-inner-loop").focus();
+    return;
+  }
+  const payload = {
+    "agent.model": ($("ps-model") ? $("ps-model").value : "").trim(),
+    "agent.fallback_model": ($("ps-fallback-model") ? $("ps-fallback-model").value : "").trim(),
+    "agent.effort": $("ps-effort").value,
+    "agent.timeout_minutes": timeout,
+    "policy.max_rounds": maxRounds,
+    "verify.room_run": $("ps-room-run").value,
+    "verify.inner_loop": innerLoop,
+    "verify.review_pass": $("ps-review-pass").checked,
+    "policy.shadow": SHADOW_MODES.filter((m) => $(`ps-shadow-${m}`).checked),
+    "policy.protected_paths": $("ps-protected-paths").value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
+  };
+  const btn = $("ps-save");
+  btn.disabled = true;
+  try {
+    state.projectSettings = await api("/api/project-settings", { project, settings: payload }, "PUT");
+    state.psSaved = true;
+    renderProjectSettings();
+    toast(t("settings.saved_chip"), 2500);
+    loadRooms();
+  } catch (err) {
+    toast(err.message, 6000);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function loadSettings(keepSaved = false) {
+  if (state.view === "settings") loadProjectSettings(keepSaved);
   try {
     const [settings, upd] = await Promise.all([api("/api/settings"), api("/api/update-status")]);
     state.settings = settings;
@@ -2065,6 +2253,7 @@ const ACTIONS = {
   "rp-print": () => window.print(),
   "rp-copy": () => copyReport(),
   "save-settings": () => saveSettings(),
+  "save-project-settings": () => saveProjectSettings(),
   lang: () => switchLanguage(),
   "gs-reset": () => resetSetup(),
   "copy-room-instructions": () => copyInstructions(state.roomView),
@@ -2115,6 +2304,11 @@ for (const id of ["settings-mode-auto", "settings-mode-manual", "settings-check-
     $("settings-saved-chip").hidden = true;
     $("settings-save-state").textContent = "";
   });
+}
+$("ps-project").addEventListener("change", (event) => { state.psRoom = event.target.value; loadProjectSettings(); });
+for (const id of ["ps-effort", "ps-room-run", "ps-timeout", "ps-max-rounds", "ps-inner-loop", "ps-review-pass",
+                  "ps-shadow-inner_loop", "ps-shadow-lessons_auto", "ps-shadow-review_pass", "ps-protected-paths"]) {
+  $(id).addEventListener("input", clearPsSaved);
 }
 
 /* Get started: arrow keys move between step headers. */

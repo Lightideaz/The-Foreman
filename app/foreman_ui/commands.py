@@ -5,11 +5,16 @@ values are passed as `--flag=value` or after `--`, so a value that starts with `
 """
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
+
+from connect_room import cli as room_cli, config
 
 TOOL_HOME = Path(__file__).resolve().parent.parent
 ROOM_PY = TOOL_HOME / "room.py"
@@ -166,3 +171,60 @@ def run(argv: list[str], timeout: float = 120) -> tuple[int, str, str]:
     except OSError as exc:
         return 127, "", str(exc)
     return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_MODEL_HEADER_WORDS = frozenset({"id", "model", "models", "name", "description", "status", "available", "default", "provider"})
+
+
+def parse_models_output(text: str) -> list[str]:
+    """Extract model IDs from `agy models` stdout (plain lines, tables, bullets, or JSON)."""
+    cleaned = _ANSI_RE.sub("", text or "").strip()
+    if not cleaned:
+        return []
+    if cleaned[0] in "[{":
+        try:
+            data = json.loads(cleaned)
+        except ValueError:
+            data = None
+        if isinstance(data, list):
+            out: list[str] = []
+            for item in data:
+                cand = item if isinstance(item, str) else (
+                    item.get("id") or item.get("model") or item.get("name") if isinstance(item, dict) else None
+                )
+                if isinstance(cand, str):
+                    cand = cand.strip()
+                    if cand and config._MODEL.match(cand) and cand not in out:
+                        out.append(cand)
+            if out:
+                return out
+
+    out = []
+    for raw_line in cleaned.splitlines():
+        s = raw_line.strip()
+        if not s or set(s) <= set("-=_*|+") or s.endswith(":"):
+            continue
+        s = re.sub(r"^(?:[-*•]|\d+[.)])\s+", "", s).strip()
+        if not s:
+            continue
+        token = re.split(r"[\s,|]+", s, maxsplit=1)[0].strip()
+        if not token or token.lower() in _MODEL_HEADER_WORDS:
+            continue
+        if config._MODEL.match(token) and token not in out:
+            out.append(token)
+    return out
+
+
+def agy_models(timeout: float = 30) -> dict[str, Any]:
+    """Run `agy models` without a shell (30 s timeout) and return parsed model IDs."""
+    exe = room_cli.resolve_agent(room_cli.DEFAULT_AGENT)
+    if not (Path(exe).exists() or shutil.which(exe)):
+        return {"ok": False, "models": [], "error": f"agent command not found: {exe}"}
+    code, out, err = run([exe, "models"], timeout=timeout)
+    if code != 0:
+        return {"ok": False, "models": [], "error": err.strip() or out.strip() or f"agy models exited with code {code}"}
+    models = parse_models_output(out)
+    if not models:
+        return {"ok": False, "models": [], "error": "no models returned"}
+    return {"ok": True, "models": models, "error": ""}

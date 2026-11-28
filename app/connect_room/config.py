@@ -43,6 +43,7 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "permission_model": (str, "sandbox"),
         "mode": (str, "accept-edits"),
         "model": (str, ""),
+        "fallback_model": (str, ""),
         "effort": (str, ""),
         "sandbox": (bool, True),
         "settings_file": (str, "agy-settings.base.json"),
@@ -163,6 +164,10 @@ def _check_values(cfg: dict, where: str) -> None:
         raise ConfigError(f"{where}: permission_model \"sandbox\" needs agent.sandbox = true")
     if cfg["agent"]["effort"] and cfg["agent"]["effort"] not in EFFORTS:
         raise ConfigError(f"{where}: agent.effort must be empty or one of {', '.join(EFFORTS)}")
+    for key in ("model", "fallback_model"):
+        val = cfg["agent"][key]
+        if val and not _MODEL.match(val):
+            raise ConfigError(f"{where}: agent.{key} {val!r} is not a model id (see `agy models`)")
     if cfg["verify"]["room_run"] not in ROOM_RUN_MODES:
         raise ConfigError(f"{where}: verify.room_run must be one of {', '.join(ROOM_RUN_MODES)}")
     for key in ("name", "repo", "base_branch", "branch_prefix"):

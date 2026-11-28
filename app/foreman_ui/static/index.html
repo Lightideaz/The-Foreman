@@ -272,6 +272,92 @@
     </div>
   </header>
 
+  <section class="panel" id="project-settings-panel" aria-labelledby="settings-project-title">
+    <div class="panel-head">
+      <div>
+        <h2 id="settings-project-title" data-t="ps.title"></h2>
+        <p class="muted small" data-t="ps.sub"></p>
+      </div>
+      <div class="ps-head-tools">
+        <label class="field compact" for="ps-project">
+          <span data-t="ps.project"></span>
+          <select id="ps-project" class="input"></select>
+        </label>
+        <span id="ps-saved-chip" class="chip good" hidden data-t="settings.saved_chip"></span>
+      </div>
+    </div>
+
+    <div id="ps-empty" class="empty-state" hidden><span id="ps-empty-text"></span></div>
+
+    <div id="ps-form" class="ps-form" hidden>
+      <div id="ps-running-banner" class="banner warn" hidden data-t="ps.running_warn"></div>
+
+      <div class="grid two ps-grid">
+        <label class="field" for="ps-model">
+          <span data-t="ps.model"></span>
+          <div id="ps-model-slot"></div>
+          <small id="ps-model-hint" class="muted" hidden data-t="ps.models_fallback_hint"></small>
+        </label>
+
+        <label class="field" for="ps-fallback-model">
+          <span data-t="ps.fallback_model"></span>
+          <div id="ps-fallback-model-slot"></div>
+        </label>
+
+        <label class="field" for="ps-effort">
+          <span data-t="ps.effort"></span>
+          <select id="ps-effort" class="input ltr"></select>
+        </label>
+
+        <label class="field" for="ps-room-run">
+          <span data-t="ps.room_run"></span>
+          <select id="ps-room-run" class="input ltr"></select>
+        </label>
+
+        <label class="field" for="ps-timeout">
+          <span data-t="ps.timeout_minutes"></span>
+          <input id="ps-timeout" class="input mono ltr" type="number" min="0.1" step="any" inputmode="decimal">
+        </label>
+
+        <label class="field" for="ps-max-rounds">
+          <span data-t="ps.max_rounds"></span>
+          <input id="ps-max-rounds" class="input mono ltr" type="number" min="1" step="1" inputmode="numeric">
+        </label>
+
+        <label class="field" for="ps-inner-loop">
+          <span data-t="ps.inner_loop"></span>
+          <input id="ps-inner-loop" class="input mono ltr" type="number" min="0" max="5" step="1" inputmode="numeric">
+          <small class="muted" data-t="ps.inner_loop_hint"></small>
+        </label>
+
+        <div class="field">
+          <span data-t="ps.shadow"></span>
+          <div class="ps-checks" id="ps-shadow-group">
+            <label class="tick"><input type="checkbox" id="ps-shadow-inner_loop" value="inner_loop"><span class="ltr" data-t="ps.shadow_inner_loop"></span></label>
+            <label class="tick"><input type="checkbox" id="ps-shadow-lessons_auto" value="lessons_auto"><span class="ltr" data-t="ps.shadow_lessons_auto"></span></label>
+            <label class="tick"><input type="checkbox" id="ps-shadow-review_pass" value="review_pass"><span class="ltr" data-t="ps.shadow_review_pass"></span></label>
+          </div>
+        </div>
+      </div>
+
+      <label class="tick ps-review-pass">
+        <input type="checkbox" id="ps-review-pass">
+        <span data-t="ps.review_pass"></span>
+      </label>
+
+      <label class="field" for="ps-protected-paths">
+        <span data-t="ps.protected_paths"></span>
+        <textarea id="ps-protected-paths" class="input mono ltr ps-textarea" rows="4" spellcheck="false"></textarea>
+        <small class="muted" data-t="ps.protected_paths_hint"></small>
+      </label>
+
+      <div class="settings-foot">
+        <button type="button" class="btn primary" id="ps-save" data-action="save-project-settings" data-t="settings.save"></button>
+        <span id="ps-save-state" class="muted small" role="status" aria-live="polite"></span>
+      </div>
+    </div>
+  </section>
+
   <section class="panel" aria-labelledby="settings-updates-title">
     <div class="panel-head">
       <h2 id="settings-updates-title" data-t="settings.updates_title"></h2>

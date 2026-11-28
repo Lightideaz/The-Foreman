@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -18,11 +19,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from connect_room import __version__, config
+from connect_room import __version__, config, roomtoml_edit
 from connect_room.errors import RoomError
 
 from . import attention, reports, settings_store, setup, stacks, starter, token_economizer
-from .commands import DEFAULT_ROOMS_DIR, ROOM_NAME, TOOL_HOME, Commands, InvalidInput, console_python, run, suggest_room_name, task_id
+from .commands import (DEFAULT_ROOMS_DIR, ROOM_NAME, TOOL_HOME, Commands, InvalidInput, agy_models,
+                       console_python, line, repo_paths, run, suggest_room_name, task_id)
 
 STATIC = Path(__file__).with_name("static")
 PICK_FOLDER = Path(__file__).with_name("pick_folder.py")
@@ -39,6 +41,72 @@ SETTINGS_HOME: Path | None = None
 CHECKS_MAX_AGE = 600   # seconds; machine checks change rarely (Docker started, agy updated)
 THEMES = ("system", "light", "dark")
 LANGS = ("en", "ar")
+PROJECT_SETTING_KEYS = (
+    "agent.model",
+    "agent.fallback_model",
+    "agent.effort",
+    "agent.timeout_minutes",
+    "policy.max_rounds",
+    "verify.room_run",
+    "verify.inner_loop",
+    "verify.review_pass",
+    "policy.shadow",
+    "policy.protected_paths",
+)
+
+
+def _project_settings_view(cfg: dict) -> dict[str, object]:
+    return {full_key: cfg[sec][key] for full_key in PROJECT_SETTING_KEYS for sec, key in (full_key.split(".", 1),)}
+
+
+def _validate_project_settings(raw: object) -> dict[str, object]:
+    if not isinstance(raw, dict) or not raw:
+        raise InvalidInput("settings must be a non-empty JSON object")
+    unknown = sorted(set(raw) - set(PROJECT_SETTING_KEYS))
+    if unknown:
+        raise InvalidInput(f"unsupported project setting(s): {', '.join(unknown)}")
+    out: dict[str, object] = {}
+    for key, val in raw.items():
+        if key in ("agent.model", "agent.fallback_model"):
+            out[key] = line(val, key, allow_empty=True)
+        elif key == "agent.effort":
+            v = line(val, key, allow_empty=True)
+            if v and v not in config.EFFORTS:
+                raise InvalidInput(f"{key} must be empty or one of {', '.join(config.EFFORTS)}")
+            out[key] = v
+        elif key == "agent.timeout_minutes":
+            if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val) or val <= 0:
+                raise InvalidInput("agent.timeout_minutes must be a positive number")
+            out[key] = val
+        elif key == "policy.max_rounds":
+            if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
+                raise InvalidInput("policy.max_rounds must be a positive integer")
+            out[key] = val
+        elif key == "verify.room_run":
+            if not isinstance(val, str) or val not in config.ROOM_RUN_MODES:
+                raise InvalidInput(f"verify.room_run must be one of {', '.join(config.ROOM_RUN_MODES)}")
+            out[key] = val
+        elif key == "verify.inner_loop":
+            if not isinstance(val, int) or isinstance(val, bool) or not 0 <= val <= 5:
+                raise InvalidInput("verify.inner_loop must be an integer from 0 to 5")
+            out[key] = val
+        elif key == "verify.review_pass":
+            if not isinstance(val, bool):
+                raise InvalidInput("verify.review_pass must be true or false")
+            out[key] = val
+        elif key == "policy.shadow":
+            if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+                raise InvalidInput("policy.shadow must be a list of strings")
+            cleaned: list[str] = []
+            for item in val:
+                if item not in config.SHADOW_MODES:
+                    raise InvalidInput(f"policy.shadow values must be one of {', '.join(config.SHADOW_MODES)}")
+                if item not in cleaned:
+                    cleaned.append(item)
+            out[key] = cleaned
+        elif key == "policy.protected_paths":
+            out[key] = repo_paths(val)
+    return out
 
 
 def load_prefs(path: Path | None = None) -> dict:
@@ -576,6 +644,60 @@ class Handler(BaseHTTPRequestHandler):
     def api_update_status(self, query: dict, body: dict) -> dict:
         return {"status": settings_store.update_status(self._settings_home()), "current": __version__}
 
+    def api_models(self, query: dict, body: dict) -> dict:
+        return agy_models(timeout=30)
+
+    def _project_dir_checked(self, name: object) -> Path:
+        if not isinstance(name, str):
+            raise InvalidInput("project name: use 1-40 lower-case letters, digits and dashes")
+        room_dir = self.server.commands.room_dir(name)
+        if not (room_dir / "room.toml").is_file():
+            raise InvalidInput("project not found")
+        return room_dir
+
+    def _project_is_running(self, name: str) -> bool:
+        """Check whether a round is running or the room lock is held, the same way `status` does."""
+        res = self._room_json(self.server.commands.status(name))
+        data = res["data"]
+        if res["code"] != 0 or not isinstance(data, dict):
+            raise InvalidInput(res["error"] or "could not check project status")
+        lock_info = data.get("lock")
+        if isinstance(lock_info, dict) and lock_info.get("alive"):
+            return True
+        running = data.get("running")
+        if isinstance(running, dict) and (running.get("dispatcher_alive") or running.get("agent_alive")):
+            return True
+        return False
+
+    def api_project_settings_get(self, query: dict, body: dict) -> dict:
+        name = (query.get("project") or [""])[0]
+        room_dir = self._project_dir_checked(name)
+        try:
+            cfg = config.load_room_config(room_dir / "room.toml")
+        except RoomError as exc:
+            raise InvalidInput(str(exc)) from None
+        return {
+            "project": room_dir.name,
+            "running": self._project_is_running(room_dir.name),
+            "settings": _project_settings_view(cfg),
+        }
+
+    def api_project_settings_put(self, query: dict, body: dict) -> dict:
+        name = body.get("project") if "project" in body else (query.get("project") or [""])[0]
+        room_dir = self._project_dir_checked(name)
+        if self._project_is_running(room_dir.name):
+            raise InvalidInput("cannot change project settings while a round is running")
+        updates = _validate_project_settings(body.get("settings"))
+        try:
+            cfg = roomtoml_edit.set_values(room_dir / "room.toml", updates)
+        except RoomError as exc:
+            raise InvalidInput(str(exc)) from None
+        return {
+            "project": room_dir.name,
+            "running": False,
+            "settings": _project_settings_view(cfg),
+        }
+
     def api_heartbeat(self, query: dict, body: dict) -> dict:
         return {"ok": True}
 
@@ -607,6 +729,9 @@ ROUTES = {
     ("GET", "/api/settings"): Handler.api_settings_get,
     ("PUT", "/api/settings"): Handler.api_settings_put,
     ("GET", "/api/update-status"): Handler.api_update_status,
+    ("GET", "/api/models"): Handler.api_models,
+    ("GET", "/api/project-settings"): Handler.api_project_settings_get,
+    ("PUT", "/api/project-settings"): Handler.api_project_settings_put,
     ("POST", "/api/heartbeat"): Handler.api_heartbeat,
     ("POST", "/api/quit"): Handler.api_quit,
 }

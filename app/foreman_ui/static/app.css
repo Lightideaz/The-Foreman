@@ -753,3 +753,9 @@ table.tasks td.num { text-align: end; font-variant-numeric: tabular-nums; white-
 .choice-item input[type="radio"] { width: 16px; height: 16px; accent-color: var(--text); margin: 3px 0 0; flex: none; }
 .settings-interval .input { max-width: 140px; }
 .settings-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 6px; }
+.ps-head-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ps-form { display: flex; flex-direction: column; gap: 16px; }
+.ps-grid .input, .ps-grid select { width: 100%; }
+.ps-checks { display: flex; flex-wrap: wrap; gap: 12px 18px; padding: 6px 0; }
+.ps-review-pass { align-self: flex-start; }
+.ps-textarea { resize: vertical; min-height: 88px; line-height: 1.5; }
