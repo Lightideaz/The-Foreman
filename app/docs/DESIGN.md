@@ -38,7 +38,7 @@ The Foreman removes manual copy-paste between **Claude Code** (manager and techn
 | Python | 3.12.4 (`tomllib` available) |
 | Git | 2.55.0.windows.2 |
 | Tool home | `C:\Tools\the-foreman` (project-neutral; §3) |
-| Projects | One room per project under `rooms/` (§3.3). Each room's specifics live in `rooms/<room>/PROJECT-NOTES.md`. |
+| Projects | One project under `projects/` (or legacy `rooms/`; §3.2, §3.3). Each project's specifics live in `projects/<name>/PROJECT-NOTES.md` (or `rooms/<name>/...`). |
 
 Each project must have exactly **one** working copy that agents use. Its room names it.
 
@@ -125,7 +125,8 @@ Each project must have exactly **one** working copy that agents use. Its room na
 ```
 C:\Tools\the-foreman\
   Foreman.cmd                   opens the local UI (docs/UI-DESIGN.md)
-  rooms\<room-name>\            runtime data per project (never committed)
+  projects\<name>\              runtime data per project (formerly rooms/; §3.2)
+  rooms\<name>\                 supported for existing installs; migrated with `migrate-layout`
   app\
     room.py                     entry point
     connect_room\               package (standard library only)
@@ -139,18 +140,18 @@ C:\Tools\the-foreman\
 ```
 
 - The tool home may be moved. Nothing inside a project references it, and the code computes its own location.
-- One tool home serves any number of projects, one room each.
-- **The tool is project-neutral.** The code, templates and preamble contain no project names or toolchains, and a test enforces this. Everything project-specific lives in the project's room.
+- One tool home serves any number of projects, one folder each.
+- **The tool is project-neutral.** The code, templates and preamble contain no project names or toolchains, and a test enforces this. Everything project-specific lives in the project's folder.
 
-### 3.2 Room layout (runtime data)
+### 3.2 Project layout (runtime data)
 
 ```
-rooms\<room-name>\          e.g. rooms\my-app\
+projects\<name>\            e.g. projects\my-app\ (formerly rooms\my-app\)
   room.toml                 project configuration (§4)
   agy-settings.base.json    agent permission rules for this project (copied from templates, then tuned)
   PROJECT-NOTES.md          project specifics Claude reads at session start: commands, conventions,
                             specs, extra permissions, prerequisites
-  state.json                room state — written only by room.py
+  state.json                room/project state — written only by room.py
   events.jsonl              append-only event log
   room.lock                 exists only while a mutating command runs
   STOP_REQUESTED            transient marker written by `stop`
@@ -180,20 +181,30 @@ rooms\<room-name>\          e.g. rooms\my-app\
 - The records sit outside the agent's workspace: agy runs with cwd = repo root and no `--add-dir`, so accidental edits to `run.json` or `state.json` are unlikely.
 - This location is **not** a security boundary (§11).
 
-### 3.3 Projects
+### 3.3 Projects and Layout Migration
 
 **Adding a project:**
-1. `room.py --room <name> init --repo <path> [--base main]` creates `rooms/<name>/` from the neutral templates.
+1. `room.py --project <name> init --repo <path> [--base main]` creates `projects/<name>/` (or `rooms/<name>/` if `projects/` does not exist) from the neutral templates.
 2. In `room.toml`, set `verify.default_commands` and `policy.protected_paths`.
 3. Fill in `PROJECT-NOTES.md`.
 4. Tune `agy-settings.base.json`:
-   - Add deny rules for the project's own package manager. For example, the pilot room denies `pnpm add/install/exec/dlx…`.
+   - Add deny rules for the project's own package manager. For example, the pilot project denies `pnpm add/install/exec/dlx…`.
    - If the build needs the network, either add `read_url(<domain>)` allow rules or set `sandbox = false` in `room.toml` with a reason in the notes. A Gradle dependency download is one such case.
-5. Run `room.py --room <name> doctor`.
+5. Run `room.py --project <name> doctor`.
+
+**Resolution order:**
+- A project name is resolved from `<tool home>/projects/<name>/` first, then `<tool home>/rooms/<name>/`.
+- `init` creates new projects under `projects/` when `projects/` exists, else under `rooms/`.
+
+**Layout migration (`migrate-layout`):**
+- Existing installs with a `rooms/` directory can migrate to the modern `projects/` layout using `room.py migrate-layout`.
+- Refuses (exit 3) if any project has a held lock or a running round, or if `projects/` already exists and is non-empty.
+- Renames `rooms/` to `projects/` atomically and prints the absolute paths that external notes should update.
 
 **Other operations:**
-- `room.py list` shows every project with its repo, open task, and running/paused state.
-- Each room has its own lock, state, task numbers and history. Rooms never share anything.
+- `room.py list` shows every project with its repo, open task, and running/paused state, marking projects still under `rooms/` with `(under rooms/)`.
+- `--project` is accepted everywhere `--room` was; `--room` remains fully supported.
+- Each project has its own lock, state, task numbers and history. Projects never share anything.
 
 ---
 
@@ -547,9 +558,10 @@ This produces one commit per task. Each project's commit-message convention for 
 
 | Command | Purpose | Lock | Exit codes |
 |---------|---------|------|------------|
-| `list` (no `--room`) | List every project room: repo, open task, running/paused | no | 0 |
-| `init --repo <path> [--base main]` | Create a room from templates | yes | 0, 2, 3 |
-| `status [--json]` | Room state, open task, running round, pause, warnings | no | 0 |
+| `list` (no `--project`/`--room`) | List every project (both `projects/` and `rooms/`): repo, open task, running/paused | no | 0 |
+| `migrate-layout` | Atomically rename `rooms/` to `projects/`; print updated paths | no | 0, 3 |
+| `init --repo <path> [--base main]` | Create a project from templates under `projects/` (or `rooms/`) | yes | 0, 2, 3 |
+| `status [--json]` | Project state, open task, running round, pause, warnings | no | 0 |
 | `new "<title>"` | Allocate `T-NNNN`, create `task.md` from the template, print its path | yes | 0, 3 |
 | `dispatch T` | Run one round (blocking; Claude runs it as a background command) | yes (whole run) | 0, 1, 2, 3, 4 |
 | `show T [--round N] [--diff]` | Print the review packet: summary, warnings, verification, report, diff stat | no | 0, 4 |
@@ -558,7 +570,7 @@ This produces one commit per task. Each project's commit-message convention for 
 | `accept T -m ".."` | Squash-merge into the base branch | yes | 0, 3, 4 |
 | `reject T` | Close without merging | yes | 0, 3, 4 |
 | `stop` | Kill the running round | no | 0, 3 |
-| `lesson add "<text>"` / `lesson list` | Add to or list the room's known pitfalls | no | 0, 2 |
+| `lesson add "<text>"` / `lesson list` | Add to or list the project's known pitfalls | no | 0, 2 |
 | `pause ["reason"]` / `unpause` | Create or remove `PAUSE` (does not affect a running round) | no | 0 |
 | `doctor` | Check Python, git, repo, agent path and version, config, lock, orphan processes | no | 0, 2 |
 

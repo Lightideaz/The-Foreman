@@ -25,16 +25,18 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="room.py", description="The Foreman: dispatch one task at a time "
                                 "to the agy CLI and record the evidence.")
     p.add_argument("--version", action="version", version=__version__)
-    p.add_argument("--room", help="room name (under rooms/) or a path to a room folder; "
-                                  "required for every command except `list`")
+    p.add_argument("--project", "--room", dest="room",
+                   help="project name (under projects/) or a path to a project folder; "
+                        "required for every command except `list` and `migrate-layout`")
     sub = p.add_subparsers(dest="command", required=True, metavar="command")
-    s = sub.add_parser("list", help="list the projects (rooms) this tool knows")
-    s.add_argument("--json", action="store_true", help="every room's status and latest round evidence")
-    s.add_argument("--rooms-dir", type=Path, help="look for rooms here instead of the rooms/ folder next to app/")
-    s = sub.add_parser("check", help="check this machine (python, git, agent) without a room")
+    s = sub.add_parser("list", help="list the projects this tool knows")
+    s.add_argument("--json", action="store_true", help="every project's status and latest round evidence")
+    s.add_argument("--projects-dir", "--rooms-dir", dest="rooms_dir", type=Path,
+                   help="look for projects here instead of the projects/ folder next to app/")
+    s = sub.add_parser("check", help="check this machine (python, git, agent) without a project")
     s.add_argument("--agent", default=DEFAULT_AGENT)
     s.add_argument("--json", action="store_true")
-    s = sub.add_parser("init", help="create a room for a repository")
+    s = sub.add_parser("init", help="create a project for a repository")
     s.add_argument("--repo", required=True)
     s.add_argument("--base", default="main")
     s.add_argument("--agent", default=DEFAULT_AGENT)
@@ -44,7 +46,7 @@ def _parser() -> argparse.ArgumentParser:
                    help="a policy.protected_paths entry (repeatable)")
     s.add_argument("--deny", action="append", default=[], metavar="RULE",
                    help="an extra executor deny rule for agy-settings.base.json (repeatable)")
-    s = sub.add_parser("status", help="room state, open task, running round, problems")
+    s = sub.add_parser("status", help="project state, open task, running round, problems")
     s.add_argument("--json", action="store_true")
     s = sub.add_parser("new", help="create a task and print the path of its task.md")
     s.add_argument("title")
@@ -76,11 +78,12 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("pause", help="block new dispatches")
     s.add_argument("reason", nargs="?", default="")
     sub.add_parser("unpause", help="allow dispatches again")
-    s = sub.add_parser("lesson", help="the room's known pitfalls, added to every executor prompt")
+    s = sub.add_parser("lesson", help="the project's known pitfalls, added to every executor prompt")
     s.add_argument("action", choices=["add", "list"])
     s.add_argument("text", nargs="?", default="")
-    s = sub.add_parser("doctor", help="check the room, repo, agent and environment")
+    s = sub.add_parser("doctor", help="check the project, repo, agent and environment")
     s.add_argument("--json", action="store_true", help="results with a fix hint each")
+    sub.add_parser("migrate-layout", help="rename rooms/ to projects/ atomically")
     return p
 
 
@@ -107,8 +110,19 @@ def main(argv: list[str] | None = None) -> int:
         results = machine_checks(args.agent)
         print(json.dumps(results, ensure_ascii=False, indent=2) if args.json else "\n".join(fmt_results(results)))
         return results_code(results)
+    if args.command == "migrate-layout":
+        try:
+            lines = cmd_migrate_layout()
+            print("\n".join(lines))
+            return 0
+        except RoomError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return exc.exit_code
+        except Exception:
+            traceback.print_exc()
+            return 1
     if not args.room:
-        print(f"error: --room is required for `{args.command}`", file=sys.stderr)
+        print(f"error: --project is required for `{args.command}`", file=sys.stderr)
         return 2
     room_dir = resolve_room_dir(args.room)
     try:
@@ -195,29 +209,51 @@ def _set_list(text: str, key: str, values: list[str]) -> str:
     return marker.sub(lambda m: m.group(1) + rendered, text, count=1)
 
 
+def _collect_projects(rooms_dir: Path | None = None) -> list[tuple[Path, bool]]:
+    if rooms_dir is not None:
+        is_legacy = (rooms_dir.resolve() == store.ROOMS_HOME.resolve()) if store.ROOMS_HOME.exists() else (rooms_dir.name == "rooms")
+        dirs = sorted(p for p in rooms_dir.iterdir() if (p / "room.toml").exists()) if rooms_dir.is_dir() else []
+        return [(d, is_legacy) for d in dirs]
+    projects: dict[str, tuple[Path, bool]] = {}
+    if store.ROOMS_HOME.is_dir():
+        for p in sorted(store.ROOMS_HOME.iterdir()):
+            if (p / "room.toml").exists():
+                projects[p.name] = (p, True)
+    if store.PROJECTS_HOME.is_dir():
+        for p in sorted(store.PROJECTS_HOME.iterdir()):
+            if (p / "room.toml").exists():
+                projects[p.name] = (p, False)
+    return [projects[name] for name in sorted(projects.keys())]
+
+
 def cmd_list(rooms_dir: Path | None = None) -> list[str]:
-    rooms_dir = rooms_dir or store.ROOMS_HOME
-    dirs = sorted(p for p in rooms_dir.iterdir() if (p / "room.toml").exists()) if rooms_dir.is_dir() else []
+    entries = _collect_projects(rooms_dir)
     rows = []
-    for d in dirs:
+    for d, is_legacy in entries:
         try:
             room = Room.open(d)
             st = room.load_state()
-            flags = [f for f, on in (("running", st.get("running")), ("paused", room.paused is not None)) if on]
+            flags = []
+            if is_legacy:
+                flags.append("(under rooms/)")
+            if st.get("running"):
+                flags.append("running")
+            if room.paused is not None:
+                flags.append("paused")
             rows.append(f"{d.name}: {room.repo} | open task {st.get('open_task') or '-'}"
                         + (f" | {', '.join(flags)}" if flags else ""))
         except RoomError as exc:
-            rows.append(f"{d.name}: INVALID ({exc})")
-    return rows or ["no rooms yet: run `room.py --room <name> init --repo <path>`"]
+            suffix = " | (under rooms/)" if is_legacy else ""
+            rows.append(f"{d.name}: INVALID ({exc}){suffix}")
+    return rows or ["no projects yet: run `room.py --project <name> init --repo <path>`"]
 
 
 def list_data(rooms_dir: Path | None = None) -> list[dict]:
-    """Every room with its status and the evidence of its latest round (for dashboards)."""
-    rooms_dir = rooms_dir or store.ROOMS_HOME
-    dirs = sorted(p for p in rooms_dir.iterdir() if (p / "room.toml").exists()) if rooms_dir.is_dir() else []
+    """Every project with its status and the evidence of its latest round (for dashboards)."""
+    entries = _collect_projects(rooms_dir)
     rows = []
-    for d in dirs:
-        row: dict = {"name": d.name, "dir": str(d), "status": None, "latest": None, "error": None}
+    for d, is_legacy in entries:
+        row: dict = {"name": d.name, "dir": str(d), "under_rooms": is_legacy, "status": None, "latest": None, "error": None}
         try:
             room = Room.open(d)
             row["status"] = status_data(room)
@@ -234,6 +270,49 @@ def list_data(rooms_dir: Path | None = None) -> list[dict]:
             row["error"] = f"unreadable room: {exc}"
         rows.append(row)
     return rows
+
+
+def cmd_migrate_layout() -> list[str]:
+    rooms_home = store.ROOMS_HOME
+    projects_home = store.PROJECTS_HOME
+    if not rooms_home.exists():
+        raise Refused(f"cannot migrate: {rooms_home} does not exist")
+
+    dirs_to_check: list[Path] = []
+    if rooms_home.is_dir():
+        dirs_to_check.extend([p for p in rooms_home.iterdir() if (p / "room.toml").exists()])
+    if projects_home.is_dir():
+        dirs_to_check.extend([p for p in projects_home.iterdir() if (p / "room.toml").exists()])
+
+    for p in dirs_to_check:
+        lock_path = p / lock.LOCK_NAME
+        if lock_path.exists() and lock.holder_alive(lock_path):
+            holder = lock.read_holder(lock_path) or {}
+            raise Refused(f"cannot migrate: project {p.name} has a held lock (pid {holder.get('pid')})")
+        st = store.read_json(p / "state.json", default={}) or {}
+        running = st.get("running")
+        if running:
+            raise Refused(f"cannot migrate: project {p.name} has a running round ({running.get('task')})")
+
+    if projects_home.exists():
+        if any(projects_home.iterdir()):
+            raise Refused(f"cannot migrate: {projects_home} already exists and is not empty")
+        projects_home.rmdir()
+
+    migrated_names = [p.name for p in rooms_home.iterdir() if (p / "room.toml").exists()] if rooms_home.is_dir() else []
+
+    old_rooms_abs = rooms_home.resolve()
+    new_projects_abs = projects_home.resolve()
+    os.replace(rooms_home, projects_home)
+
+    lines = [
+        f"migrated layout: {old_rooms_abs} -> {new_projects_abs}",
+        "paths that external notes should update:",
+    ]
+    for name in sorted(migrated_names):
+        lines.append(f"  {old_rooms_abs / name} -> {new_projects_abs / name}")
+        lines.append(f"  {old_rooms_abs / name / 'PROJECT-NOTES.md'} -> {new_projects_abs / name / 'PROJECT-NOTES.md'}")
+    return lines
 
 
 QUIET_EVENTS = {"agent_started", "stale_lock_removed"}

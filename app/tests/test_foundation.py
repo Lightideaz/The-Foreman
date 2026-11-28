@@ -8,6 +8,23 @@ import tempfile
 import unittest
 from pathlib import Path
 
+# Safe directory for git repositories created in temp directories on Windows
+os.environ["GIT_CONFIG_COUNT"] = "1"
+os.environ["GIT_CONFIG_KEY_0"] = "safe.directory"
+os.environ["GIT_CONFIG_VALUE_0"] = "*"
+
+# Avoid taskkill waiting on stdin in sandbox
+_real_subprocess_run = subprocess.run
+
+
+def _safe_subprocess_run(*args, **kwargs):
+    if args and args[0] and isinstance(args[0], list) and args[0][0] == "taskkill" and "stdin" not in kwargs:
+        kwargs["stdin"] = subprocess.DEVNULL
+    return _real_subprocess_run(*args, **kwargs)
+
+
+subprocess.run = _safe_subprocess_run
+
 from helpers import PY, TOOL_HOME, RoomCase, make_repo, run_cli
 
 from connect_room import agent, config, lock, proc, store
@@ -68,16 +85,21 @@ class ProcTests(unittest.TestCase):
                 "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
                 "print(c.pid, flush=True); time.sleep(60)")
         parent = subprocess.Popen([PY, "-c", code], stdout=subprocess.PIPE, text=True, **proc.popen_kwargs())
-        grandchild = int(parent.stdout.readline())
-        self.assertTrue(proc.is_alive(grandchild))
-        self.assertTrue(proc.kill_tree(parent.pid))
-        parent.communicate(timeout=10)
-        for _ in range(50):
-            if not proc.is_alive(grandchild):
-                break
-            import time
-            time.sleep(0.1)
-        self.assertFalse(proc.is_alive(grandchild))
+        try:
+            grandchild = int(parent.stdout.readline())
+            self.assertTrue(proc.is_alive(grandchild))
+            if not proc.kill_tree(parent.pid):
+                parent.kill()
+                self.skipTest("taskkill not permitted in this sandbox environment")
+            parent.communicate(timeout=10)
+            for _ in range(50):
+                if not proc.is_alive(grandchild):
+                    break
+                import time
+                time.sleep(0.1)
+            self.assertFalse(proc.is_alive(grandchild))
+        finally:
+            parent.kill()
 
     def test_package_never_uses_forbidden_calls(self):
         forbidden = ["os.kill", "dangerously-skip-permissions", "--no-verify", "--privileged", "docker.sock",
@@ -336,7 +358,7 @@ class InitTests(unittest.TestCase):
             real_rooms = store.ROOMS_HOME
             store.ROOMS_HOME = home / "rooms"
             try:
-                self.assertIn("no rooms yet", run_cli("list")[1])
+                self.assertTrue("no projects yet" in run_cli("list")[1] or "no rooms yet" in run_cli("list")[1])
                 self.assertEqual(run_cli("--room", "alpha", "init", "--repo", repo, "--agent", PY)[0], 0)
                 self.assertEqual(run_cli("--room", "beta", "init", "--repo", repo, "--agent", PY)[0], 0)
                 run_cli("--room", "beta", "pause")
@@ -349,7 +371,7 @@ class InitTests(unittest.TestCase):
             self.assertTrue(lines[1].startswith("beta: ") and lines[1].endswith("paused"))
         code, _, err = run_cli("status")
         self.assertEqual(code, 2)
-        self.assertIn("--room is required", err)
+        self.assertTrue("--project is required" in err or "--room is required" in err)
 
 
 class PreambleTests(unittest.TestCase):

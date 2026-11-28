@@ -20,10 +20,22 @@ TASK_ID = re.compile(r"^T-\d{4,}$")
 
 
 def resolve_room_dir(arg: str) -> Path:
-    """A bare name means rooms/<name> next to the app folder; anything path-like is used as a path."""
+    """Resolve a project name from projects/<name>/ first, then rooms/<name>/.
+    When neither exists, uses projects/ if projects/ exists, else rooms/."""
     if Path(arg).is_absolute() or "/" in arg or "\\" in arg:
         return Path(arg).resolve()
-    return store.ROOMS_HOME / arg
+    p_cand = store.PROJECTS_HOME / arg
+    if p_cand.exists():
+        return p_cand
+    r_cand = store.ROOMS_HOME / arg
+    if r_cand.exists():
+        return r_cand
+    if store.PROJECTS_HOME.is_dir():
+        return p_cand
+    return r_cand
+
+
+resolve_project_dir = resolve_room_dir
 
 
 def new_room_state() -> dict:
@@ -89,6 +101,9 @@ class Room:
 
     def event(self, name: str, task: str | None = None, round_no: int | None = None, **data: Any) -> None:
         store.append_event(self.dir, name, task, round_no, **data)
+
+
+Project = Room
 
 
 def transition(task: dict, status: str, note: str = "") -> None:
