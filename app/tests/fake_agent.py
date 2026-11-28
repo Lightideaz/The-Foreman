@@ -42,10 +42,10 @@ class Emitter:
             info["error"] = {"type": "TOOL_ERROR", "message": error}
         self.emit({"event": "step_update", "step_update": {**base, "state": state, "tool_info": info}})
 
-    def write(self, rel, text):
+    def write(self, rel, text, mode="a"):
         path = Path.cwd() / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        with open(path, mode, encoding="utf-8", newline="\n") as fh:
             fh.write(text)
         self.step("write_file", {"Path": str(path)})
 
@@ -156,7 +156,7 @@ def main(argv):
     elif scenario == "fix_loop_varying":
         import re as _re
         m = _re.search(r"## Fix iteration (\d+)", prompt)
-        em.write("src/greet.js", f"// try {m.group(1)}\n" if m else "// buggy\n")
+        em.write("src/greet.js", f"// try {m.group(1)}\n" if m else "// buggy\n", mode="w")
         em.result(answer(summary="varying attempt", commands=[]))
     elif scenario in ("fix_loop", "fix_loop_stuck", "fix_loop_edits_test"):
         fixing = "## Fix iteration" in prompt

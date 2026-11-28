@@ -113,6 +113,9 @@ class InnerLoopTests(InnerLoopCase):
                          [[c.get("failure_evidence") for c in (i.get("verify") or {}).get("commands", [])]
                           for i in loop["iterations"]])
         self.assertEqual(len(loop["iterations"]), 3)
+        self.assertEqual([[c.get("failure_evidence") for c in (i.get("verify") or {}).get("commands", [])]
+                          for i in loop["iterations"]],
+                         [["FAIL: // buggy"], ["FAIL: // try 1"], ["FAIL: // try 2"]])
         self.assertFalse(any(w.startswith("INNER_LOOP_STUCK") for w in run["warnings"]))
 
     def test_legacy_no_progress_alias(self):
