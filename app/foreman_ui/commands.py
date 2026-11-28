@@ -20,7 +20,8 @@ TOOL_HOME = Path(__file__).resolve().parent.parent
 ROOM_PY = TOOL_HOME / "room.py"
 DEFAULT_ROOMS_DIR = TOOL_HOME.parent / "rooms"
 
-ALLOWED = frozenset({"check", "list", "status", "show", "doctor", "init", "pause", "unpause", "stop"})
+ALLOWED = frozenset({"check", "list", "status", "show", "doctor", "init", "pause", "unpause", "stop",
+                     "verify", "accept", "rework", "reject"})
 ROOM_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 TASK_ID = re.compile(r"^T-\d{4,}$")
 BRANCH = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)[A-Za-z0-9._/-]{1,100}(?<![./])$")
@@ -155,6 +156,18 @@ class Commands:
 
     def stop(self, name: str, reason: str = "") -> list[str]:
         return self._room(name, "stop") + [f"--reason={line(reason, 'reason', allow_empty=True)}"]
+
+    def verify(self, name: str, tid: str) -> list[str]:
+        return self._room(name, "verify") + [task_id(tid)]
+
+    def accept(self, name: str, tid: str, message: str) -> list[str]:
+        return self._room(name, "accept") + [task_id(tid), f"--message={line(message, 'commit message', 500)}"]
+
+    def rework(self, name: str, tid: str) -> list[str]:
+        return self._room(name, "rework") + [task_id(tid)]
+
+    def reject(self, name: str, tid: str, reason: str = "") -> list[str]:
+        return self._room(name, "reject") + [task_id(tid), f"--reason={line(reason, 'reason', allow_empty=True)}"]
 
     def dispatch(self, name: str, tid: str) -> list[str]:
         """Build argv for detached `room.py dispatch` (kept separate from synchronous ALLOWED commands)."""

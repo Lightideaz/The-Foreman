@@ -49,6 +49,12 @@ const state = {
   dispatchBusy: false,
   dispatching: null,
   settingsDirty: false,
+  review: null,
+  reviewProject: null,
+  reviewTask: null,
+  reviewFileIdx: 0,
+  reviewBusy: false,
+  reviewCmdResult: null,
 };
 
 /* ------------------------------------------------------------------ strings */
@@ -204,13 +210,14 @@ function goOffline(message) {
 
 /* ------------------------------------------------------------------ routing */
 
-const VIEWS = ["rooms", "room", "reports", "settings", "start", "guide", "about", "add"];
+const VIEWS = ["rooms", "room", "review", "reports", "settings", "start", "guide", "about", "add"];
 const ALIASES = { setup: "start" };
 
 function markNav() {
   for (const a of document.querySelectorAll(".nav a[data-view], .nav a[data-room]")) {
     const current = a.dataset.room !== undefined
-      ? state.view === "room" && a.dataset.room === state.roomView
+      ? (state.view === "room" && a.dataset.room === state.roomView)
+        || (state.view === "review" && a.dataset.room === state.reviewProject)
       : a.dataset.view === state.view;
     if (current) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -218,27 +225,43 @@ function markNav() {
 }
 
 function route() {
-  let raw = (location.hash || "#rooms").slice(1);
-  try { raw = decodeURIComponent(raw); } catch { /* keep the raw hash */ }
+  const rawHash = (location.hash || "#rooms").slice(1);
+  const rawParts = rawHash.split("/");
+  let raw = rawHash;
+  try { raw = decodeURIComponent(rawHash); } catch { /* keep the raw hash */ }
   let view = ALIASES[raw] || raw;
   state.roomView = null;
-  if (raw.startsWith("room/")) {
+  const prevReviewKey = `${state.reviewProject || ""}/${state.reviewTask || ""}`;
+  state.reviewProject = null;
+  state.reviewTask = null;
+  if (rawParts[0] === "room" && rawParts.length >= 2) {
     view = "room";
-    state.roomView = raw.slice(5);
+    try { state.roomView = decodeURIComponent(rawParts.slice(1).join("/")); } catch { state.roomView = rawParts.slice(1).join("/"); }
+  } else if (rawParts[0] === "review") {
+    view = "review";
+    try {
+      state.reviewProject = rawParts[1] ? decodeURIComponent(rawParts[1]) : null;
+      state.reviewTask = rawParts[2] ? decodeURIComponent(rawParts[2]) : null;
+    } catch {
+      state.reviewProject = rawParts[1] || null;
+      state.reviewTask = rawParts[2] || null;
+    }
   }
   if (!VIEWS.includes(view)) view = "rooms";
   const changed = state.view !== view;
+  const nextReviewKey = `${state.reviewProject || ""}/${state.reviewTask || ""}`;
   state.view = view;
   if (view !== "room") stopLivePolling(true);
   for (const v of VIEWS) $(`view-${v}`).hidden = v !== view;
   markNav();
   if (view === "room") renderRoomPage();
+  if (view === "review" && (changed || prevReviewKey !== nextReviewKey)) loadReview();
   if (view === "start" && changed) loadSetup();
   if (view === "reports" && changed) loadReport();
   if (view === "settings" && changed) loadSettings();
   if (view === "add" && (!state.wiz || state.step === 4)) resetWizard();
   placeWizard();
-  if (changed || view === "room") window.scrollTo(0, 0);
+  if (changed || view === "room" || view === "review") window.scrollTo(0, 0);
 }
 
 /* ------------------------------------------------------------------ theme */
@@ -526,6 +549,10 @@ function roomActions(row) {
   if (!s.running) actions.append(button(t("room.doctor"), runDoctor, row.name));
   actions.append(s.paused !== null ? button(t("room.unpause"), unpauseRoom, row.name) : button(t("room.pause"), pauseRoom, row.name));
   if (s.running) actions.append(button(t("room.stop"), stopRound, row.name, "danger"));
+  if (latest && latest.round > 0) {
+    actions.append(button(t("rv.open"), openReview, { room: row.name, task: latest.task },
+      latest.status === "AWAITING_REVIEW" ? "primary" : ""));
+  }
   if (latest && latest.report) actions.append(button(t("room.report"), openReport, { room: row.name, task: latest.task }));
   if (latest) actions.append(button(t("room.folder"), openFolder, { room: row.name, task: latest.task }));
   return actions;
@@ -591,6 +618,7 @@ function renderEvidenceInto(row, body, chipSlot, withRoom) {
     const warnings = l.run.warnings || [];
     if (warnings.length) parts.push(el("p", { class: "small", text: t("ev.warnings", { list: warnings.join(", ") }) }));
   }
+  if (l.round > 0) parts.push(button(t("rv.open"), openReview, { room: row.name, task: l.task }, "small"));
   if (l.report) parts.push(button(t("room.report"), openReport, { room: row.name, task: l.task }, "small"));
   body.replaceChildren(...parts);
   const v = l.run ? (l.run.verify || {}).status : null;
@@ -1132,6 +1160,7 @@ async function loadRooms() {
     renderSideRooms();
     renderRunPill();
     renderRoomPage();
+    if (state.view === "review" && !state.review) loadReview();
     if (state.view === "settings" && !state.projectSettings) loadProjectSettings();
   } catch (err) {
     if (!state.offline) $("room-list").replaceChildren(el("p", { class: "problem", text: t("home.read_failed", { error: err.message }) }));
@@ -1179,7 +1208,7 @@ function attnAction(item) {
     return el("a", { class: "attn-act", href: ACCEPTANCE_URL, target: "_blank", rel: "noopener noreferrer", text: label });
   }
   const run = {
-    report: () => openReport({ room: item.room, task: item.task }),
+    report: () => openReview({ room: item.room, task: item.task }),
     open: () => { location.hash = roomHref(item.room); },
     stop: () => copyCommand(`${roomCommand(item.room)} stop --reason="recover interrupted round"`),
     unpause: () => copyCommand(`${roomCommand(item.room)} unpause`),
@@ -1904,24 +1933,38 @@ function openPanel(title, nodes) {
   if (!panel.open) panel.showModal();
 }
 
-function ask(title, text, okLabel) {
+function ask(title, text, okLabel, opts = {}) {
   return new Promise((resolve) => {
     const dialog = $("ask");
+    const input = $("ask-reason");
     $("ask-title").textContent = title;
     $("ask-text").textContent = text;
     $("ask-ok").textContent = okLabel;
-    $("ask-reason").value = "";
+    $("ask-label").textContent = t(opts.labelKey || "dlg.reason");
+    $("ask-note").textContent = t(opts.noteKey || "dlg.reason_note");
+    input.maxLength = opts.maxlength || 300;
+    input.value = "";
     const done = (value) => {
       dialog.removeEventListener("close", onClose);
       ask.resolve = null;
+      ask.submit = null;
       if (dialog.open) dialog.close();
       resolve(value);
     };
     const onClose = () => done(null);
     ask.resolve = done;
+    ask.submit = () => {
+      const val = input.value.trim();
+      if (opts.required && !val) {
+        toast(t(opts.requiredKey || "rv.commit_required"), 4000);
+        input.focus();
+        return;
+      }
+      done(val);
+    };
     dialog.addEventListener("close", onClose);
     dialog.showModal();
-    $("ask-reason").focus();
+    input.focus();
   });
 }
 
@@ -2258,6 +2301,350 @@ async function create() {
   document.querySelector('#create-nav [data-action="to-step-3"]').hidden = true;
   await loadRooms();
   if (state.view === "start") loadSetup();   // stay on step 6 so the check results stay visible
+}
+
+/* ------------------------------------------------------------------ round review */
+
+function reviewHref(room, task) {
+  return `#review/${encodeURIComponent(room)}/${encodeURIComponent(task)}`;
+}
+
+function openReview({ room, task }) {
+  state.reviewCmdResult = null;
+  state.reviewFileIdx = 0;
+  location.hash = reviewHref(room, task);
+}
+
+function resolveReviewTarget() {
+  let project = state.reviewProject;
+  let task = state.reviewTask;
+  if (!project || !task) {
+    const candidate = project
+      ? state.rooms.find((r) => r.name === project && !r.error)
+      : state.rooms.find((r) => !r.error && r.latest && r.latest.round > 0);
+    if (candidate && candidate.latest) {
+      project = project || candidate.name;
+      task = task || candidate.latest.task;
+    }
+  }
+  return { project, task };
+}
+
+async function loadReview() {
+  if (state.view !== "review") return;
+  const { project, task } = resolveReviewTarget();
+  if (!project || !task) {
+    state.review = null;
+    $("rv-title").textContent = t("rv.eyebrow");
+    $("rv-sub").textContent = "";
+    $("rv-status-chip").replaceChildren();
+    $("rv-back-room").href = "#rooms";
+    $("rv-content").hidden = true;
+    $("rv-empty").hidden = false;
+    $("rv-empty-text").textContent = t(state.roomsLoaded ? "rv.missing" : "rv.loading");
+    return;
+  }
+  state.reviewProject = project;
+  state.reviewTask = task;
+  $("rv-back-room").href = roomHref(project);
+  $("rv-title").textContent = `${project} • ${task}`;
+  $("rv-empty").hidden = false;
+  $("rv-content").hidden = true;
+  $("rv-empty-text").textContent = t("rv.loading");
+  try {
+    const data = await api(`/api/review?project=${encodeURIComponent(project)}&task=${encodeURIComponent(task)}`);
+    if (state.view !== "review" || state.reviewProject !== project || state.reviewTask !== task) return;
+    state.review = data;
+    const files = (data.diff && data.diff.files) || [];
+    if (state.reviewFileIdx >= files.length) state.reviewFileIdx = 0;
+    renderReview();
+  } catch (err) {
+    if (state.view !== "review") return;
+    state.review = null;
+    $("rv-empty").hidden = false;
+    $("rv-content").hidden = true;
+    $("rv-empty-text").textContent = err.message;
+  }
+}
+
+function renderReviewBrief(container, text) {
+  if (!text || !text.trim()) {
+    container.replaceChildren(el("p", { class: "muted", text: t("rv.no_brief") }));
+    return;
+  }
+  const nodes = [];
+  let para = [];
+  let listTag = null;
+  let listItems = [];
+  let inCode = false;
+  let codeLines = [];
+
+  const flushPara = () => {
+    if (!para.length) return;
+    nodes.push(el("p", { class: "rv-brief-p", dir: "auto", text: para.join("\n") }));
+    para = [];
+  };
+  const flushList = () => {
+    if (!listItems.length) return;
+    nodes.push(el(listTag, { class: "rv-brief-list" }, listItems.map((item) => el("li", { dir: "auto", text: item }))));
+    listTag = null;
+    listItems = [];
+  };
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (rawLine.trim().startsWith("```")) {
+      flushPara();
+      flushList();
+      if (inCode) {
+        nodes.push(el("pre", { class: "code ltr", text: codeLines.join("\n") }));
+        inCode = false;
+        codeLines = [];
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) {
+      codeLines.push(rawLine);
+      continue;
+    }
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flushPara();
+      flushList();
+      continue;
+    }
+    const hMatch = /^(#{1,4})\s+(.*)$/.exec(trimmed);
+    if (hMatch) {
+      flushPara();
+      flushList();
+      nodes.push(el(hMatch[1].length <= 2 ? "h3" : "h4", { class: "rv-brief-h", dir: "auto", text: hMatch[2].trim() }));
+      continue;
+    }
+    const ulMatch = /^\s*[-*]\s+(.*)$/.exec(rawLine);
+    if (ulMatch) {
+      flushPara();
+      if (listTag !== "ul") flushList();
+      listTag = "ul";
+      listItems.push(ulMatch[1].trim());
+      continue;
+    }
+    const olMatch = /^\s*\d+\.\s+(.*)$/.exec(rawLine);
+    if (olMatch) {
+      flushPara();
+      if (listTag !== "ol") flushList();
+      listTag = "ol";
+      listItems.push(olMatch[1].trim());
+      continue;
+    }
+    flushList();
+    para.push(trimmed);
+  }
+  if (inCode && codeLines.length) {
+    nodes.push(el("pre", { class: "code ltr", text: codeLines.join("\n") }));
+  }
+  flushPara();
+  flushList();
+  container.replaceChildren(...(nodes.length ? nodes : [el("p", { class: "muted", text: t("rv.no_brief") })]));
+}
+
+const FILE_STATUS_TONE = { A: "good", D: "crit", R: "info", C: "info", M: "warn" };
+
+function renderReviewDiff(r) {
+  const diff = r.diff || { files: [], truncated: false, total_added: 0, total_removed: 0 };
+  const files = diff.files || [];
+  $("rv-diff-stats").textContent = t("rv.files_summary", {
+    count: files.length,
+    added: diff.total_added || 0,
+    removed: diff.total_removed || 0,
+  });
+  $("rv-truncated-banner").hidden = !diff.truncated;
+
+  const filesEl = $("rv-files");
+  const diffEl = $("rv-diff");
+  if (!files.length) {
+    filesEl.replaceChildren();
+    diffEl.replaceChildren(el("p", { class: "muted rv-diff-empty", text: t("rv.no_diff") }));
+    return;
+  }
+
+  if (state.reviewFileIdx < 0 || state.reviewFileIdx >= files.length) state.reviewFileIdx = 0;
+
+  filesEl.replaceChildren(...files.map((f, idx) => {
+    const status = (f.status || "M")[0];
+    const tone = FILE_STATUS_TONE[status] || "neutral";
+    const statText = f.binary ? "bin" : `+${f.added || 0} -${f.removed || 0}`;
+    return el("button", {
+      type: "button",
+      class: `rv-file${idx === state.reviewFileIdx ? " active" : ""}`,
+      "aria-current": idx === state.reviewFileIdx ? "true" : null,
+      onclick: () => {
+        state.reviewFileIdx = idx;
+        renderReviewDiff(r);
+      },
+    },
+      el("span", { class: `rv-file-badge ${tone}`, text: status }),
+      el("span", { class: "rv-file-main" },
+        el("span", { class: "rv-file-path ltr", text: f.path }),
+        f.old_path ? el("span", { class: "rv-file-old ltr", text: t("rv.renamed_from", { old: f.old_path }) }) : null),
+      el("span", { class: "rv-file-stat ltr", text: statText }));
+  }));
+
+  const sel = files[state.reviewFileIdx];
+  const head = el("div", { class: "rv-diff-head" },
+    el("span", { class: "rv-file-path ltr", text: sel.old_path ? `${sel.old_path} -> ${sel.path}` : sel.path }),
+    el("span", { class: "rv-file-stat ltr", text: sel.binary ? "bin" : `+${sel.added || 0} -${sel.removed || 0}` }));
+
+  let body;
+  if (sel.binary) {
+    body = el("p", { class: "muted rv-diff-empty", text: t("rv.binary") });
+  } else if (!sel.hunks || !sel.hunks.length) {
+    body = el("p", { class: "muted rv-diff-empty", text: t("rv.no_hunks") });
+  } else {
+    body = el("div", { class: "rv-diff-body ltr" }, sel.hunks.map((h) => el("div", { class: "rv-hunk" },
+      el("div", { class: "rv-hunk-head", text: h.header || "" }),
+      el("div", { class: "rv-hunk-lines" }, (h.lines || []).map((ln) => {
+        const cls = ln.startsWith("+") ? "rv-add"
+          : ln.startsWith("-") ? "rv-del"
+          : ln.startsWith("\\") ? "rv-meta"
+          : "rv-ctx";
+        return el("div", { class: `rv-line ${cls}`, text: ln });
+      })))));
+  }
+  diffEl.replaceChildren(head, body);
+}
+
+function renderReviewCmdOutput() {
+  const box = $("rv-cmd-output");
+  const res = state.reviewCmdResult;
+  if (!res) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const nodes = [
+    el("div", {
+      class: `banner ${res.code === 0 ? "good" : "crit"}`,
+      text: t(res.code === 0 ? "rv.cmd_ok" : "rv.cmd_fail", { cmd: res.cmd, code: res.code }),
+    }),
+    ...outputBlock(res.code, res.output, res.error),
+  ];
+  box.replaceChildren(...nodes);
+  box.hidden = false;
+}
+
+function renderReview() {
+  const r = state.review;
+  if (!r) return;
+  $("rv-empty").hidden = true;
+  $("rv-content").hidden = false;
+  $("rv-title").textContent = `${r.project} • ${r.task}${r.title ? ` • ${r.title}` : ""}`;
+  $("rv-sub").textContent = [r.branch, r.base_branch ? `${r.base_branch}...${r.branch || ""}` : null,
+    r.head ? r.head.slice(0, 7) : null].filter(Boolean).join(" · ");
+  $("rv-back-room").href = roomHref(r.project);
+
+  const statusTone = r.status === "ACCEPTED" ? "good" : r.status === "REJECTED" ? "crit"
+    : r.status === "AWAITING_REVIEW" ? "warn" : "neutral";
+  $("rv-status-chip").replaceChildren(chip(taskStatus(r.status || ""), statusTone));
+
+  const metaChips = [chip(t("rv.round_meta", { round: r.round || 0 }), "neutral")];
+  if (r.verdict) {
+    const vTone = r.verdict === "READY_FOR_REVIEW" ? "good" : "warn";
+    metaChips.push(chip(t("rv.verdict", { verdict: r.verdict }), vTone));
+  }
+  const verify = r.verify || {};
+  const vStatus = verify.status || "NOT_RUN";
+  const vTone = vStatus === "PASSED" ? "good" : vStatus === "FAILED" ? "crit"
+    : vStatus === "AWAITING_ROOM_RUN" ? "warn" : "neutral";
+  metaChips.push(chip(t("rv.verify_status", { status: vStatus }), vTone));
+  $("rv-meta-chips").replaceChildren(...metaChips);
+
+  const warnings = r.warnings || [];
+  $("rv-warnings").replaceChildren(...(warnings.length
+    ? [el("div", { class: "banner warn", text: t("rv.warnings_label", { list: warnings.join(", ") }) })]
+    : []));
+
+  const cmds = verify.commands || [];
+  $("rv-verify-box").replaceChildren(el("div", { class: "ev-cmds ltr" }, cmds.length ? cmds.map((c) => {
+    const [text, tone] = exitText(c);
+    return kv(c.command, text, tone);
+  }) : el("span", { class: "muted small", text: t("ev.no_verify") })));
+
+  renderReviewBrief($("rv-brief"), r.review_md);
+  renderReviewDiff(r);
+
+  const busy = state.reviewBusy;
+  const canDecide = Boolean(r.can_decide);
+  $("rv-rework-text").placeholder = t("rv.rework_ph");
+  $("rv-rework-text").disabled = !canDecide || busy;
+  $("rv-verify-btn").disabled = busy || !(r.round > 0);
+  $("rv-accept-btn").disabled = busy || !r.can_accept;
+  $("rv-rework-btn").disabled = busy || !canDecide;
+  $("rv-reject-btn").disabled = busy || !canDecide;
+
+  $("rv-accept-hint").textContent = !canDecide
+    ? t("rv.not_awaiting", { status: taskStatus(r.status || "") })
+    : r.can_accept ? t("rv.accept_ready_hint") : t("rv.accept_gate_hint");
+
+  renderReviewCmdOutput();
+}
+
+async function runReviewAction(cmdName, endpoint, body, afterOk) {
+  if (state.reviewBusy || !state.review) return;
+  state.reviewBusy = true;
+  renderReview();
+  toast(t("rv.cmd_running", { cmd: cmdName }), 3000);
+  try {
+    const res = await api(endpoint, body);
+    state.reviewCmdResult = { cmd: cmdName, code: res.code ?? 0, output: res.output || "", error: res.error || "" };
+    if ((res.code ?? 0) === 0 && afterOk) afterOk();
+  } catch (err) {
+    state.reviewCmdResult = { cmd: cmdName, code: 1, output: "", error: err.message };
+  } finally {
+    state.reviewBusy = false;
+  }
+  await loadReview();
+  loadRooms();
+}
+
+function reviewVerify() {
+  const r = state.review;
+  if (!r) return;
+  runReviewAction("verify", "/api/review/verify", { project: r.project, task: r.task });
+}
+
+async function reviewAccept() {
+  const r = state.review;
+  if (!r || !r.can_accept) return;
+  const msg = await ask(
+    t("rv.commit_title", { task: r.task }),
+    t("rv.commit_text", { branch: r.branch || "", base: r.base_branch || "" }),
+    t("rv.btn_accept"),
+    { labelKey: "rv.commit_label", noteKey: "rv.commit_note", required: true, requiredKey: "rv.commit_required", maxlength: 500 },
+  );
+  if (msg === null) return;
+  await runReviewAction("accept", "/api/review/accept", { project: r.project, task: r.task, message: msg });
+}
+
+function reviewRework() {
+  const r = state.review;
+  if (!r || !r.can_decide) return;
+  const feedback = $("rv-rework-text").value;
+  runReviewAction("rework", "/api/review/rework", { project: r.project, task: r.task, feedback }, () => {
+    $("rv-rework-text").value = "";
+  });
+}
+
+async function reviewReject() {
+  const r = state.review;
+  if (!r || !r.can_decide) return;
+  const reason = await ask(
+    t("rv.reject_title", { task: r.task }),
+    t("rv.reject_text", { task: r.task }),
+    t("rv.btn_reject"),
+  );
+  if (reason === null) return;
+  await runReviewAction("reject", "/api/review/reject", { project: r.project, task: r.task, reason });
 }
 
 /* ------------------------------------------------------------------ settings & updates */
@@ -2812,8 +3199,12 @@ const ACTIONS = {
   "copy-instructions": () => copyInstructions($("agent-room").value || (state.rooms.find((r) => !r.error) || {}).name),
   "copy-new-instructions": () => copyInstructions(state.wiz && state.wiz.name),
   "close-panel": () => $("panel").close(),
-  "ask-ok": () => ask.resolve && ask.resolve($("ask-reason").value.trim()),
+  "ask-ok": () => (ask.submit ? ask.submit() : ask.resolve && ask.resolve($("ask-reason").value.trim())),
   "ask-cancel": () => ask.resolve && ask.resolve(null),
+  "rv-verify": () => reviewVerify(),
+  "rv-accept": () => reviewAccept(),
+  "rv-rework": () => reviewRework(),
+  "rv-reject": () => reviewReject(),
   browse,
   detect,
   "to-step-1": () => showStep(1),
@@ -2837,7 +3228,10 @@ document.addEventListener("click", (event) => {
 
 $("folder").addEventListener("keydown", (event) => { if (event.key === "Enter") detect(); });
 $("ask-reason").addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && ask.resolve) ask.resolve($("ask-reason").value.trim());
+  if (event.key === "Enter") {
+    if (ask.submit) ask.submit();
+    else if (ask.resolve) ask.resolve($("ask-reason").value.trim());
+  }
 });
 $("wizard-done").addEventListener("click", (event) => {
   if (state.view === "start") { event.preventDefault(); loadSetup("advance"); }

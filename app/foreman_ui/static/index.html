@@ -217,6 +217,74 @@
   </div>
 </main>
 
+<!-- ------------------------------------------------------------ Review -->
+<main id="view-review" class="view" hidden>
+  <header class="page-head">
+    <div class="room-title">
+      <span class="tile big" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"></path><rect x="9" y="3" width="6" height="4" rx="1"></rect><path d="m9 14 2 2 4-4"></path></svg></span>
+      <div>
+        <p class="eyebrow mono" data-t="rv.eyebrow"></p>
+        <h1 id="rv-title"></h1>
+        <p class="sub mono ltr" id="rv-sub"></p>
+      </div>
+    </div>
+    <div class="head-actions">
+      <span id="rv-status-chip"></span>
+      <a class="btn ghost" id="rv-back-room" href="#rooms" data-t="rv.back_room"></a>
+    </div>
+  </header>
+
+  <div id="rv-empty" class="panel" hidden>
+    <div class="empty-state">
+      <span id="rv-empty-text"></span>
+      <a class="btn" href="#rooms" data-t="page.back_home"></a>
+    </div>
+  </div>
+
+  <div id="rv-content" hidden>
+    <section class="panel" aria-labelledby="rv-brief-title">
+      <div class="panel-head">
+        <h2 id="rv-brief-title" data-t="rv.brief_title"></h2>
+        <div class="chips" id="rv-meta-chips"></div>
+      </div>
+      <div id="rv-warnings" class="rows"></div>
+      <div id="rv-verify-box" class="rv-verify-box"></div>
+      <div id="rv-brief" class="rv-brief"></div>
+    </section>
+
+    <section class="panel rv-diff-panel" aria-labelledby="rv-diff-title">
+      <div class="panel-head">
+        <h2 id="rv-diff-title" data-t="rv.diff_title"></h2>
+        <span class="muted small mono ltr" id="rv-diff-stats"></span>
+      </div>
+      <div id="rv-truncated-banner" class="banner warn" hidden data-t="rv.truncated_banner"></div>
+      <div class="rv-split">
+        <aside class="rv-files" id="rv-files" data-t-aria="rv.files_aria"></aside>
+        <div class="rv-diff" id="rv-diff"></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="rv-decide-title">
+      <div class="panel-head">
+        <h2 id="rv-decide-title" data-t="rv.decide_title"></h2>
+        <span class="muted small" id="rv-accept-hint"></span>
+      </div>
+      <label class="field" for="rv-rework-text">
+        <span data-t="rv.rework_label"></span>
+        <textarea id="rv-rework-text" class="input ps-textarea" rows="3"></textarea>
+        <small class="muted" data-t="rv.rework_hint"></small>
+      </label>
+      <div class="actions rv-actions">
+        <button type="button" class="btn" id="rv-verify-btn" data-action="rv-verify" data-t="rv.btn_verify"></button>
+        <button type="button" class="btn primary" id="rv-accept-btn" data-action="rv-accept" data-t="rv.btn_accept"></button>
+        <button type="button" class="btn" id="rv-rework-btn" data-action="rv-rework" data-t="rv.btn_rework"></button>
+        <button type="button" class="btn danger" id="rv-reject-btn" data-action="rv-reject" data-t="rv.btn_reject"></button>
+      </div>
+      <div id="rv-cmd-output" class="rows" hidden></div>
+    </section>
+  </div>
+</main>
+
 <!-- ------------------------------------------------------------ Reports -->
 <main id="view-reports" class="view" hidden>
   <header class="page-head">
@@ -741,7 +809,7 @@
   <div class="ask-form">
     <h2 id="ask-title"></h2>
     <p id="ask-text" class="muted small"></p>
-    <label class="field"><span><span data-t="dlg.reason"></span> <span class="muted small" data-t="dlg.reason_note"></span></span><input id="ask-reason" class="input" type="text" maxlength="300" autocomplete="off"></label>
+    <label class="field"><span><span id="ask-label" data-t="dlg.reason"></span> <span id="ask-note" class="muted small" data-t="dlg.reason_note"></span></span><input id="ask-reason" class="input" type="text" maxlength="500" autocomplete="off"></label>
     <div class="wizard-nav"><button type="button" class="btn ghost" data-action="ask-cancel" data-t="dlg.cancel"></button><button type="button" class="btn primary" id="ask-ok" data-action="ask-ok" data-t="dlg.ok"></button></div>
   </div>
 </dialog>

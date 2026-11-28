@@ -26,7 +26,7 @@ os.environ.setdefault("GIT_CONFIG_VALUE_0", "*")
 from connect_room import __version__, config, lock, proc, roomtoml_edit
 from connect_room.errors import RoomError
 
-from . import attention, live, model_suggest, notify, reports, settings_store, setup, stacks, starter, token_economizer, usage_meter
+from . import attention, live, model_suggest, notify, reports, review_view, settings_store, setup, stacks, starter, token_economizer, usage_meter
 from .commands import (DEFAULT_ROOMS_DIR, ROOM_NAME, TOOL_HOME, Commands, InvalidInput, agy_models,
                        console_python, line, repo_paths, run, start_detached, suggest_room_name, task_id)
 
@@ -951,6 +951,75 @@ class Handler(BaseHTTPRequestHandler):
             "settings": _project_settings_view(cfg),
         }
 
+    def api_review(self, query: dict, body: dict) -> dict:
+        name = (query.get("project") or [""])[0]
+        raw_tid = (query.get("task") or [""])[0]
+        room_dir = self._project_dir_checked(name)
+        tid, _, _ = self._task_dir_checked(room_dir, raw_tid)
+        try:
+            return review_view.review_data(room_dir, tid)
+        except RoomError as exc:
+            raise InvalidInput(str(exc)) from None
+
+    def api_review_verify(self, query: dict, body: dict) -> dict:
+        name = body.get("project") if "project" in body else body.get("room", "")
+        room_dir = self._project_dir_checked(name)
+        tid, _, _ = self._task_dir_checked(room_dir, body.get("task"))
+        argv = self.server.commands.verify(room_dir.name, tid)
+        code, out, err = run(argv, timeout=300)
+        return {"code": code, "output": out.strip(), "error": err.strip()}
+
+    def api_review_accept(self, query: dict, body: dict) -> dict:
+        name = body.get("project") if "project" in body else body.get("room", "")
+        room_dir = self._project_dir_checked(name)
+        tid, _, _ = self._task_dir_checked(room_dir, body.get("task"))
+        argv = self.server.commands.accept(room_dir.name, tid, body.get("message"))
+        return self._simple(argv)
+
+    def api_review_rework(self, query: dict, body: dict) -> dict:
+        name = body.get("project") if "project" in body else body.get("room", "")
+        room_dir = self._project_dir_checked(name)
+        tid, tdir, _ = self._task_dir_checked(room_dir, body.get("task"))
+        raw_feedback = body.get("feedback", "")
+        if raw_feedback is None:
+            raw_feedback = ""
+        if not isinstance(raw_feedback, str):
+            raise InvalidInput("feedback must be text")
+        if "\x00" in raw_feedback or len(raw_feedback) > 32768:
+            raise InvalidInput("feedback must be at most 32768 characters")
+        feedback_text = raw_feedback.strip()
+        argv = self.server.commands.rework(room_dir.name, tid)
+        res = self._simple(argv)
+        if res["code"] == 0 and feedback_text:
+            try:
+                tstate = json.loads((tdir / "task-state.json").read_text(encoding="utf-8-sig"))
+                nxt = int(tstate.get("rounds", 0)) + 1
+                fb_path = tdir / "rounds" / str(nxt) / "feedback.md"
+                if inside(fb_path, room_dir) and fb_path.is_file():
+                    existing = fb_path.read_text(encoding="utf-8-sig")
+                    if existing.startswith("## Manager notes"):
+                        rest = existing[len("## Manager notes"):].lstrip("\r\n")
+                        new_content = f"## Manager notes\n\n{feedback_text}\n"
+                        if rest:
+                            new_content += f"\n{rest}"
+                    else:
+                        new_content = f"## Manager notes\n\n{feedback_text}\n\n{existing}"
+                    fb_path.write_text(new_content, encoding="utf-8")
+                    res["feedback_path"] = str(fb_path)
+            except (OSError, ValueError, TypeError):
+                pass
+        return res
+
+    def api_review_reject(self, query: dict, body: dict) -> dict:
+        name = body.get("project") if "project" in body else body.get("room", "")
+        room_dir = self._project_dir_checked(name)
+        tid, _, _ = self._task_dir_checked(room_dir, body.get("task"))
+        raw_reason = body.get("reason", "")
+        if raw_reason is None:
+            raw_reason = ""
+        argv = self.server.commands.reject(room_dir.name, tid, raw_reason)
+        return self._simple(argv)
+
     def api_heartbeat(self, query: dict, body: dict) -> dict:
         return {"ok": True}
 
@@ -989,6 +1058,11 @@ ROUTES = {
     ("POST", "/api/dispatch"): Handler.api_dispatch,
     ("GET", "/api/project-settings"): Handler.api_project_settings_get,
     ("PUT", "/api/project-settings"): Handler.api_project_settings_put,
+    ("GET", "/api/review"): Handler.api_review,
+    ("POST", "/api/review/verify"): Handler.api_review_verify,
+    ("POST", "/api/review/accept"): Handler.api_review_accept,
+    ("POST", "/api/review/rework"): Handler.api_review_rework,
+    ("POST", "/api/review/reject"): Handler.api_review_reject,
     ("POST", "/api/heartbeat"): Handler.api_heartbeat,
     ("POST", "/api/quit"): Handler.api_quit,
 }
