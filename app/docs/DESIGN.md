@@ -469,7 +469,7 @@ Environment and timeout failures are never re-run. The verify block (and each `v
 - **Warnings affect the verdict:** `FAN_OUT_USED`, `AGENT_ERROR`, `AGENT_SETTINGS_REJECTED`, `DENIED_BY_RULE`, `CLAIM_MISMATCH`, `AGENT_COMMITTED`, `NO_SCOPE`, `SCOPE_VIOLATION`, `PROTECTED_PATH`, `SENSITIVE_FILES`, `SNAPSHOT_FAILED`, `VERIFY_SKIPPED`, `RECOVERED`, `ROOM_ERROR`.
 - **`CLAIM_MISMATCH`** means Gemini says a command passed, but the activity log shows it was not run, was refused, or exited non-zero.
 - **`REQUIREMENT_MAP_GAPS`** (warning): the requirement map is incomplete or names files or tests the diff does not contain.
-- **`CONTAINER_VERIFY_FAILED`**, **`TESTS_CHANGED_IN_LOOP`** (warnings): see §15.9.
+- **`CONTAINER_VERIFY_FAILED`**, **`TESTS_CHANGED_IN_LOOP`**, **`INNER_LOOP_STUCK`** (warnings): see §15.9.
 - **`FLAKY_VERIFY`** (warning): a verify command passed only on a re-run.
 - **`QUOTA_EXHAUSTED`** (warning): the final attempt ended on a quota or rate-limit message.
 - **Notices are information only** and do not affect the verdict:
@@ -765,7 +765,7 @@ after step 15 of dispatch (§8), when inner_loop > 0:
    any environment or timeout class    → stopped_because = "environment"   (code cannot fix it)
    k == N                              → stopped_because = "max_iterations"
    budget spent                        → stopped_because = "budget"
-   same failure signature as k-1       → stopped_because = "no_progress"
+   same failure signature as k-1       → stopped_because = "stuck"
    k += 1
    prompt = failing commands + failure excerpts (classify.failure_excerpt, ≤ 80 lines each,
             ≤ 6,000 characters in all), fenced and labelled as test output, plus:
@@ -798,12 +798,12 @@ Assets: the user's Windows account and files (credentials, SSH keys, browser dat
 | T6 | Resource abuse (fork bomb, mining, disk fill) | pids, memory and CPU limits, tmpfs, per-command timeout, total budget | The machine can be slow during a loop |
 | T7 | Prompt injection through test output fed back to the executor | Excerpts trimmed, fenced and labelled as data; the executor's permissions do not change, so injected text can only make it do what it could already do | A wasted iteration; the manager reviews the final diff |
 | T8 | The executor games the tests (skips, deletes or weakens them) | Prompt rule; `TESTS_CHANGED_IN_LOOP`; review-brief risk hunks; per-iteration diffs | Subtle weakening still needs the manager's review |
-| T9 | Quota or time runaway | N ≤ 5, time budget, stop on environment class, stop on no progress | Up to N extra executor runs per round (the executor's quota) |
+| T9 | Quota or time runaway | N ≤ 5, time budget, stop on environment class, stop on stuck | Up to N extra executor runs per round (the executor's quota) |
 | T10 | Supply chain of the images | Images pinned by digest; `--pull never` in the loop; doctor warns on tags | A pinned image the user chose can still be malicious |
 | T11 | Dependency install scripts | Run only by `container prepare`, user-triggered, on the base branch's reviewed lockfile, in a container | Same trust as a developer installing dependencies |
 
 ### 15.7 Records (additive)
-`run.json` gains `inner_loop` (null when the room has no loop): `{max, budget_minutes, container: {image, network: "none"|"internal", image_pinned}, iterations: [{k, verify: {status, head, failure_class, failure_classes, commands}, agent: null for k = 0, else {run_status, exit_code, conversation_id, result_status, agent_status, duration_s, usage, summary}, snapshot_sha, files, warnings}], stopped_because: passed|environment|max_iterations|budget|no_progress|stopped|agent|checks|not_eligible, not_eligible_because?, final: {status, head, failure_class}}`. `verify.container` repeats `final`; `verify.status` and `verify.source` keep their meaning (host evidence).
+`run.json` gains `inner_loop` (null when the room has no loop): `{max, budget_minutes, container: {image, network: "none"|"internal", image_pinned}, iterations: [{k, verify: {status, head, failure_class, failure_classes, commands}, agent: null for k = 0, else {run_status, exit_code, conversation_id, result_status, agent_status, duration_s, usage, summary}, snapshot_sha, files, warnings}], stopped_because: passed|environment|max_iterations|budget|stuck|stopped|agent|checks|not_eligible (no_progress accepted as legacy alias), not_eligible_because?, final: {status, head, failure_class}}`. `verify.container` repeats `final`; `verify.status` and `verify.source` keep their meaning (host evidence).
 
 ### 15.8 Decisions (conservative defaults, 2026-11-22)
 1. **Accept gate unchanged.** A container pass is recorded as `verify.container` and in the review brief, but the gate still needs a host pass of the branch head (`verify T` or `room_run = "after_round"`). The host run happens after the loop, so it checks the final head.
@@ -818,7 +818,7 @@ Assets: the user's Windows account and files (credentials, SSH keys, browser dat
 - A missing image, a service that does not start or an engine error (exit 125) is class `environment`, so the loop stops without spending a fix.
 - `innerloop.py` runs the loop; each fix iteration continues the conversation with the same model, effort, settings and sandbox. Its snapshot is `room(T): round n fix k - <title>`.
 - After a loop with fixes, the round's `result.json`, `report.md`, `activity` and claim check come from the **last** iteration; every iteration's stream stays in `rounds/<n>/inner/<k>/`. `git.files`, totals and the scope and protected-path checks are recomputed for the whole round.
-- New warnings: `CONTAINER_VERIFY_FAILED` (the loop ended without a container pass), `TESTS_CHANGED_IN_LOOP`. Events: `inner_loop_verify`, `inner_loop_fix`.
+- New warnings: `CONTAINER_VERIFY_FAILED` (the loop ended without a container pass), `TESTS_CHANGED_IN_LOOP`, `INNER_LOOP_STUCK` (the loop stopped with no progress; repeated failure line). Events: `inner_loop_verify`, `inner_loop_fix`.
 - `doctor` warns on an unpinned image and fails when the engine is missing.
 
 ---
@@ -974,7 +974,7 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `stuck_watch` | `{median_s, samples, threshold_s, flagged_at_s}` | §8 likely stuck |
 | `tools` | `{mode, enforcement, denied_patterns, offered, denied_offered[], used[], used_denied[]}` | §6 denied tools |
 | `requirement_map` | `{ids, rows: [{id, files, tests, check}], gaps}` \| null | §7 |
-| new warnings | | `FAN_OUT_USED`, `DENIED_TOOL_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS`, `ELIDED_CODE` |
+| new warnings | | `FAN_OUT_USED`, `DENIED_TOOL_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS`, `ELIDED_CODE`, `INNER_LOOP_STUCK` |
 | `warnings` (`ELIDED_CODE`) | string | `ELIDED_CODE (file:line, …)` listing up to 10 entries when added lines contain placeholders instead of code |
 | new notices | | `LIKELY_STUCK (…)`, `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)` |
 

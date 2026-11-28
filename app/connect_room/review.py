@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import gitops, render, store
+from . import gitops, innerloop, render, store
 
 WARNING_TEXT = {
     "AGENT_ERROR": "the executor reported an error or no result",
@@ -33,6 +33,7 @@ WARNING_TEXT = {
     "TESTS_CHANGED_IN_LOOP": "a fix iteration changed a test file: check it did not weaken the test",
     "REQUIREMENT_MAP_GAPS": "the requirement map is incomplete or names tests the diff does not contain",
     "ELIDED_CODE": "placeholder text was written instead of code",
+    "INNER_LOOP_STUCK": "the loop stopped because consecutive fix iterations failed with the same line",
 }
 
 # Generic risk signals in added lines (no project specifics: the tool is project-neutral).
@@ -147,7 +148,8 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
     if loop:
         fixes = [i for i in loop.get("iterations") or [] if i.get("k")]
         final = loop.get("final") or {}
-        lines += [f"- Inner loop: {len(fixes)} fix iteration(s), stopped: **{loop.get('stopped_because')}**"
+        stopped = innerloop.stopped_because(loop)
+        lines += [f"- Inner loop: {len(fixes)} fix iteration(s), stopped: **{stopped}**"
                   + (f", container verify {final.get('status')}" if final else "")
                   + (f" ({final['failure_class']})" if final.get("failure_class") else ""), ""]
         for it in fixes:

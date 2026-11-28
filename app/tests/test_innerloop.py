@@ -1,11 +1,16 @@
 """Executor inner loop (DESIGN.md §15) against the fake agent and a fake container engine."""
 import json
+import os
 import unittest
 from pathlib import Path
 
+os.environ.setdefault("GIT_CONFIG_COUNT", "1")
+os.environ.setdefault("GIT_CONFIG_KEY_0", "safe.directory")
+os.environ.setdefault("GIT_CONFIG_VALUE_0", "*")
+
 from helpers import PY, TOOL_HOME, RoomCase, git, q, read_run
 
-from connect_room import config, container
+from connect_room import config, container, innerloop, review
 from connect_room.errors import ConfigError
 
 FAKE_DOCKER = TOOL_HOME / "tests" / "fake_docker.py"
@@ -83,12 +88,38 @@ class InnerLoopTests(InnerLoopCase):
         self.assertTrue(all(c[1:3] == ["-a", "-"] for c in cps))
         self.assertEqual(len([c for c in self.calls() if c[0] == "rm"]), len(creates))  # every container removed
 
-    def test_no_progress_stops_the_loop(self):
-        _, run, _ = self.run_loop("fix_loop_stuck")
+    def test_stuck_stops_the_loop(self):
+        tid, run, out = self.run_loop("fix_loop_stuck")
         loop = run["inner_loop"]
-        self.assertIn(loop["stopped_because"], ("no_progress", "max_iterations"))
+        self.assertEqual(loop["stopped_because"], "stuck")
         self.assertIn("CONTAINER_VERIFY_FAILED", run["warnings"])
+        self.assertIn("INNER_LOOP_STUCK (FAIL greet: expected fixed)", run["warnings"])
+        self.assertIn("INNER_LOOP_STUCK", out)
+        brief = (self.room / "tasks" / tid / "rounds" / "1" / "review.md").read_text(encoding="utf-8")
+        self.assertIn("INNER_LOOP_STUCK", brief)
         self.assertEqual(run["verdict_hint"], "NEEDS_ATTENTION")
+
+    def test_different_failure_lines_do_not_stop_the_loop(self):
+        diff_check = (f'"{PY}" -c "import sys; t=open(\'src/greet.js\').read(); '
+                      f'print(\'FAIL 1: initial\') if \'buggy\' in t else print(\'FAIL 2: retry\'); sys.exit(1)"')
+        tid = self.new_task(verify=[diff_check])
+        code, out, err = self.dispatch(tid, "fix_loop_stuck", FAKE_DOCKER_STATE=self.docker_state,
+                                       FAKE_AGENT_STATE_DIR=self.root / "agent-state")
+        self.assertEqual(code, 0, f"{out}\n{err}")
+        run = read_run(self.room, tid)
+        loop = run["inner_loop"]
+        self.assertEqual(loop["stopped_because"], "max_iterations")
+        self.assertEqual(len(loop["iterations"]), 3)
+        self.assertFalse(any(w.startswith("INNER_LOOP_STUCK") for w in run["warnings"]))
+
+    def test_legacy_no_progress_alias(self):
+        self.assertEqual(innerloop.stopped_because({"stopped_because": "no_progress"}), "stuck")
+        self.assertEqual(innerloop.stopped_because("no_progress"), "stuck")
+        self.assertEqual(innerloop.stopped_because({"stopped_because": "stuck"}), "stuck")
+        run = {"inner_loop": {"stopped_because": "no_progress", "iterations": [{"k": 1, "files": []}]},
+               "git": {}, "verify": {}, "agent": {}, "warnings": []}
+        brief = review.build("T-0001", 1, "Title", "Body", run, self.repo, [])
+        self.assertIn("stopped: **stuck**", brief)
 
     def test_editing_tests_in_a_fix_is_flagged(self):
         _, run, _ = self.run_loop("fix_loop_edits_test")

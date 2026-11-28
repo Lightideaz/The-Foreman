@@ -17,8 +17,16 @@ BLOCKING = ("SCOPE_VIOLATION", "PROTECTED_PATH", "SENSITIVE_FILES", "AGENT_COMMI
 EXCERPT_LINES = 80
 EXCERPT_TOTAL = 6000
 MIN_SECONDS_FOR_A_FIX = 120
+STUCK = "stuck"
+VERDICT_STUCK = "STUCK"
 
 Launcher = Callable[[str, "str | None", float, object, object], "tuple[int, bool]"]
+
+
+def stopped_because(inner_or_val: dict | str | None) -> str | None:
+    """Outcome of an inner loop, normalizing legacy 'no_progress' to 'stuck'."""
+    val = inner_or_val.get("stopped_because") if isinstance(inner_or_val, dict) else inner_or_val
+    return "stuck" if val == "no_progress" else val
 
 
 def fix_prompt(tid: str, n: int, k: int, max_k: int, verify_cmds: list[str], failing: list[dict],
@@ -91,12 +99,22 @@ def run(room, c: dict, launch: Launcher, conversation: str | None, start_warning
         elif deadline - time.monotonic() < MIN_SECONDS_FOR_A_FIX:
             stop = "budget"
         elif previous_sig is not None and _signature(result) == previous_sig:
-            stop = "no_progress"
+            stop = "stuck"
         elif marker.exists():
             stop = "stopped"
         if stop:
             record["stopped_because"] = stop
             record["final"] = {"status": result["status"], "head": head, "failure_class": result["failure_class"]}
+            if stop == "stuck":
+                failing = [r for r in result["commands"] if r["room_exit_code"] != 0 or r["timed_out"]]
+                repeated = (failing[0].get("failure_evidence") if failing else None) or ""
+                warn = f"INNER_LOOP_STUCK ({repeated})" if repeated else "INNER_LOOP_STUCK"
+                if warn not in start_warnings:
+                    start_warnings.append(warn)
+                if entry and warn not in entry["warnings"]:
+                    entry["warnings"].append(warn)
+                if last is not None and warn not in last.get("warnings", []):
+                    last.setdefault("warnings", []).append(warn)
             return record, last
         previous_sig = _signature(result)
 
