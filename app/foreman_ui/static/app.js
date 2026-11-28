@@ -55,6 +55,10 @@ const state = {
   reviewFileIdx: 0,
   reviewBusy: false,
   reviewCmdResult: null,
+  queue: null,
+  queueRoom: null,
+  queueLoading: null,
+  queueBusy: false,
 };
 
 /* ------------------------------------------------------------------ strings */
@@ -254,7 +258,10 @@ function route() {
   if (view !== "room") stopLivePolling(true);
   for (const v of VIEWS) $(`view-${v}`).hidden = v !== view;
   markNav();
-  if (view === "room") renderRoomPage();
+  if (view === "room") {
+    renderRoomPage();
+    if (state.roomView) loadQueue(state.roomView);
+  }
   if (view === "review" && (changed || prevReviewKey !== nextReviewKey)) loadReview();
   if (view === "start" && changed) loadSetup();
   if (view === "reports" && changed) loadReport();
@@ -720,6 +727,8 @@ function renderRoomPage() {
     $("room-live-panel").hidden = true;
     $("room-dispatch").hidden = true;
     $("room-dispatch").replaceChildren();
+    const qp = $("room-queue-panel");
+    if (qp) qp.hidden = true;
     $("room-title-path").textContent = "";
     $("room-title-chip").replaceChildren();
     return;
@@ -733,6 +742,8 @@ function renderRoomPage() {
     $("room-live-panel").hidden = true;
     $("room-dispatch").hidden = true;
     $("room-dispatch").replaceChildren();
+    const qp = $("room-queue-panel");
+    if (qp) qp.hidden = true;
     for (const id of ["room-stats", "room-activity", "room-evidence", "room-settings", "room-task-chip", "room-evidence-chip"]) {
       $(id).replaceChildren();
     }
@@ -761,6 +772,7 @@ function renderRoomPage() {
     kv(t("set.paused"), s.paused === null ? t("set.no") : `${t("set.yes")}${s.paused ? ` · ${s.paused}` : ""}`),
     kv(t("set.folder"), row.dir));
   renderDispatchBox(row);
+  renderQueuePanel(row);
   syncRoomLive(row);
 }
 
@@ -888,6 +900,166 @@ async function sendToExecutor(row, taskId) {
   } finally {
     state.dispatchBusy = false;
     renderRoomPage();
+  }
+}
+
+function ensureQueuePanel() {
+  const existing = $("room-queue-panel");
+  if (existing) return existing;
+  const activityEl = $("room-activity");
+  const actPanel = activityEl ? activityEl.closest(".panel") : null;
+  const stack = actPanel ? actPanel.parentElement : null;
+  if (!stack || !actPanel) return null;
+  const panel = el("section", { class: "panel", id: "room-queue-panel", "aria-labelledby": "room-queue-title" },
+    el("div", { class: "panel-head" },
+      el("h2", { id: "room-queue-title" },
+        el("span", { id: "room-queue-heading" }),
+        el("span", { class: "count mono", id: "queue-count" })),
+      el("label", { class: "tick", for: "queue-auto" },
+        el("input", { type: "checkbox", id: "queue-auto" }),
+        el("span", { id: "queue-auto-label" }))),
+    el("div", { id: "queue-paused-note", class: "banner warn", hidden: true }),
+    el("div", { id: "queue-list", class: "rows" }),
+    el("div", { id: "queue-add-row", class: "row-inline" }));
+  stack.insertBefore(panel, actPanel);
+  return panel;
+}
+
+async function loadQueue(roomName) {
+  if (!roomName || state.offline || state.queueLoading === roomName || state.queueBusy) return;
+  if (state.queueRoom !== roomName) {
+    state.queue = null;
+    state.queueRoom = roomName;
+    renderQueuePanel();
+  }
+  state.queueLoading = roomName;
+  try {
+    const data = await api(`/api/queue?project=${encodeURIComponent(roomName)}`);
+    if (state.view === "room" && state.roomView === roomName && !state.queueBusy) {
+      state.queue = data;
+      state.queueRoom = roomName;
+    }
+  } catch (err) {
+    if (state.view === "room" && state.roomView === roomName) toast(err.message, 6000);
+  } finally {
+    if (state.queueLoading === roomName) state.queueLoading = null;
+    if (state.view === "room" && state.roomView === roomName) renderQueuePanel();
+  }
+}
+
+async function queueMutate(roomName, payload, okMsg = "") {
+  if (!roomName || state.queueBusy) return;
+  state.queueBusy = true;
+  renderQueuePanel();
+  try {
+    const data = await api("/api/queue", { project: roomName, ...payload });
+    state.queue = data;
+    state.queueRoom = roomName;
+    if (okMsg) toast(okMsg);
+  } catch (err) {
+    toast(err.message, 8000);
+  } finally {
+    state.queueBusy = false;
+    if (state.view === "room" && state.roomView === roomName) renderQueuePanel();
+  }
+}
+
+function renderQueuePanel(row) {
+  const r = row || state.rooms.find((x) => x.name === state.roomView);
+  const panel = ensureQueuePanel();
+  if (!panel) return;
+  if (!r || r.error) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  $("room-queue-heading").textContent = t("queue.title");
+  $("queue-auto-label").textContent = t("queue.auto");
+
+  const q = state.queue && state.queueRoom === r.name ? state.queue : null;
+  const autoToggle = $("queue-auto");
+  autoToggle.checked = Boolean(q && q.auto);
+  autoToggle.disabled = !q || state.queueBusy;
+  autoToggle.onchange = () => {
+    const enabled = autoToggle.checked;
+    queueMutate(r.name, { action: "auto", auto: enabled }, enabled ? t("queue.auto_on") : t("queue.auto_off"));
+  };
+
+  const items = q && Array.isArray(q.items) ? q.items : [];
+  $("queue-count").textContent = q && items.length ? String(items.length) : "";
+
+  const pausedNote = $("queue-paused-note");
+  const showPaused = Boolean(q && q.auto && r.status && r.status.paused !== null);
+  pausedNote.hidden = !showPaused;
+  pausedNote.textContent = showPaused ? t("queue.paused_note") : "";
+
+  const listEl = $("queue-list");
+  if (!q) {
+    listEl.replaceChildren(el("p", { class: "muted small", text: t("queue.loading") }));
+  } else if (!items.length) {
+    listEl.replaceChildren(el("p", { class: "muted small", text: t("queue.empty") }));
+  } else {
+    listEl.replaceChildren(...items.map((item, idx) => el("div", { class: "check-item" },
+      el("span", { class: "mono muted small", text: `${idx + 1}.` }),
+      el("span", { class: "mono small ltr", text: item.id }),
+      el("span", { class: "grow", dir: "auto", text: item.title || "" }),
+      item.status && item.status !== "DRAFT" ? chip(taskStatus(item.status), "warn") : null,
+      el("span", { class: "row-inline" },
+        el("button", {
+          type: "button",
+          class: "btn small",
+          text: t("queue.up"),
+          disabled: idx === 0 || state.queueBusy,
+          onclick: () => queueMutate(r.name, { action: "up", task: item.id }),
+        }),
+        el("button", {
+          type: "button",
+          class: "btn small",
+          text: t("queue.down"),
+          disabled: idx === items.length - 1 || state.queueBusy,
+          onclick: () => queueMutate(r.name, { action: "down", task: item.id }),
+        }),
+        el("button", {
+          type: "button",
+          class: "btn small danger",
+          text: t("queue.remove"),
+          disabled: state.queueBusy,
+          onclick: () => queueMutate(r.name, { action: "remove", task: item.id }, t("queue.removed", { task: item.id })),
+        })))));
+  }
+
+  const addRow = $("queue-add-row");
+  const drafts = q && Array.isArray(q.drafts) ? q.drafts : [];
+  if (!q) {
+    addRow.replaceChildren();
+  } else if (!drafts.length) {
+    addRow.replaceChildren(el("p", { class: "muted small", text: t("queue.no_drafts") }));
+  } else {
+    const prevEl = $("queue-draft-select");
+    const prev = prevEl ? prevEl.value : "";
+    const select = el("select", {
+      id: "queue-draft-select",
+      class: "input grow",
+      "aria-label": t("queue.drafts_label"),
+      disabled: state.queueBusy,
+    }, drafts.map((d) => el("option", {
+      value: d.id,
+      text: d.title ? `${d.id} · ${d.title}` : d.id,
+    })));
+    if (prev && drafts.some((d) => d.id === prev)) select.value = prev;
+    const addBtn = el("button", {
+      type: "button",
+      id: "queue-add-btn",
+      class: "btn small primary",
+      text: t("queue.add"),
+      disabled: state.queueBusy,
+      onclick: () => {
+        if (select.value) {
+          queueMutate(r.name, { action: "add", task: select.value }, t("queue.added", { task: select.value }));
+        }
+      },
+    });
+    addRow.replaceChildren(select, addBtn);
   }
 }
 
@@ -1160,6 +1332,7 @@ async function loadRooms() {
     renderSideRooms();
     renderRunPill();
     renderRoomPage();
+    if (state.view === "room" && state.roomView) loadQueue(state.roomView);
     if (state.view === "review" && !state.review) loadReview();
     if (state.view === "settings" && !state.projectSettings) loadProjectSettings();
   } catch (err) {

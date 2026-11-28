@@ -12,7 +12,7 @@ import traceback
 import urllib.parse
 from pathlib import Path
 
-from . import __version__, agent, config, container, dispatch, gitops, lessons, lifecycle, lock, proc, render, store
+from . import __version__, agent, config, container, dispatch, gitops, lessons, lifecycle, lock, proc, queue, render, store
 from .errors import RoomError, UsageError, Refused
 from .state import Room, new_room_state, resolve_room_dir
 
@@ -81,6 +81,10 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("lesson", help="the project's known pitfalls, added to every executor prompt")
     s.add_argument("action", choices=["add", "list"])
     s.add_argument("text", nargs="?", default="")
+    s = sub.add_parser("queue", help="manage the task queue for auto-dispatch")
+    s.add_argument("action", choices=["list", "add", "remove", "up", "down", "auto"])
+    s.add_argument("target", nargs="?", default=None, help="task ID (add/remove/up/down) or on|off (auto)")
+    s.add_argument("--json", action="store_true", help="queue state as JSON (with `list`)")
     s = sub.add_parser("doctor", help="check the project, repo, agent and environment")
     s.add_argument("--json", action="store_true", help="results with a fix hint each")
     sub.add_parser("migrate-layout", help="rename rooms/ to projects/ atomically")
@@ -700,6 +704,49 @@ def _lesson(room: Room, args: argparse.Namespace) -> list[str]:
             + f"; {count} lesson(s) go into every prompt ({room.dir / lessons.FILE})"]
 
 
+def _queue(room: Room, args: argparse.Namespace) -> list[str]:
+    action = args.action
+    target = (args.target or "").strip()
+    if args.json and action != "list":
+        raise UsageError("--json is only supported with `queue list`")
+    if action == "list":
+        if target:
+            raise UsageError("`queue list` does not take a target argument")
+        if args.json:
+            return [json.dumps(queue.status_data(room), ensure_ascii=False, indent=2)]
+        data = queue.status_data(room)
+        lines = [f"auto: {'on' if data['auto'] else 'off'}"]
+        if not data["items"]:
+            lines.append("queue: empty")
+        else:
+            for i, item in enumerate(data["items"], 1):
+                title = f" - {item['title']}" if item.get("title") else ""
+                lines.append(f"{i}. {item['id']} ({item['status']}){title}")
+        return lines
+    if action == "auto":
+        mode = target.lower()
+        if mode not in ("on", "off"):
+            raise UsageError("`queue auto` needs `on` or `off`")
+        q = queue.set_auto(room, mode == "on")
+        return [f"queue auto: {'on' if q['auto'] else 'off'}"]
+    if not target:
+        raise UsageError(f"`queue {action}` needs a task id (e.g. T-0001)")
+    if action == "add":
+        q, added = queue.add(room, target)
+        return [f"{target} added to queue (position {q['tasks'].index(target) + 1})"
+                if added else f"{target} is already in queue"]
+    if action == "remove":
+        q, removed = queue.remove(room, target)
+        return [f"{target} removed from queue" if removed else f"{target} is not in queue"]
+    if action == "up":
+        q, moved = queue.move_up(room, target)
+        return [f"{target} moved up to position {q['tasks'].index(target) + 1}"
+                if moved else f"{target} is already first in queue"]
+    q, moved = queue.move_down(room, target)
+    return [f"{target} moved down to position {q['tasks'].index(target) + 1}"
+            if moved else f"{target} is already last in queue"]
+
+
 COMMANDS = {
     "status": cmd_status,
     "show": cmd_show,
@@ -713,4 +760,5 @@ COMMANDS = {
     "pause": lambda room, a: lifecycle.pause(room, a.reason),
     "unpause": lambda room, a: lifecycle.unpause(room),
     "lesson": _lesson,
+    "queue": _queue,
 }

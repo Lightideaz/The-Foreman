@@ -753,5 +753,20 @@
   "rv.verify_status": "Verify: {status}",
   "rv.verdict": "Verdict: {verdict}",
   "rv.warnings_label": "Warnings: {list}",
-  "rv.round_meta": "Round {round}"
+  "rv.round_meta": "Round {round}",
+  "queue.title": "Queue",
+  "queue.auto": "Auto-dispatch",
+  "queue.loading": "Loading queue…",
+  "queue.empty": "No tasks queued.",
+  "queue.paused_note": "Project is paused; queued tasks wait until you unpause.",
+  "queue.up": "Up",
+  "queue.down": "Down",
+  "queue.remove": "Remove",
+  "queue.add": "Add to queue",
+  "queue.drafts_label": "Draft task to queue",
+  "queue.no_drafts": "No draft tasks available to queue.",
+  "queue.auto_on": "Auto-dispatch enabled.",
+  "queue.auto_off": "Auto-dispatch disabled.",
+  "queue.added": "{task} added to queue.",
+  "queue.removed": "{task} removed from queue."
 }

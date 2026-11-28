@@ -21,7 +21,7 @@ ROOM_PY = TOOL_HOME / "room.py"
 DEFAULT_ROOMS_DIR = TOOL_HOME.parent / "rooms"
 
 ALLOWED = frozenset({"check", "list", "status", "show", "doctor", "init", "pause", "unpause", "stop",
-                     "verify", "accept", "rework", "reject"})
+                     "verify", "accept", "rework", "reject", "queue"})
 ROOM_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 TASK_ID = re.compile(r"^T-\d{4,}$")
 BRANCH = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)[A-Za-z0-9._/-]{1,100}(?<![./])$")
@@ -168,6 +168,26 @@ class Commands:
 
     def reject(self, name: str, tid: str, reason: str = "") -> list[str]:
         return self._room(name, "reject") + [task_id(tid), f"--reason={line(reason, 'reason', allow_empty=True)}"]
+
+    def queue_list(self, name: str) -> list[str]:
+        return self._room(name, "queue") + ["list", "--json"]
+
+    def queue_add(self, name: str, tid: str) -> list[str]:
+        return self._room(name, "queue") + ["add", task_id(tid)]
+
+    def queue_remove(self, name: str, tid: str) -> list[str]:
+        return self._room(name, "queue") + ["remove", task_id(tid)]
+
+    def queue_up(self, name: str, tid: str) -> list[str]:
+        return self._room(name, "queue") + ["up", task_id(tid)]
+
+    def queue_down(self, name: str, tid: str) -> list[str]:
+        return self._room(name, "queue") + ["down", task_id(tid)]
+
+    def queue_auto(self, name: str, enabled: bool) -> list[str]:
+        if not isinstance(enabled, bool):
+            raise InvalidInput("auto must be true or false")
+        return self._room(name, "queue") + ["auto", "on" if enabled else "off"]
 
     def dispatch(self, name: str, tid: str) -> list[str]:
         """Build argv for detached `room.py dispatch` (kept separate from synchronous ALLOWED commands)."""

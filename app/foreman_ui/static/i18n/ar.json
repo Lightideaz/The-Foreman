@@ -753,5 +753,20 @@
   "rv.verify_status": "التحقق: {status}",
   "rv.verdict": "الحكم: {verdict}",
   "rv.warnings_label": "تحذيرات: {list}",
-  "rv.round_meta": "الجولة {round}"
+  "rv.round_meta": "الجولة {round}",
+  "queue.title": "قائمة الانتظار",
+  "queue.auto": "إرسال تلقائي",
+  "queue.loading": "جارٍ تحميل قائمة الانتظار…",
+  "queue.empty": "لا توجد مهام في قائمة الانتظار.",
+  "queue.paused_note": "المشروع متوقف مؤقتًا؛ ستنتظر المهام في القائمة حتى الاستئناف.",
+  "queue.up": "أعلى",
+  "queue.down": "أسفل",
+  "queue.remove": "إزالة",
+  "queue.add": "إضافة للقائمة",
+  "queue.drafts_label": "مهمة مسودة للإضافة",
+  "queue.no_drafts": "لا توجد مهام مسودة متاحة للإضافة.",
+  "queue.auto_on": "تم تفعيل الإرسال التلقائي.",
+  "queue.auto_off": "تم إيقاف الإرسال التلقائي.",
+  "queue.added": "تمت إضافة {task} إلى قائمة الانتظار.",
+  "queue.removed": "تمت إزالة {task} من قائمة الانتظار."
 }

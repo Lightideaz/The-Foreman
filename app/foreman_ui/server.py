@@ -1020,6 +1020,37 @@ class Handler(BaseHTTPRequestHandler):
         argv = self.server.commands.reject(room_dir.name, tid, raw_reason)
         return self._simple(argv)
 
+    def api_queue_get(self, query: dict, body: dict) -> dict:
+        name = (query.get("project") or query.get("room") or [""])[0]
+        room_dir = self._project_dir_checked(name)
+        res = self._room_json(self.server.commands.queue_list(room_dir.name))
+        if res["code"] != 0 or not isinstance(res["data"], dict):
+            raise InvalidInput(res["error"] or "could not read queue")
+        return {"project": room_dir.name, **res["data"]}
+
+    def api_queue_post(self, query: dict, body: dict) -> dict:
+        name = body.get("project") if "project" in body else body.get("room", "")
+        room_dir = self._project_dir_checked(name)
+        action = body.get("action")
+        if action in ("add", "remove", "up", "down"):
+            tid = task_id(body.get("task", ""))
+            builder = getattr(self.server.commands, f"queue_{action}")
+            argv = builder(room_dir.name, tid)
+        elif action == "auto":
+            enabled = body.get("auto")
+            if not isinstance(enabled, bool):
+                raise InvalidInput("auto must be true or false")
+            argv = self.server.commands.queue_auto(room_dir.name, enabled)
+        else:
+            raise InvalidInput("action must be add, remove, up, down, or auto")
+        res = self._simple(argv)
+        if res["code"] != 0:
+            raise InvalidInput(res["error"] or res["output"] or "queue update failed")
+        lst = self._room_json(self.server.commands.queue_list(room_dir.name))
+        if lst["code"] != 0 or not isinstance(lst["data"], dict):
+            raise InvalidInput(lst["error"] or "could not read queue")
+        return {"project": room_dir.name, **lst["data"], "message": res["output"]}
+
     def api_heartbeat(self, query: dict, body: dict) -> dict:
         return {"ok": True}
 
@@ -1063,6 +1094,8 @@ ROUTES = {
     ("POST", "/api/review/accept"): Handler.api_review_accept,
     ("POST", "/api/review/rework"): Handler.api_review_rework,
     ("POST", "/api/review/reject"): Handler.api_review_reject,
+    ("GET", "/api/queue"): Handler.api_queue_get,
+    ("POST", "/api/queue"): Handler.api_queue_post,
     ("POST", "/api/heartbeat"): Handler.api_heartbeat,
     ("POST", "/api/quit"): Handler.api_quit,
 }

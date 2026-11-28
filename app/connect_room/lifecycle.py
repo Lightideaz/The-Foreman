@@ -5,7 +5,7 @@ import contextlib
 import time
 from pathlib import Path
 
-from . import __version__, agent, classify, gitops, lock, proc, render, review, rounds, store, verify
+from . import __version__, agent, classify, gitops, lock, proc, queue, render, review, rounds, store, verify
 from .config import toml_str
 from .errors import Refused, UsageError
 from .state import Room, transition
@@ -241,7 +241,9 @@ def accept(room: Room, tid: str, message: str, skip_gate_reason: str | None = No
         st["open_task"] = None
         room.save_state(st)
         room.event("task_accepted", tid, task["rounds"], commit=commit)
-    return lines + [f"{tid} accepted: {note} on {base}; branch {branch} kept. Nothing was pushed."]
+    lines.append(f"{tid} accepted: {note} on {base}; branch {branch} kept. Nothing was pushed.")
+    lines += queue.auto_dispatch(room)
+    return lines
 
 
 def _rebase_for_accept(room: Room, task: dict, base: str, branch: str, cmds: list[str],
@@ -307,6 +309,7 @@ def reject(room: Room, tid: str, reason: str, stash: bool) -> list[str]:
         room.save_state(st)
         room.event("task_rejected", tid, task["rounds"], reason=reason)
     lines.append(f"{tid} rejected; branch {task.get('branch') or '-'} kept; HEAD on {base}.")
+    lines += queue.auto_dispatch(room)
     return lines
 
 
