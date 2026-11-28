@@ -948,6 +948,7 @@ async function loadReport() {
   }
   renderReport();
   loadTokens(state.rpRoom);
+  loadUsage();
 }
 
 function renderReport() {
@@ -979,6 +980,7 @@ function renderReport() {
   renderInterventions(r);
   renderExecutor(r);
   renderTokenTotals(r);
+  renderUsageMeter();
   renderTaskTable(r);
 }
 
@@ -2001,6 +2003,133 @@ function renderUpdateBanner() {
   banner.hidden = false;
 }
 
+const USAGE_DISMISS_PREFIX = "foreman_usage_dismiss_";
+
+function isUsageBannerDismissed(key) {
+  try {
+    return window.localStorage.getItem(USAGE_DISMISS_PREFIX + key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function dismissUsageBanner(key) {
+  try {
+    window.localStorage.setItem(USAGE_DISMISS_PREFIX + key, "1");
+  } catch { /* storage unavailable */ }
+}
+
+function renderUsageBanner() {
+  const banner = $("usage-banner");
+  if (!banner) return;
+  const usage = state.usage;
+  const alerts = (usage && Array.isArray(usage.alerts)) ? usage.alerts : [];
+  if (!alerts.length) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  const activeAlerts = alerts.filter((a) => !isUsageBannerDismissed(`${a.window}:${a.tokens}:${a.threshold}`));
+  if (!activeAlerts.length) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  const nodes = activeAlerts.map((a) => {
+    const winLabel = a.window === "5h" ? t("rp.usage_5h_title") : t("rp.usage_7d_title");
+    return el("span", {
+      text: t("usage.banner_alert", {
+        tokens: fmtTokens(a.tokens),
+        window: winLabel,
+        threshold: fmtTokens(a.threshold),
+      }),
+    });
+  });
+  banner.className = "banner warn update-banner usage-banner";
+  banner.replaceChildren(
+    el("div", { class: "usage-banner-body update-banner-body" }, ...nodes),
+    el("button", {
+      type: "button",
+      class: "btn ghost small",
+      text: t("usage.dismiss"),
+      onclick: () => {
+        for (const a of activeAlerts) {
+          dismissUsageBanner(`${a.window}:${a.tokens}:${a.threshold}`);
+        }
+        renderUsageBanner();
+      },
+    }),
+  );
+  banner.hidden = false;
+}
+
+async function loadUsage() {
+  try {
+    state.usage = await api("/api/usage");
+  } catch {
+    state.usage = null;
+  }
+  renderUsageBanner();
+  if (state.view === "reports") renderUsageMeter();
+}
+
+function renderUsageMeter() {
+  const panel = $("rp-usage-panel");
+  if (!panel) return;
+  const usage = state.usage;
+  const windows = (usage && usage.windows) || {};
+  const w5 = windows["5h"] || { tokens: 0, models: {}, threshold: 0, exceeded: false };
+  const w7 = windows["7d"] || { tokens: 0, models: {}, threshold: 0, exceeded: false };
+
+  $("rp-usage-alert-chip").hidden = !(w5.exceeded || w7.exceeded);
+
+  // 5 hours
+  $("rp-usage-5h-total").textContent = fmtTokens(w5.tokens || 0);
+  const thresh5hEl = $("rp-usage-5h-threshold");
+  if (w5.threshold > 0) {
+    thresh5hEl.textContent = t(w5.exceeded ? "rp.usage_threshold_exceeded" : "rp.usage_threshold_set", {
+      threshold: fmtTokens(w5.threshold),
+    });
+  } else {
+    thresh5hEl.textContent = t("rp.usage_threshold_off");
+  }
+  const models5h = w5.models || {};
+  const entries5h = Object.entries(models5h);
+  if (entries5h.length) {
+    $("rp-usage-5h-models").replaceChildren(
+      ...entries5h.map(([m, tok]) => el("div", { class: "kv" },
+        el("span", { class: "mono ltr", text: m }),
+        el("bdi", { class: "val ltr", text: fmtTokens(tok) }),
+      )),
+    );
+  } else {
+    $("rp-usage-5h-models").replaceChildren(el("p", { class: "muted small", text: t("rp.usage_none") }));
+  }
+
+  // 7 days
+  $("rp-usage-7d-total").textContent = fmtTokens(w7.tokens || 0);
+  const thresh7dEl = $("rp-usage-7d-threshold");
+  if (w7.threshold > 0) {
+    thresh7dEl.textContent = t(w7.exceeded ? "rp.usage_threshold_exceeded" : "rp.usage_threshold_set", {
+      threshold: fmtTokens(w7.threshold),
+    });
+  } else {
+    thresh7dEl.textContent = t("rp.usage_threshold_off");
+  }
+  const models7d = w7.models || {};
+  const entries7d = Object.entries(models7d);
+  if (entries7d.length) {
+    $("rp-usage-7d-models").replaceChildren(
+      ...entries7d.map(([m, tok]) => el("div", { class: "kv" },
+        el("span", { class: "mono ltr", text: m }),
+        el("bdi", { class: "val ltr", text: fmtTokens(tok) }),
+      )),
+    );
+  } else {
+    $("rp-usage-7d-models").replaceChildren(el("p", { class: "muted small", text: t("rp.usage_none") }));
+  }
+}
+
 function formatCheckTime(iso) {
   if (!iso) return t("settings.never_checked");
   const ms = Date.parse(iso);
@@ -2018,6 +2147,14 @@ function renderSettings() {
   $("settings-mode-auto").checked = mode === "auto";
   $("settings-mode-manual").checked = mode === "manual";
   $("settings-check-hours").value = String(hours);
+
+  const notif = (state.settings && state.settings.notifications) || {};
+  $("settings-notifications-enabled").checked = Boolean(notif.enabled !== false);
+
+  const usage = (state.settings && state.settings.usage) || {};
+  $("settings-alert-5h").value = String(usage.alert_tokens_5h ?? 0);
+  $("settings-alert-7d").value = String(usage.alert_tokens_7d ?? 0);
+
   $("settings-current-version").textContent = (state.updateStatus && state.updateStatus.current) || state.updateCurrent || "—";
   $("settings-last-check").textContent = formatCheckTime(state.updateStatus && state.updateStatus.checked_at);
   $("settings-saved-chip").hidden = !state.settingsSaved;
@@ -2220,6 +2357,7 @@ async function loadSettings(keepSaved = false) {
   }
   renderSettings();
   renderUpdateBanner();
+  loadUsage();
 }
 
 async function saveSettings() {
@@ -2231,13 +2369,33 @@ async function saveSettings() {
     $("settings-check-hours").focus();
     return;
   }
+  const notifEnabled = $("settings-notifications-enabled").checked;
+  const raw5h = $("settings-alert-5h").value.trim();
+  const alert5h = raw5h === "" ? 0 : Number(raw5h);
+  if (!Number.isInteger(alert5h) || alert5h < 0) {
+    toast(t("settings.bad_alert"), 5000);
+    $("settings-alert-5h").focus();
+    return;
+  }
+  const raw7d = $("settings-alert-7d").value.trim();
+  const alert7d = raw7d === "" ? 0 : Number(raw7d);
+  if (!Number.isInteger(alert7d) || alert7d < 0) {
+    toast(t("settings.bad_alert"), 5000);
+    $("settings-alert-7d").focus();
+    return;
+  }
   const btn = $("settings-save");
   btn.disabled = true;
   try {
-    state.settings = await api("/api/settings", { updates: { mode, check_hours: hours } }, "PUT");
+    state.settings = await api("/api/settings", {
+      updates: { mode, check_hours: hours },
+      notifications: { enabled: notifEnabled },
+      usage: { alert_tokens_5h: alert5h, alert_tokens_7d: alert7d },
+    }, "PUT");
     state.settingsSaved = true;
     renderSettings();
     renderUpdateBanner();
+    loadUsage();
     toast(t("settings.saved_chip"), 2500);
   } catch (err) {
     toast(err.message, 6000);
@@ -2298,7 +2456,8 @@ $("rp-start").addEventListener("change", saveStart);
 for (const b of document.querySelectorAll("[data-range]")) {
   b.addEventListener("click", () => { state.rpRange = b.dataset.range; loadReport(); });
 }
-for (const id of ["settings-mode-auto", "settings-mode-manual", "settings-check-hours"]) {
+for (const id of ["settings-mode-auto", "settings-mode-manual", "settings-check-hours",
+                  "settings-notifications-enabled", "settings-alert-5h", "settings-alert-7d"]) {
   $(id).addEventListener("input", () => {
     state.settingsSaved = false;
     $("settings-saved-chip").hidden = true;
@@ -2352,6 +2511,7 @@ async function start() {
   loadMachine();
   await loadRooms();
   loadAbout();
+  loadUsage();
   if (state.view !== "settings") loadSettings();
   if (state.view === "start") renderStart();
   if (state.view === "reports") loadReport();

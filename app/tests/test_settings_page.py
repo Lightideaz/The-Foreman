@@ -17,6 +17,13 @@ from connect_room import __version__, config, lock
 from foreman_ui import commands, server, settings_store
 
 
+DEFAULT_SETTINGS = {
+    "updates": {"mode": "auto", "check_hours": 24},
+    "notifications": {"enabled": True},
+    "usage": {"alert_tokens_5h": 0, "alert_tokens_7d": 0},
+}
+
+
 class SettingsStoreTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -29,7 +36,7 @@ class SettingsStoreTests(unittest.TestCase):
     def test_defaults_when_missing_or_corrupt(self):
         self.assertEqual(
             settings_store.load(self.home),
-            {"updates": {"mode": "auto", "check_hours": 24}},
+            DEFAULT_SETTINGS,
         )
 
         self.foreman_dir.mkdir(parents=True, exist_ok=True)
@@ -38,13 +45,13 @@ class SettingsStoreTests(unittest.TestCase):
         settings_path.write_text("{not valid json", encoding="utf-8")
         self.assertEqual(
             settings_store.load(self.home),
-            {"updates": {"mode": "auto", "check_hours": 24}},
+            DEFAULT_SETTINGS,
         )
 
         settings_path.write_text("[]", encoding="utf-8")
         self.assertEqual(
             settings_store.load(self.home),
-            {"updates": {"mode": "auto", "check_hours": 24}},
+            DEFAULT_SETTINGS,
         )
 
         for bad_updates in (
@@ -64,15 +71,37 @@ class SettingsStoreTests(unittest.TestCase):
             else:
                 expected_hours = 12 if isinstance(bad_updates, dict) and bad_updates.get("check_hours") == 12 else 24
                 self.assertEqual(loaded["updates"], {"mode": "auto", "check_hours": expected_hours})
+            self.assertEqual(loaded["notifications"], {"enabled": True})
+            self.assertEqual(loaded["usage"], {"alert_tokens_5h": 0, "alert_tokens_7d": 0})
 
     def test_save_validation_and_bounds(self):
         saved_min = settings_store.save(self.home, "manual", 1)
-        self.assertEqual(saved_min, {"updates": {"mode": "manual", "check_hours": 1}})
+        expected_min = {
+            "updates": {"mode": "manual", "check_hours": 1},
+            "notifications": {"enabled": True},
+            "usage": {"alert_tokens_5h": 0, "alert_tokens_7d": 0},
+        }
+        self.assertEqual(saved_min, expected_min)
         self.assertEqual(settings_store.load(self.home), saved_min)
 
         saved_max = settings_store.save(self.home, "auto", 168)
-        self.assertEqual(saved_max, {"updates": {"mode": "auto", "check_hours": 168}})
-        self.assertEqual(settings_store.load(self.home), saved_max)
+        expected_max = {
+            "updates": {"mode": "auto", "check_hours": 168},
+            "notifications": {"enabled": True},
+            "usage": {"alert_tokens_5h": 0, "alert_tokens_7d": 0},
+        }
+        self.assertEqual(saved_max, expected_max)
+
+        # Test notifications and usage alert saving
+        saved_custom = settings_store.save(
+            self.home,
+            notifications_enabled=False,
+            alert_tokens_5h=5000,
+            alert_tokens_7d=25000,
+        )
+        self.assertFalse(saved_custom["notifications"]["enabled"])
+        self.assertEqual(saved_custom["usage"]["alert_tokens_5h"], 5000)
+        self.assertEqual(saved_custom["usage"]["alert_tokens_7d"], 25000)
 
         leftovers = [p.name for p in self.foreman_dir.iterdir() if p.name.endswith(".tmp")]
         self.assertEqual(leftovers, [])
@@ -92,8 +121,17 @@ class SettingsStoreTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=(bad_mode, bad_hours)):
                 settings_store.save(self.home, bad_mode, bad_hours)
 
+        with self.assertRaises(ValueError):
+            settings_store.save(self.home, notifications_enabled="yes")
+        with self.assertRaises(ValueError):
+            settings_store.save(self.home, alert_tokens_5h=-1)
+        with self.assertRaises(ValueError):
+            settings_store.save(self.home, alert_tokens_5h="bad")
+        with self.assertRaises(ValueError):
+            settings_store.save(self.home, alert_tokens_7d=-5)
+
         # Failed saves must not overwrite the previously saved valid settings.
-        self.assertEqual(settings_store.load(self.home), saved_max)
+        self.assertEqual(settings_store.load(self.home), saved_custom)
 
     def test_unknown_keys_kept_on_save(self):
         self.foreman_dir.mkdir(parents=True, exist_ok=True)
@@ -114,7 +152,11 @@ class SettingsStoreTests(unittest.TestCase):
             "profile": "work",
             "telemetry": {"enabled": False},
             "updates": {"mode": "manual", "check_hours": 48, "channel": "stable"},
+            "notifications": {"enabled": True},
+            "usage": {"alert_tokens_5h": 0, "alert_tokens_7d": 0},
         }
+        self.assertEqual(saved, expected)
+        self.assertEqual(settings_store.load(self.home), expected)
         self.assertEqual(saved, expected)
         self.assertEqual(settings_store.load(self.home), expected)
 
@@ -256,7 +298,7 @@ class SettingsApiTests(unittest.TestCase):
     def test_get_and_put_settings_round_trip_and_idempotency(self):
         r, body = self.request("GET", "/api/settings")
         self.assertEqual(r.status, 200)
-        self.assertEqual(json.loads(body), {"updates": {"mode": "auto", "check_hours": 24}})
+        self.assertEqual(json.loads(body), DEFAULT_SETTINGS)
 
         settings_path = self.home / ".foreman" / "settings.json"
         settings_path.parent.mkdir(parents=True, exist_ok=True)
@@ -265,12 +307,21 @@ class SettingsApiTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        payload = {"updates": {"mode": "manual", "check_hours": 12}}
+        payload = {
+            "updates": {"mode": "manual", "check_hours": 12},
+            "notifications": {"enabled": False},
+            "usage": {"alert_tokens_5h": 1000, "alert_tokens_7d": 5000},
+        }
         r1, b1 = self.request("PUT", "/api/settings", body=payload)
         r2, b2 = self.request("PUT", "/api/settings", body=payload)
         self.assertEqual(r1.status, 200)
         self.assertEqual(r2.status, 200)
-        expected = {"other": "keep", "updates": {"mode": "manual", "check_hours": 12, "extra": 7}}
+        expected = {
+            "other": "keep",
+            "updates": {"mode": "manual", "check_hours": 12, "extra": 7},
+            "notifications": {"enabled": False},
+            "usage": {"alert_tokens_5h": 1000, "alert_tokens_7d": 5000},
+        }
         self.assertEqual(json.loads(b1), expected)
         self.assertEqual(json.loads(b2), expected)
 
@@ -284,6 +335,11 @@ class SettingsApiTests(unittest.TestCase):
             {"updates": {"mode": "manual", "check_hours": 0}},
             {"updates": {"mode": "manual", "check_hours": 169}},
             {"updates": {"mode": "manual", "check_hours": True}},
+            {"notifications": "bad"},
+            {"notifications": {"enabled": "yes"}},
+            {"usage": "bad"},
+            {"usage": {"alert_tokens_5h": -1}},
+            {"usage": {"alert_tokens_7d": "nope"}},
         ):
             r, _ = self.request("PUT", "/api/settings", body=bad)
             self.assertEqual(r.status, 400, bad)
@@ -480,6 +536,11 @@ class SettingsUiAndI18nTests(unittest.TestCase):
         self.assertIn('id="settings-last-check"', html)
         self.assertIn('id="settings-save"', html)
         self.assertIn('id="settings-save-state"', html)
+        self.assertIn('id="settings-notifications-enabled"', html)
+        self.assertIn('id="settings-alert-5h"', html)
+        self.assertIn('id="settings-alert-7d"', html)
+        self.assertIn('id="usage-banner"', html)
+        self.assertIn('id="rp-usage-panel"', html)
         for ps_id in (
             'id="project-settings-panel"',
             'id="ps-project"',
@@ -504,6 +565,9 @@ class SettingsUiAndI18nTests(unittest.TestCase):
             '"/api/update-status"',
             '"/api/models"',
             '"/api/project-settings"',
+            '"/api/usage"',
+            "renderUsageBanner",
+            "renderUsageMeter",
             '"PUT"',
             "python app/room.py update",
             "localStorage",
@@ -527,6 +591,16 @@ class SettingsUiAndI18nTests(unittest.TestCase):
             "settings.mode_auto",
             "settings.mode_manual",
             "settings.check_hours",
+            "settings.notifications_title",
+            "settings.notifications_enabled",
+            "settings.usage_alerts_title",
+            "settings.alert_5h",
+            "settings.alert_7d",
+            "usage.banner_alert",
+            "usage.dismiss",
+            "rp.usage_title",
+            "rp.usage_5h_title",
+            "rp.usage_7d_title",
             "settings.current_version",
             "settings.last_check",
             "settings.save",

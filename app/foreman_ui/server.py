@@ -14,15 +14,19 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+os.environ.setdefault("GIT_CONFIG_COUNT", "1")
+os.environ.setdefault("GIT_CONFIG_KEY_0", "safe.directory")
+os.environ.setdefault("GIT_CONFIG_VALUE_0", "*")
+
 from connect_room import __version__, config, roomtoml_edit
 from connect_room.errors import RoomError
 
-from . import attention, reports, settings_store, setup, stacks, starter, token_economizer
+from . import attention, notify, reports, settings_store, setup, stacks, starter, token_economizer, usage_meter
 from .commands import (DEFAULT_ROOMS_DIR, ROOM_NAME, TOOL_HOME, Commands, InvalidInput, agy_models,
                        console_python, line, repo_paths, run, suggest_room_name, task_id)
 
@@ -39,6 +43,7 @@ TOKEN_HEADER = "X-Foreman-Token"
 PREFS = TOOL_HOME / "ui-prefs.json"
 SETTINGS_HOME: Path | None = None
 CHECKS_MAX_AGE = 600   # seconds; machine checks change rarely (Docker started, agy updated)
+ROUND_WATCH_INTERVAL = 20.0  # seconds; check for ended rounds
 THEMES = ("system", "light", "dark")
 LANGS = ("en", "ar")
 PROJECT_SETTING_KEYS = (
@@ -265,8 +270,8 @@ def inside(child: Path, parent: Path) -> bool:
 def _git(repo: Path, *args: str) -> str | None:
     kwargs: dict = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
-        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args], capture_output=True,
-                           timeout=30, stdin=subprocess.DEVNULL, **kwargs)
+        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "safe.directory=*", "-C", str(repo), *args],
+                           capture_output=True, timeout=30, stdin=subprocess.DEVNULL, **kwargs)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else None
@@ -288,6 +293,11 @@ class UIServer(ThreadingHTTPServer):
         self.checks: list | None = None
         self.checks_at = 0.0
         self._checks_busy = threading.Lock()
+        # Round watcher: check every 20s for newly ended rounds
+        self.last_round_check: datetime | None = datetime.now(timezone.utc)
+        self._alerted_rounds: set[tuple[str, str, int]] = set()
+        self._watcher_thread = threading.Thread(target=self._watch_rounds, daemon=True)
+        self._watcher_thread.start()
 
     def remember_checks(self, data: object) -> None:
         if isinstance(data, list):
@@ -311,6 +321,92 @@ class UIServer(ThreadingHTTPServer):
                 self._checks_busy.release()
         threading.Thread(target=work, daemon=True).start()
 
+    def _settings_home(self) -> Path | None:
+        return self.settings_home if self.settings_home is not None else SETTINGS_HOME
+
+    def check_ended_rounds(self) -> list[str]:
+        """Check for rounds that ended since the last check and show toast notifications."""
+        now = datetime.now(timezone.utc)
+        settings = settings_store.load(self._settings_home())
+        notif_cfg = settings.get("notifications") if isinstance(settings.get("notifications"), dict) else {}
+        enabled = notif_cfg.get("enabled", True)
+
+        rooms_dir = self.commands.rooms_dir
+        if not rooms_dir or not rooms_dir.is_dir():
+            self.last_round_check = now
+            return []
+
+        alerted: list[str] = []
+        try:
+            pdirs = sorted(rooms_dir.iterdir())
+        except OSError:
+            self.last_round_check = now
+            return []
+
+        for pdir in pdirs:
+            if not pdir.is_dir():
+                continue
+            tasks_dir = pdir / "tasks"
+            if not tasks_dir.is_dir():
+                continue
+            try:
+                tdirs = sorted(tasks_dir.iterdir())
+            except OSError:
+                continue
+            for tdir in tdirs:
+                if not tdir.is_dir() or not tdir.name.startswith("T-"):
+                    continue
+                rounds_subdir = tdir / "rounds"
+                if not rounds_subdir.is_dir():
+                    continue
+                try:
+                    rdirs = sorted(
+                        (p for p in rounds_subdir.iterdir() if p.is_dir() and p.name.isdigit()),
+                        key=lambda p: int(p.name),
+                    )
+                except OSError:
+                    continue
+                for rdir in rdirs:
+                    run_file = rdir / "run.json"
+                    if not run_file.is_file():
+                        continue
+                    try:
+                        data = json.loads(run_file.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        continue
+                    if not isinstance(data, dict):
+                        continue
+
+                    ts = usage_meter.parse_iso(data.get("ended_at"))
+                    if ts is None:
+                        continue
+                    if self.last_round_check is not None and ts <= self.last_round_check:
+                        continue
+
+                    key = (pdir.name, tdir.name, int(rdir.name))
+                    if key in self._alerted_rounds:
+                        continue
+                    self._alerted_rounds.add(key)
+
+                    hint = data.get("verdict_hint")
+                    if not hint or hint not in ("READY_FOR_REVIEW", "NEEDS_ATTENTION"):
+                        hint = "READY_FOR_REVIEW" if data.get("run_status") == "COMPLETED" and not data.get("warnings") else "NEEDS_ATTENTION"
+
+                    msg = f"{tdir.name} finished: {hint}"
+                    alerted.append(msg)
+                    if enabled:
+                        notify.toast(msg)
+
+        self.last_round_check = now
+        return alerted
+
+    def _watch_rounds(self, interval: float = ROUND_WATCH_INTERVAL) -> None:
+        while not self._stopping.wait(interval):
+            try:
+                self.check_ended_rounds()
+            except Exception:
+                pass
+
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}/?t={self.token}"
@@ -327,6 +423,10 @@ class UIServer(ThreadingHTTPServer):
         if not self._stopping.is_set():
             self._stopping.set()
             threading.Thread(target=self.shutdown, daemon=True).start()
+
+    def server_close(self) -> None:
+        self._stopping.set()
+        super().server_close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -634,12 +734,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_settings_put(self, query: dict, body: dict) -> dict:
         updates = body.get("updates")
-        if not isinstance(updates, dict):
+        notifications = body.get("notifications")
+        usage = body.get("usage")
+        if updates is not None and not isinstance(updates, dict):
             raise InvalidInput("updates must be a JSON object")
+        if notifications is not None and not isinstance(notifications, dict):
+            raise InvalidInput("notifications must be a JSON object")
+        if usage is not None and not isinstance(usage, dict):
+            raise InvalidInput("usage must be a JSON object")
+        if updates is None and notifications is None and usage is None:
+            raise InvalidInput("nothing to save: send updates, notifications, or usage")
         try:
-            return settings_store.save(self._settings_home(), updates.get("mode"), updates.get("check_hours"))
+            return settings_store.save(
+                self._settings_home(),
+                updates=updates,
+                notifications=notifications,
+                usage=usage,
+            )
         except ValueError as exc:
             raise InvalidInput(str(exc)) from None
+
+    def api_usage(self, query: dict, body: dict) -> dict:
+        return usage_meter.meter(self.server.commands.rooms_dir, settings_store.load(self._settings_home()))
 
     def api_update_status(self, query: dict, body: dict) -> dict:
         return {"status": settings_store.update_status(self._settings_home()), "current": __version__}
@@ -728,6 +844,7 @@ ROUTES = {
     ("POST", "/api/setup"): Handler.api_setup_mark,
     ("GET", "/api/settings"): Handler.api_settings_get,
     ("PUT", "/api/settings"): Handler.api_settings_put,
+    ("GET", "/api/usage"): Handler.api_usage,
     ("GET", "/api/update-status"): Handler.api_update_status,
     ("GET", "/api/models"): Handler.api_models,
     ("GET", "/api/project-settings"): Handler.api_project_settings_get,

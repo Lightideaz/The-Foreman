@@ -22,6 +22,11 @@ MIN_CHECK_HOURS = 1
 MAX_CHECK_HOURS = 168
 UPDATE_STATES = ("idle", "installed", "failed", "rolled_back")
 
+DEFAULT_NOTIFICATIONS_ENABLED = True
+DEFAULT_ALERT_TOKENS_5H = 0
+DEFAULT_ALERT_TOKENS_7D = 0
+_UNSET = object()
+
 
 def foreman_dir(home: Path | str | None = None) -> Path:
     """Return `<home>/.foreman` (or `Path.home() / '.foreman'` when `home` is None)."""
@@ -42,6 +47,14 @@ def _is_valid_hours(value: object) -> bool:
         isinstance(value, int)
         and not isinstance(value, bool)
         and MIN_CHECK_HOURS <= value <= MAX_CHECK_HOURS
+    )
+
+
+def _is_valid_tokens(value: object) -> bool:
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value >= 0
     )
 
 
@@ -69,6 +82,7 @@ def load(home: Path | str | None = None) -> dict[str, Any]:
     """Load `<home>/.foreman/settings.json` with defaults and unknown keys preserved."""
     raw = _read_dict(foreman_dir(home) / SETTINGS_FILE) or {}
     out = dict(raw)
+
     raw_updates = raw.get("updates")
     updates = dict(raw_updates) if isinstance(raw_updates, dict) else {}
     mode = updates.get("mode")
@@ -76,24 +90,100 @@ def load(home: Path | str | None = None) -> dict[str, Any]:
     updates["mode"] = mode if isinstance(mode, str) and mode in MODES else DEFAULT_MODE
     updates["check_hours"] = hours if _is_valid_hours(hours) else DEFAULT_CHECK_HOURS
     out["updates"] = updates
+
+    raw_notif = raw.get("notifications")
+    notifications = dict(raw_notif) if isinstance(raw_notif, dict) else {}
+    enabled = notifications.get("enabled")
+    notifications["enabled"] = enabled if isinstance(enabled, bool) else DEFAULT_NOTIFICATIONS_ENABLED
+    out["notifications"] = notifications
+
+    raw_usage = raw.get("usage")
+    usage = dict(raw_usage) if isinstance(raw_usage, dict) else {}
+    a5h = usage.get("alert_tokens_5h")
+    a7d = usage.get("alert_tokens_7d")
+    usage["alert_tokens_5h"] = a5h if _is_valid_tokens(a5h) else DEFAULT_ALERT_TOKENS_5H
+    usage["alert_tokens_7d"] = a7d if _is_valid_tokens(a7d) else DEFAULT_ALERT_TOKENS_7D
+    out["usage"] = usage
+
     return out
 
 
-def save(home: Path | str | None, updates_mode: object, check_hours: object) -> dict[str, Any]:
-    """Validate and atomically save `updates.mode` and `updates.check_hours`, keeping unknown keys."""
-    if not isinstance(updates_mode, str) or updates_mode not in MODES:
-        raise ValueError("updates mode must be 'auto' or 'manual'")
-    if not _is_valid_hours(check_hours):
-        raise ValueError(f"check_hours must be an integer from {MIN_CHECK_HOURS} to {MAX_CHECK_HOURS}")
+def save(
+    home: Path | str | None,
+    updates_mode: object = _UNSET,
+    check_hours: object = _UNSET,
+    notifications_enabled: object = _UNSET,
+    alert_tokens_5h: object = _UNSET,
+    alert_tokens_7d: object = _UNSET,
+    *,
+    updates: dict[str, Any] | None = None,
+    notifications: dict[str, Any] | None = None,
+    usage: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate and atomically save settings, preserving unknown keys."""
+    if updates_mode is _UNSET and isinstance(updates, dict):
+        updates_mode = updates.get("mode")
+    if check_hours is _UNSET and isinstance(updates, dict):
+        check_hours = updates.get("check_hours")
+    if notifications_enabled is _UNSET and isinstance(notifications, dict):
+        notifications_enabled = notifications.get("enabled")
+    if alert_tokens_5h is _UNSET and isinstance(usage, dict):
+        alert_tokens_5h = usage.get("alert_tokens_5h")
+    if alert_tokens_7d is _UNSET and isinstance(usage, dict):
+        alert_tokens_7d = usage.get("alert_tokens_7d")
+
+    if updates_mode is not _UNSET:
+        if not isinstance(updates_mode, str) or updates_mode not in MODES:
+            raise ValueError("updates mode must be 'auto' or 'manual'")
+    if check_hours is not _UNSET:
+        if not _is_valid_hours(check_hours):
+            raise ValueError(f"check_hours must be an integer from {MIN_CHECK_HOURS} to {MAX_CHECK_HOURS}")
+    if notifications_enabled is not _UNSET:
+        if not isinstance(notifications_enabled, bool):
+            raise ValueError("notifications.enabled must be a boolean")
+    if alert_tokens_5h is not _UNSET:
+        if not _is_valid_tokens(alert_tokens_5h):
+            raise ValueError("usage.alert_tokens_5h must be an integer >= 0")
+    if alert_tokens_7d is not _UNSET:
+        if not _is_valid_tokens(alert_tokens_7d):
+            raise ValueError("usage.alert_tokens_7d must be an integer >= 0")
 
     path = foreman_dir(home) / SETTINGS_FILE
     raw = _read_dict(path) or {}
     out = dict(raw)
+
     raw_updates = raw.get("updates")
-    updates = dict(raw_updates) if isinstance(raw_updates, dict) else {}
-    updates["mode"] = updates_mode
-    updates["check_hours"] = check_hours
-    out["updates"] = updates
+    curr_updates = dict(raw_updates) if isinstance(raw_updates, dict) else {}
+    if updates_mode is not _UNSET:
+        curr_updates["mode"] = updates_mode
+    elif "mode" not in curr_updates:
+        curr_updates["mode"] = DEFAULT_MODE
+    if check_hours is not _UNSET:
+        curr_updates["check_hours"] = check_hours
+    elif "check_hours" not in curr_updates:
+        curr_updates["check_hours"] = DEFAULT_CHECK_HOURS
+    out["updates"] = curr_updates
+
+    raw_notif = raw.get("notifications")
+    curr_notif = dict(raw_notif) if isinstance(raw_notif, dict) else {}
+    if notifications_enabled is not _UNSET:
+        curr_notif["enabled"] = notifications_enabled
+    elif "enabled" not in curr_notif:
+        curr_notif["enabled"] = DEFAULT_NOTIFICATIONS_ENABLED
+    out["notifications"] = curr_notif
+
+    raw_usage = raw.get("usage")
+    curr_usage = dict(raw_usage) if isinstance(raw_usage, dict) else {}
+    if alert_tokens_5h is not _UNSET:
+        curr_usage["alert_tokens_5h"] = alert_tokens_5h
+    elif "alert_tokens_5h" not in curr_usage:
+        curr_usage["alert_tokens_5h"] = DEFAULT_ALERT_TOKENS_5H
+    if alert_tokens_7d is not _UNSET:
+        curr_usage["alert_tokens_7d"] = alert_tokens_7d
+    elif "alert_tokens_7d" not in curr_usage:
+        curr_usage["alert_tokens_7d"] = DEFAULT_ALERT_TOKENS_7D
+    out["usage"] = curr_usage
+
     _atomic_write_json(path, out)
     return out
 
