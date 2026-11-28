@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import classify, proc
+from . import classify, proc, store
+
+SLOWER_FACTOR = 2.0
+SLOWER_MIN_DELTA_S = 5.0
 
 
 def _read_log(path: Path) -> str:
@@ -107,3 +110,65 @@ def claim_mismatches(claims: list[dict], commands: list[dict]) -> list[str]:
             out.append(f"{cmd}: claimed passed, activity shows {runs[-1].get('state')} "
                        f"exit {runs[-1].get('exit_code')}")
     return out
+
+
+def _passed_cmd_duration(record: dict, target_cmd: str) -> float | None:
+    if not isinstance(record, dict) or record.get("status") != "PASSED":
+        return None
+    for row in record.get("commands") or []:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("command") or "").strip() != target_cmd:
+            continue
+        if row.get("room_exit_code") != 0 or row.get("timed_out"):
+            continue
+        dur = row.get("duration_s")
+        if isinstance(dur, (int, float)) and not isinstance(dur, bool) and dur >= 0:
+            return float(dur)
+    return None
+
+
+def last_passed_duration(room, cmd: str, exclude_tid: str | None = None) -> float | None:
+    """Duration in seconds of `cmd` from its latest PASSED run on an accepted task in `room`."""
+    target = cmd.strip()
+    if not target:
+        return None
+    for tid in reversed(room.task_ids()):
+        if exclude_tid and tid == exclude_tid:
+            continue
+        task = store.read_json(room.task_dir(tid) / "task-state.json", default={}) or {}
+        if task.get("status") != "ACCEPTED" or not task.get("rounds"):
+            continue
+        for round_no in range(int(task["rounds"]), 0, -1):
+            rdir = room.round_dir(tid, round_no)
+            manual_paths = sorted(
+                rdir.glob("verify-manual-*.json"),
+                key=lambda p: int(p.stem.rsplit("-", 1)[-1]) if p.stem.rsplit("-", 1)[-1].isdigit() else -1,
+            )
+            for path in reversed(manual_paths):
+                dur = _passed_cmd_duration(store.read_json(path, default={}) or {}, target)
+                if dur is not None:
+                    return dur
+            run = store.read_json(rdir / "run.json", default={}) or {}
+            dur = _passed_cmd_duration(run.get("verify") or {}, target)
+            if dur is not None:
+                return dur
+    return None
+
+
+def slower_notices(room, results: list[dict], exclude_tid: str | None = None) -> list[str]:
+    """Return VERIFY_SLOWER notices for commands >2x and >=5s slower than their last accepted pass."""
+    notices: list[str] = []
+    for row in results or []:
+        if not isinstance(row, dict):
+            continue
+        cmd = str(row.get("command") or "").strip()
+        after = row.get("duration_s")
+        if not cmd or not isinstance(after, (int, float)) or isinstance(after, bool) or after < 0:
+            continue
+        before = last_passed_duration(room, cmd, exclude_tid=exclude_tid)
+        if before is None:
+            continue
+        if after > SLOWER_FACTOR * before and (after - before) >= SLOWER_MIN_DELTA_S:
+            notices.append(f"VERIFY_SLOWER ({cmd}, {before:g}s -> {after:g}s)")
+    return notices

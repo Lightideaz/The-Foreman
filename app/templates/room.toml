@@ -42,6 +42,7 @@ inner_loop       = 0                  # 1-5: after a round, verify in [container
                                       # code failures in the same conversation, up to this many times
 inner_loop_minutes = 30               # time budget for all fix iterations of one round
 review_pass        = false              # true: run a second executor conversation to review the round's diff
+red_check          = false              # true: after a passing verify, run changed test files against base_sha
 
 [policy]
 max_rounds           = 3

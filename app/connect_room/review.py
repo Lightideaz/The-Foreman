@@ -35,6 +35,7 @@ WARNING_TEXT = {
     "ELIDED_CODE": "placeholder text was written instead of code",
     "SHADOW_WRITE_LEAK": "the shadow self-review wrote files despite the deny rules; they were stashed and the branch reset",
     "INNER_LOOP_STUCK": "the loop stopped because consecutive fix iterations failed with the same line",
+    "TESTS_PASS_WITHOUT_CHANGE": "the task's changed tests passed on the original code, so they do not test the change",
 }
 
 # Generic risk signals in added lines (no project specifics: the tool is project-neutral).
@@ -55,6 +56,14 @@ _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|[._-](test|spec)\.[a-z]+
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
 MAX_HUNKS = 15
 BIG_DELETION = 40
+
+
+def is_test_file(path: str) -> bool:
+    """Return True if path matches the repository-neutral test file patterns."""
+    norm = str(path).strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return bool(norm and _TEST_PATH.search(norm))
 
 
 def _section(body: str, names: tuple[str, ...]) -> str:
@@ -177,11 +186,19 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
                          f"{', '.join(row.get('tests') or []) or '-'} | {row.get('check') or 'ok'} |")
         lines.append("")
 
-    warnings = run.get("warnings") or []
+    warnings = list(run.get("warnings") or [])
+    notices = list(run.get("notices") or [])
+    if manual:
+        for w in manual.get("warnings") or []:
+            if w not in warnings:
+                warnings.append(w)
+        for notice in manual.get("notices") or []:
+            if notice not in notices:
+                notices.append(notice)
     lines += ["## Warnings", ""]
     lines += [f"- **{w}**: {WARNING_TEXT.get(w.split(' ')[0], '')}".rstrip(": ") for w in warnings] or ["- none"]
-    if run.get("notices"):
-        lines.append(f"- notices: {', '.join(run['notices'])}")
+    if notices:
+        lines.append(f"- notices: {', '.join(notices)}")
     for m in (run.get("claim_mismatches") or [])[:5]:
         lines.append(f"- claim mismatch: {m}")
     lines.append("")
@@ -197,6 +214,14 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
                      + (f" - {c['failure_evidence']}" if c.get("failure_evidence") else ""))
     if not rows:
         lines.append("- no verify commands")
+    rc = (manual or {}).get("red_check") or verify.get("red_check")
+    if isinstance(rc, dict) and rc.get("status"):
+        rc_line = f"- red check: **{rc['status']}**"
+        if rc.get("duration_s") is not None:
+            rc_line += f" ({rc['duration_s']}s)"
+        if rc.get("reason"):
+            rc_line += f" - {rc['reason']}"
+        lines.append(rc_line)
     lines.append(f"- scope: {', '.join(checks.get('scope_violations') or []) or 'ok'} | protected: "
                  f"{', '.join(checks.get('protected_paths_touched') or []) or 'none'} | sensitive: "
                  f"{', '.join(checks.get('sensitive_files') or []) or 'none'}")

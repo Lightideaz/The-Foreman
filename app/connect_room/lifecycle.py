@@ -5,7 +5,7 @@ import contextlib
 import time
 from pathlib import Path
 
-from . import __version__, agent, classify, gitops, lock, proc, queue, render, review, rounds, store, verify
+from . import __version__, agent, classify, gitops, lock, proc, queue, redcheck, render, review, rounds, store, verify
 from .config import toml_str
 from .errors import Refused, UsageError
 from .state import Room, transition
@@ -383,15 +383,70 @@ def _verify_head(room: Room, task: dict, cmds: list[str], rebased_from: str | No
                               prefix=f"verify-manual-{k}", rerun_failed=room.config["verify"]["rerun_failed"])
     ok = all(r["room_exit_code"] == 0 and not r["timed_out"] for r in results)
     status = "PASSED" if ok else "FAILED"
+    notices = verify.slower_notices(room, results, exclude_tid=tid)
+    warnings: list[str] = []
+    red_result: dict | None = None
+    if status == "PASSED" and room.config["verify"]["red_check"]:
+        base_sha = task.get("base_sha")
+        if base_sha:
+            try:
+                test_files = [f["path"] for f in review.diff_files(room.repo, base_sha, head)
+                              if f["test"] and f["status"] != "D"]
+            except gitops.GitError as exc:
+                red_result = {"status": "error", "passed_commands": [], "duration_s": 0.0, "reason": str(exc)}
+            else:
+                red_result = redcheck.run(
+                    room.repo, base_sha, head, test_files, cmds,
+                    room.config["verify"]["timeout_minutes"] * 60,
+                )
+        else:
+            red_result = redcheck.run(
+                room.repo, "", head, [], cmds, room.config["verify"]["timeout_minutes"] * 60,
+            )
+        if red_result.get("status") == "not_caught":
+            warnings.append("TESTS_PASS_WITHOUT_CHANGE")
     record = {"ts": store.now_iso(), "head": head, "tree_clean": clean, "status": status, "commands": results,
               **verify.failure_summary(results)}
+    if red_result is not None:
+        record["red_check"] = red_result
+    if warnings:
+        record["warnings"] = warnings
+    if notices:
+        record["notices"] = notices
     if rebased_from:
         record["rebased_from"] = rebased_from
     store.write_json(rdir / f"verify-manual-{k}.json", record)
     room.event("manual_verify", tid, n, status=status, head=head, tree_clean=clean,
-               **({"rebased_from": rebased_from} if rebased_from else {}))
+               **({"rebased_from": rebased_from} if rebased_from else {}),
+               **({"red_check": red_result["status"]} if red_result else {}))
     run = store.read_json(rdir / "run.json", default=None)
     if isinstance(run, dict) and run.get("run_status") != "ROOM_ERROR":
+        run_changed = False
+        run_warnings = list(run.get("warnings") or [])
+        if red_result is not None:
+            if red_result.get("status") == "not_caught":
+                if "TESTS_PASS_WITHOUT_CHANGE" not in run_warnings:
+                    run_warnings.append("TESTS_PASS_WITHOUT_CHANGE")
+                    run_changed = True
+            elif "TESTS_PASS_WITHOUT_CHANGE" in run_warnings:
+                run_warnings.remove("TESTS_PASS_WITHOUT_CHANGE")
+                run_changed = True
+        run_notices = list(run.get("notices") or [])
+        for notice in notices:
+            if notice not in run_notices:
+                run_notices.append(notice)
+                run_changed = True
+        if run_changed:
+            run["warnings"] = run_warnings
+            run["notices"] = run_notices
+            if run_warnings:
+                run["verdict_hint"] = "NEEDS_ATTENTION"
+            elif (run.get("run_status") == "COMPLETED" and run.get("result_status") == "VALID"
+                  and run.get("agent_status") == "DONE"
+                  and (run.get("git") or {}).get("snapshot") in ("COMMITTED", "NO_CHANGES")
+                  and (run.get("verify") or {}).get("status") in ("PASSED", "AWAITING_ROOM_RUN")):
+                run["verdict_hint"] = "READY_FOR_REVIEW"
+            store.write_json(rdir / "run.json", run)
         review.write(room, tid, n, run, record)
     what = "verify of the rebased head" if rebased_from else "manual verify"
     lines = [f"{tid} {what} #{k}: {status}" + ("" if clean else " (tree was dirty: does not count for accept)")]
@@ -399,6 +454,13 @@ def _verify_head(room: Room, task: dict, cmds: list[str], rebased_from: str | No
               f" (exit {r['room_exit_code']}, {r['duration_s']}s, log {r['log']})"
               + (f" - {r['failure_evidence']}" if r.get("failure_evidence") and r.get("failure_class") != "flaky" else "")
               for r in results]
+    if red_result is not None:
+        lines.append(f"  red check: {red_result['status']} ({red_result['duration_s']}s)"
+                     + (f" - {red_result['reason']}" if red_result.get("reason") else ""))
+    for w in warnings:
+        lines.append(f"  warning: {w}")
+    for notice in notices:
+        lines.append(f"  notice: {notice}")
     lines.append("ok-clean" if ok and clean else "")
     return status, lines
 

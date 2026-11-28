@@ -63,6 +63,7 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "inner_loop": (int, 0),
         "inner_loop_minutes": (_NUM, 30),
         "review_pass": (bool, False),
+        "red_check": (bool, False),
     },
     "container": {
         "engine": (str, "docker"),
