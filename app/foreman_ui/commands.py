@@ -153,7 +153,7 @@ class Commands:
     def unpause(self, name: str) -> list[str]:
         return self._room(name, "unpause")
 
-    def stop(self, name: str, reason: str) -> list[str]:
+    def stop(self, name: str, reason: str = "") -> list[str]:
         return self._room(name, "stop") + [f"--reason={line(reason, 'reason', allow_empty=True)}"]
 
 

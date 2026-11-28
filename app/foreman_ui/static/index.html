@@ -161,6 +161,31 @@
     <div class="stats" id="room-stats"></div>
     <div class="board">
       <div class="stack">
+        <section class="panel live-panel" id="room-live-panel" aria-labelledby="live-panel-title" hidden>
+          <div class="panel-head">
+            <div class="live-head-left">
+              <span class="dot live" aria-hidden="true"></span>
+              <h2 id="live-panel-title" data-t="live.title"></h2>
+              <span class="muted small mono" id="live-meta"></span>
+            </div>
+            <button type="button" class="btn danger small" id="live-stop-btn" data-action="live-stop" data-t="room.stop"></button>
+          </div>
+          <div class="live-progress">
+            <div class="live-time-row">
+              <span class="muted small" data-t="live.elapsed"></span>
+              <span class="mono small ltr" id="live-time-text">00:00</span>
+            </div>
+            <div class="bar" id="live-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-t-aria="room.time_bar">
+              <div id="live-bar-fill"></div>
+            </div>
+          </div>
+          <div class="live-counters" id="live-counters">
+            <div class="live-counter"><b id="live-count-files">0</b><span data-t="live.files"></span></div>
+            <div class="live-counter"><b id="live-count-commands">0</b><span data-t="live.commands"></span></div>
+            <div class="live-counter"><b id="live-count-refusals">0</b><span data-t="live.refusals"></span></div>
+          </div>
+          <div class="live-events" id="live-events" aria-live="polite"></div>
+        </section>
         <section class="panel">
           <div class="panel-head"><h2 data-t="page.current_task"></h2><span id="room-task-chip"></span></div>
           <div id="room-task" class="rows"></div>

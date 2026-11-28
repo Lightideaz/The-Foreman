@@ -38,6 +38,11 @@ const state = {
   psRoom: null,
   projectSettings: null,
   psSaved: false,
+  live: null,
+  liveTimer: null,
+  liveTick: null,
+  liveEpoch: 0,
+  liveInFlight: 0,
 };
 
 /* ------------------------------------------------------------------ strings */
@@ -185,6 +190,7 @@ async function api(path, body, method) {
 function goOffline(message) {
   state.offline = true;
   clearTimeout(state.pollTimer);
+  stopLivePolling();
   const banner = $("offline");
   if (message) banner.textContent = message;
   banner.hidden = false;
@@ -217,6 +223,7 @@ function route() {
   if (!VIEWS.includes(view)) view = "rooms";
   const changed = state.view !== view;
   state.view = view;
+  if (view !== "room") stopLivePolling(true);
   for (const v of VIEWS) $(`view-${v}`).hidden = v !== view;
   markNav();
   if (view === "room") renderRoomPage();
@@ -675,6 +682,8 @@ function renderRoomPage() {
   $("room-missing").hidden = Boolean(row) || !state.roomsLoaded;
   $("room-content").hidden = !row;
   if (!row) {
+    stopLivePolling(true);
+    $("room-live-panel").hidden = true;
     $("room-title-path").textContent = "";
     $("room-title-chip").replaceChildren();
     return;
@@ -684,6 +693,8 @@ function renderRoomPage() {
   $("room-task").replaceChildren(...roomDetails(row));
   $("room-actions").replaceChildren(...roomActions(row).childNodes);
   if (row.error) {
+    stopLivePolling(true);
+    $("room-live-panel").hidden = true;
     for (const id of ["room-stats", "room-activity", "room-evidence", "room-settings", "room-task-chip", "room-evidence-chip"]) {
       $(id).replaceChildren();
     }
@@ -711,6 +722,174 @@ function renderRoomPage() {
     kv(t("set.time_limit"), t("set.time_limit_value", { n: row.timeout_minutes || "?" })),
     kv(t("set.paused"), s.paused === null ? t("set.no") : `${t("set.yes")}${s.paused ? ` · ${s.paused}` : ""}`),
     kv(t("set.folder"), row.dir));
+  syncRoomLive(row);
+}
+
+const LIVE_POLL_MS = 2000;
+const LIVE_MAX_EVENTS = 50;
+const LIVE_KIND = {
+  file_written: ["live.kind_file_written", "good"],
+  command: ["live.kind_command", "info"],
+  tool: ["live.kind_tool", "neutral"],
+  denied: ["live.kind_denied", "crit"],
+};
+
+function fmtClock(seconds) {
+  const secs = Math.max(0, Math.floor(seconds || 0));
+  const h = Math.floor(secs / 3600);
+  const mm = String(Math.floor((secs % 3600) / 60)).padStart(2, "0");
+  const ss = String(secs % 60).padStart(2, "0");
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function stopLivePolling(clearData = false) {
+  state.liveEpoch += 1;
+  state.liveInFlight = 0;
+  clearTimeout(state.liveTimer);
+  state.liveTimer = null;
+  clearInterval(state.liveTick);
+  state.liveTick = null;
+  if (clearData) state.live = null;
+}
+
+function newLiveState(room, task, round, elapsedS = 0, timeoutS = 0) {
+  return {
+    room,
+    task,
+    round,
+    offset: 0,
+    events: [],
+    counts: { file_written: 0, command: 0, denied: 0 },
+    elapsed_s: elapsedS,
+    timeout_s: timeoutS,
+    syncedAt: Date.now(),
+  };
+}
+
+function updateLiveClock() {
+  const live = state.live;
+  if (!live || state.view !== "room" || state.roomView !== live.room) return;
+  const elapsed = Math.max(0, live.elapsed_s + (Date.now() - live.syncedAt) / 1000);
+  const timeout = live.timeout_s || 0;
+  $("live-time-text").textContent = timeout > 0 ? `${fmtClock(elapsed)} / ${fmtClock(timeout)}` : fmtClock(elapsed);
+  const pct = timeout > 0 ? Math.min(100, (100 * elapsed) / timeout) : 0;
+  $("live-bar-fill").style.width = `${pct.toFixed(1)}%`;
+  const bar = $("live-bar");
+  bar.setAttribute("aria-valuenow", String(Math.round(pct)));
+  bar.classList.toggle("over", timeout > 0 && elapsed > timeout);
+}
+
+function renderLivePanel() {
+  const panel = $("room-live-panel");
+  const live = state.live;
+  if (!live || state.view !== "room" || state.roomView !== live.room) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  $("live-meta").textContent = t("ev.round", { task: live.task, n: live.round });
+  $("live-count-files").textContent = String(live.counts.file_written);
+  $("live-count-commands").textContent = String(live.counts.command);
+  $("live-count-refusals").textContent = String(live.counts.denied);
+  updateLiveClock();
+  if (!state.liveTick) state.liveTick = setInterval(updateLiveClock, 1000);
+
+  const items = live.events.slice(-LIVE_MAX_EVENTS).reverse();
+  $("live-events").replaceChildren(...(items.length
+    ? items.map((ev) => {
+        const [labelKey, tone] = LIVE_KIND[ev.kind] || LIVE_KIND.tool;
+        return el("div", { class: "live-ev" },
+          el("span", { class: "live-ev-time mono ltr", text: ev.time || "" }),
+          chip(t(labelKey), tone),
+          el("span", { class: "live-ev-text mono ltr", text: ev.text || "" }));
+      })
+    : [el("p", { class: "muted small", text: t("live.waiting") })]));
+}
+
+function syncRoomLive(row) {
+  const running = row.status && row.status.running;
+  if (!running) {
+    stopLivePolling(true);
+    $("room-live-panel").hidden = true;
+    return;
+  }
+  const sameRound = state.live && state.live.room === row.name
+    && state.live.task === running.task && state.live.round === running.round;
+  if (!sameRound) {
+    stopLivePolling(true);
+    const elapsedS = running.started_at ? (minutesSince(running.started_at) || 0) * 60 : 0;
+    const timeoutS = (row.timeout_minutes || 45) * 60;
+    state.live = newLiveState(row.name, running.task, running.round, elapsedS, timeoutS);
+  }
+  renderLivePanel();
+  if (!state.liveTimer && state.liveInFlight !== state.liveEpoch) pollLive(row.name);
+}
+
+async function pollLive(roomName) {
+  if (state.offline || state.view !== "room" || state.roomView !== roomName) {
+    stopLivePolling(true);
+    return;
+  }
+  clearTimeout(state.liveTimer);
+  state.liveTimer = null;
+  const epoch = state.liveEpoch;
+  state.liveInFlight = epoch;
+  const offset = state.live && state.live.room === roomName ? state.live.offset : 0;
+  try {
+    const res = await api(`/api/live?project=${encodeURIComponent(roomName)}&offset=${offset}`);
+    if (epoch !== state.liveEpoch || state.offline || state.view !== "room" || state.roomView !== roomName) return;
+    state.liveInFlight = 0;
+    if (!res.running) {
+      stopLivePolling(true);
+      $("room-live-panel").hidden = true;
+      loadRooms();
+      return;
+    }
+    const switched = !state.live || state.live.room !== roomName
+      || state.live.task !== res.task || state.live.round !== res.round;
+    if (switched) {
+      state.live = newLiveState(roomName, res.task, res.round, Number(res.elapsed_s) || 0, Number(res.timeout_s) || 0);
+      if (offset > 0) {
+        pollLive(roomName);
+        return;
+      }
+    }
+    state.live.offset = Number(res.offset) || 0;
+    state.live.elapsed_s = Number(res.elapsed_s) || 0;
+    state.live.timeout_s = Number(res.timeout_s) || 0;
+    state.live.syncedAt = Date.now();
+    for (const ev of res.events || []) {
+      if (ev.kind === "file_written") state.live.counts.file_written += 1;
+      else if (ev.kind === "command") state.live.counts.command += 1;
+      else if (ev.kind === "denied") state.live.counts.denied += 1;
+      state.live.events.push(ev);
+    }
+    if (state.live.events.length > LIVE_MAX_EVENTS) {
+      state.live.events = state.live.events.slice(-LIVE_MAX_EVENTS);
+    }
+    renderLivePanel();
+    state.liveTimer = setTimeout(() => pollLive(roomName), LIVE_POLL_MS);
+  } catch {
+    if (epoch !== state.liveEpoch || state.offline || state.view !== "room" || state.roomView !== roomName) return;
+    state.liveInFlight = 0;
+    state.liveTimer = setTimeout(() => pollLive(roomName), LIVE_POLL_MS);
+  }
+}
+
+async function liveStopRound(room) {
+  if (!room) return;
+  if (!window.confirm(t("live.stop_confirm", { room }))) return;
+  const btn = $("live-stop-btn");
+  if (btn) btn.disabled = true;
+  try {
+    await simpleAction("/api/stop", { room, reason: "stopped from the UI" }, t("dlg.stopped"));
+    setTimeout(() => {
+      loadRooms();
+      if (state.view === "room" && state.roomView === room) pollLive(room);
+    }, 1500);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function renderRunPill() {
@@ -2412,6 +2591,7 @@ const ACTIONS = {
   "rp-copy": () => copyReport(),
   "save-settings": () => saveSettings(),
   "save-project-settings": () => saveProjectSettings(),
+  "live-stop": () => liveStopRound(state.roomView),
   lang: () => switchLanguage(),
   "gs-reset": () => resetSetup(),
   "copy-room-instructions": () => copyInstructions(state.roomView),

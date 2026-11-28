@@ -26,7 +26,7 @@ os.environ.setdefault("GIT_CONFIG_VALUE_0", "*")
 from connect_room import __version__, config, roomtoml_edit
 from connect_room.errors import RoomError
 
-from . import attention, notify, reports, settings_store, setup, stacks, starter, token_economizer, usage_meter
+from . import attention, live, notify, reports, settings_store, setup, stacks, starter, token_economizer, usage_meter
 from .commands import (DEFAULT_ROOMS_DIR, ROOM_NAME, TOOL_HOME, Commands, InvalidInput, agy_models,
                        console_python, line, repo_paths, run, suggest_room_name, task_id)
 
@@ -656,7 +656,23 @@ class Handler(BaseHTTPRequestHandler):
         return self._simple(self.server.commands.unpause(str(body.get("room", ""))))
 
     def api_stop(self, query: dict, body: dict) -> dict:
-        return self._simple(self.server.commands.stop(str(body.get("room", "")), str(body.get("reason", ""))))
+        name = body.get("room") if "room" in body else body.get("project", "")
+        return self._simple(self.server.commands.stop(str(name), str(body.get("reason", ""))))
+
+    def api_live(self, query: dict, body: dict) -> dict:
+        name = (query.get("project") or [""])[0]
+        room_dir = self._project_dir_checked(name)
+        raw_offset = (query.get("offset") or ["0"])[0]
+        try:
+            offset = int(raw_offset)
+        except ValueError:
+            raise InvalidInput("offset must be a non-negative integer") from None
+        if offset < 0:
+            raise InvalidInput("offset must be a non-negative integer")
+        try:
+            return live.live_status(room_dir, offset)
+        except RoomError as exc:
+            raise InvalidInput(str(exc)) from None
 
     def api_open_folder(self, query: dict, body: dict) -> dict:
         room_dir = self.server.commands.room_dir(str(body.get("room", "")))
@@ -835,6 +851,7 @@ ROUTES = {
     ("POST", "/api/pause"): Handler.api_pause,
     ("POST", "/api/unpause"): Handler.api_unpause,
     ("POST", "/api/stop"): Handler.api_stop,
+    ("GET", "/api/live"): Handler.api_live,
     ("POST", "/api/open-folder"): Handler.api_open_folder,
     ("POST", "/api/prefs"): Handler.api_prefs,
     ("GET", "/api/report"): Handler.api_report,

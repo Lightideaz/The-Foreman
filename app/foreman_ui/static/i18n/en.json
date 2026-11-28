@@ -691,5 +691,16 @@
   "rp.usage_none": "No executor usage in this window",
   "rp.usage_threshold_off": "Alert: off",
   "rp.usage_threshold_set": "Alert: {threshold}",
-  "rp.usage_threshold_exceeded": "Alert: {threshold} (exceeded)"
+  "rp.usage_threshold_exceeded": "Alert: {threshold} (exceeded)",
+  "live.title": "Live activity",
+  "live.elapsed": "Elapsed / timeout",
+  "live.files": "Files written",
+  "live.commands": "Commands",
+  "live.refusals": "Refusals",
+  "live.waiting": "Waiting for executor events…",
+  "live.kind_file_written": "File",
+  "live.kind_command": "Command",
+  "live.kind_tool": "Tool",
+  "live.kind_denied": "Denied",
+  "live.stop_confirm": "Stop the running round in {room}? Partial work will be snapshotted on the task branch."
 }

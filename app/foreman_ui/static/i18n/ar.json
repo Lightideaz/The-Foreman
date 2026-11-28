@@ -691,5 +691,16 @@
   "rp.usage_none": "لا يوجد استهلاك للمنفّذ في هذه الفترة",
   "rp.usage_threshold_off": "التنبيه: معطّل",
   "rp.usage_threshold_set": "التنبيه: {threshold}",
-  "rp.usage_threshold_exceeded": "التنبيه: {threshold} (تم التجاوز)"
+  "rp.usage_threshold_exceeded": "التنبيه: {threshold} (تم التجاوز)",
+  "live.title": "النشاط المباشر",
+  "live.elapsed": "الوقت المنقضي / المهلة",
+  "live.files": "ملفات مكتوبة",
+  "live.commands": "أوامر",
+  "live.refusals": "عمليات مرفوضة",
+  "live.waiting": "بانتظار أحداث المنفّذ…",
+  "live.kind_file_written": "ملف",
+  "live.kind_command": "أمر",
+  "live.kind_tool": "أداة",
+  "live.kind_denied": "مرفوض",
+  "live.stop_confirm": "إيقاف الجولة الجارية في {room}؟ سيُحفظ العمل الجزئي على فرع المهمة."
 }
