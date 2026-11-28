@@ -23,12 +23,12 @@ os.environ.setdefault("GIT_CONFIG_COUNT", "1")
 os.environ.setdefault("GIT_CONFIG_KEY_0", "safe.directory")
 os.environ.setdefault("GIT_CONFIG_VALUE_0", "*")
 
-from connect_room import __version__, config, roomtoml_edit
+from connect_room import __version__, config, lock, proc, roomtoml_edit
 from connect_room.errors import RoomError
 
-from . import attention, live, notify, reports, settings_store, setup, stacks, starter, token_economizer, usage_meter
+from . import attention, live, model_suggest, notify, reports, settings_store, setup, stacks, starter, token_economizer, usage_meter
 from .commands import (DEFAULT_ROOMS_DIR, ROOM_NAME, TOOL_HOME, Commands, InvalidInput, agy_models,
-                       console_python, line, repo_paths, run, suggest_room_name, task_id)
+                       console_python, line, repo_paths, run, start_detached, suggest_room_name, task_id)
 
 STATIC = Path(__file__).with_name("static")
 PICK_FOLDER = Path(__file__).with_name("pick_folder.py")
@@ -752,20 +752,24 @@ class Handler(BaseHTTPRequestHandler):
         updates = body.get("updates")
         notifications = body.get("notifications")
         usage = body.get("usage")
+        models = body.get("models")
         if updates is not None and not isinstance(updates, dict):
             raise InvalidInput("updates must be a JSON object")
         if notifications is not None and not isinstance(notifications, dict):
             raise InvalidInput("notifications must be a JSON object")
         if usage is not None and not isinstance(usage, dict):
             raise InvalidInput("usage must be a JSON object")
-        if updates is None and notifications is None and usage is None:
-            raise InvalidInput("nothing to save: send updates, notifications, or usage")
+        if models is not None and not isinstance(models, dict):
+            raise InvalidInput("models must be a JSON object")
+        if updates is None and notifications is None and usage is None and models is None:
+            raise InvalidInput("nothing to save: send updates, notifications, usage, or models")
         try:
             return settings_store.save(
                 self._settings_home(),
                 updates=updates,
                 notifications=notifications,
                 usage=usage,
+                models=models,
             )
         except ValueError as exc:
             raise InvalidInput(str(exc)) from None
@@ -787,12 +791,26 @@ class Handler(BaseHTTPRequestHandler):
             raise InvalidInput("project not found")
         return room_dir
 
-    def _project_is_running(self, name: str) -> bool:
-        """Check whether a round is running or the room lock is held, the same way `status` does."""
+    def _task_dir_checked(self, room_dir: Path, raw_tid: object) -> tuple[str, Path, Path]:
+        if not isinstance(raw_tid, str):
+            raise InvalidInput("task id must look like T-0001")
+        tid = task_id(raw_tid)
+        tdir = room_dir / "tasks" / tid
+        task_md = tdir / "task.md"
+        if not inside(tdir, room_dir) or not task_md.is_file():
+            raise InvalidInput("task not found")
+        return tid, tdir, task_md
+
+    def _project_status_data(self, name: str) -> dict:
         res = self._room_json(self.server.commands.status(name))
         data = res["data"]
         if res["code"] != 0 or not isinstance(data, dict):
             raise InvalidInput(res["error"] or "could not check project status")
+        return data
+
+    def _project_is_running(self, name: str) -> bool:
+        """Check whether a round is running or the room lock is held, the same way `status` does."""
+        data = self._project_status_data(name)
         lock_info = data.get("lock")
         if isinstance(lock_info, dict) and lock_info.get("alive"):
             return True
@@ -800,6 +818,109 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(running, dict) and (running.get("dispatcher_alive") or running.get("agent_alive")):
             return True
         return False
+
+    def api_suggest(self, query: dict, body: dict) -> dict:
+        name = (query.get("project") or [""])[0]
+        raw_tid = (query.get("task") or [""])[0]
+        room_dir = self._project_dir_checked(name)
+        tid, _, task_md_path = self._task_dir_checked(room_dir, raw_tid)
+        task_md_text = task_md_path.read_text(encoding="utf-8-sig")
+        settings = settings_store.load(self._settings_home())
+        suggestion = model_suggest.suggest(task_md_text, settings)
+        return {
+            "project": room_dir.name,
+            "task": tid,
+            "model": suggestion["model"],
+            "reason": suggestion["reason"],
+        }
+
+    def api_dispatch(self, query: dict, body: dict) -> dict:
+        name = body.get("project") if "project" in body else body.get("room", "")
+        room_dir = self._project_dir_checked(name)
+        tid, tdir, task_md_path = self._task_dir_checked(room_dir, body.get("task"))
+
+        state_path = tdir / "task-state.json"
+        if not state_path.is_file():
+            raise InvalidInput("task state not found")
+        try:
+            task_state = json.loads(state_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            raise InvalidInput("could not read task state") from None
+        if not isinstance(task_state, dict):
+            raise InvalidInput("could not read task state")
+
+        status = task_state.get("status")
+        if status not in ("DRAFT", "REWORK_READY"):
+            raise InvalidInput(f"{tid} is {status}; dispatch needs DRAFT or REWORK_READY")
+
+        if (room_dir / "PAUSE").exists():
+            raise InvalidInput("project is paused; unpause it before dispatching")
+
+        lock_path = room_dir / lock.LOCK_NAME
+        if lock_path.exists() and lock.holder_alive(lock_path):
+            raise InvalidInput("cannot dispatch while a round is running")
+
+        room_state_path = room_dir / "state.json"
+        if room_state_path.is_file():
+            try:
+                room_state = json.loads(room_state_path.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                room_state = {}
+            if isinstance(room_state, dict):
+                running = room_state.get("running")
+                if isinstance(running, dict) and (
+                    proc.is_alive(running.get("dispatcher_pid"), running.get("dispatcher_image"))
+                    or proc.is_alive(running.get("agent_pid"), running.get("agent_image"))
+                ):
+                    raise InvalidInput("cannot dispatch while a round is running")
+                open_task = room_state.get("open_task")
+                if isinstance(open_task, str) and open_task and open_task != tid:
+                    raise InvalidInput(f"task {open_task} is open; accept or reject it first")
+
+        raw_model = body.get("model")
+        req_model = ""
+        if raw_model is not None:
+            if not isinstance(raw_model, str):
+                raise InvalidInput("model must be a string")
+            req_model = raw_model.strip()
+            if req_model and not config._MODEL.match(req_model):
+                raise InvalidInput(f"invalid model id: {req_model}")
+
+        task_md_text = task_md_path.read_text(encoding="utf-8-sig")
+        try:
+            meta, _ = config.parse_task(task_md_text)
+        except RoomError as exc:
+            raise InvalidInput(str(exc)) from None
+
+        if req_model:
+            chosen_model = req_model
+        else:
+            settings = settings_store.load(self._settings_home())
+            chosen_model = model_suggest.suggest(task_md_text, settings)["model"]
+
+        current_model = (meta.get("model") or "").strip() if isinstance(meta.get("model"), str) else ""
+        if chosen_model and chosen_model != current_model:
+            try:
+                model_suggest.set_task_model(task_md_path, chosen_model)
+            except RoomError as exc:
+                raise InvalidInput(str(exc)) from None
+
+        argv = self.server.commands.dispatch(room_dir.name, tid)
+        log_path = tdir / "ui-dispatch.log"
+        try:
+            raw_pid = start_detached(argv, log_path)
+        except OSError as exc:
+            raise InvalidInput(f"could not start dispatch: {exc}") from None
+
+        pid = raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) else None
+        return {
+            "ok": True,
+            "project": room_dir.name,
+            "task": tid,
+            "model": chosen_model,
+            "pid": pid,
+            "log": str(log_path),
+        }
 
     def api_project_settings_get(self, query: dict, body: dict) -> dict:
         name = (query.get("project") or [""])[0]
@@ -864,6 +985,8 @@ ROUTES = {
     ("GET", "/api/usage"): Handler.api_usage,
     ("GET", "/api/update-status"): Handler.api_update_status,
     ("GET", "/api/models"): Handler.api_models,
+    ("GET", "/api/suggest"): Handler.api_suggest,
+    ("POST", "/api/dispatch"): Handler.api_dispatch,
     ("GET", "/api/project-settings"): Handler.api_project_settings_get,
     ("PUT", "/api/project-settings"): Handler.api_project_settings_put,
     ("POST", "/api/heartbeat"): Handler.api_heartbeat,

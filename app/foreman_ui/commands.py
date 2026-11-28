@@ -156,6 +156,10 @@ class Commands:
     def stop(self, name: str, reason: str = "") -> list[str]:
         return self._room(name, "stop") + [f"--reason={line(reason, 'reason', allow_empty=True)}"]
 
+    def dispatch(self, name: str, tid: str) -> list[str]:
+        """Build argv for detached `room.py dispatch` (kept separate from synchronous ALLOWED commands)."""
+        return [self.python, str(ROOM_PY), "--room", str(self.room_dir(name)), "dispatch", task_id(tid)]
+
 
 def run(argv: list[str], timeout: float = 120) -> tuple[int, str, str]:
     """Run one room.py command; output is decoded as UTF-8 (room.py writes UTF-8)."""
@@ -171,6 +175,29 @@ def run(argv: list[str], timeout: float = 120) -> tuple[int, str, str]:
     except OSError as exc:
         return 127, "", str(exc)
     return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+
+
+def start_detached(argv: list[str], log_path: Path) -> int:
+    """Start `room.py dispatch` as a detached process with stdout/stderr redirected to `log_path`."""
+    kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+    else:
+        kwargs["start_new_session"] = True
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "ab") as log_fh:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            cwd=str(TOOL_HOME),
+            env=env,
+            close_fds=True,
+            **kwargs,
+        )
+    return proc.pid
 
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")

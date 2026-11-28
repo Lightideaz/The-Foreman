@@ -189,6 +189,7 @@
         <section class="panel">
           <div class="panel-head"><h2 data-t="page.current_task"></h2><span id="room-task-chip"></span></div>
           <div id="room-task" class="rows"></div>
+          <div id="room-dispatch" class="dispatch-box" hidden></div>
           <div id="room-actions" class="actions"></div>
         </section>
         <section class="panel">
@@ -468,6 +469,22 @@
           <span data-t="settings.alert_7d"></span>
           <input id="settings-alert-7d" class="input mono ltr" type="number" min="0" step="1" inputmode="numeric">
           <small class="muted" data-t="settings.alert_7d_hint"></small>
+        </label>
+      </div>
+    </div>
+
+    <div class="settings-section">
+      <h3 class="small muted" data-t="settings.models_title"></h3>
+      <div class="grid two">
+        <label class="field" for="settings-model-small">
+          <span data-t="settings.model_small"></span>
+          <div id="settings-model-small-slot"></div>
+          <small class="muted" data-t="settings.model_small_hint"></small>
+        </label>
+        <label class="field" for="settings-model-large">
+          <span data-t="settings.model_large"></span>
+          <div id="settings-model-large-slot"></div>
+          <small class="muted" data-t="settings.model_large_hint"></small>
         </label>
       </div>
     </div>

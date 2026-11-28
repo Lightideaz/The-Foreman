@@ -702,5 +702,16 @@
   "live.kind_command": "أمر",
   "live.kind_tool": "أداة",
   "live.kind_denied": "مرفوض",
-  "live.stop_confirm": "إيقاف الجولة الجارية في {room}؟ سيُحفظ العمل الجزئي على فرع المهمة."
+  "live.stop_confirm": "إيقاف الجولة الجارية في {room}؟ سيُحفظ العمل الجزئي على فرع المهمة.",
+  "settings.models_title": "نماذج المهام المقترحة",
+  "settings.model_small": "نموذج المهام الصغيرة (models.small)",
+  "settings.model_small_hint": "المهام التي تحتوي على 3 مسارات مسموحة و3 متطلبات على الأكثر.",
+  "settings.model_large": "نموذج المهام الكبيرة (models.large)",
+  "settings.model_large_hint": "المهام التي تتجاوز 3 مسارات مسموحة أو 3 متطلبات.",
+  "dispatch.model_label": "نموذج المنفّذ",
+  "dispatch.send": "إرسال إلى المنفّذ",
+  "dispatch.sending": "جارٍ الإرسال…",
+  "dispatch.sent": "تم إرسال {task} إلى المنفّذ.",
+  "dispatch.loading_suggestion": "جارٍ فحص حجم المهمة…",
+  "dispatch.paused_hint": "استأنف هذا المشروع قبل إرسال مهمة."
 }

@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from connect_room import config
+
 DIR_NAME = ".foreman"
 SETTINGS_FILE = "settings.json"
 STATUS_FILE = "update-status.json"
@@ -25,6 +27,8 @@ UPDATE_STATES = ("idle", "installed", "failed", "rolled_back")
 DEFAULT_NOTIFICATIONS_ENABLED = True
 DEFAULT_ALERT_TOKENS_5H = 0
 DEFAULT_ALERT_TOKENS_7D = 0
+DEFAULT_SMALL_MODEL = "gemini-3.8-flash-high"
+DEFAULT_LARGE_MODEL = "gemini-4-hydrogen-high"
 _UNSET = object()
 
 
@@ -56,6 +60,25 @@ def _is_valid_tokens(value: object) -> bool:
         and not isinstance(value, bool)
         and value >= 0
     )
+
+
+def _clean_model(value: object, default: str, field: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a string")
+    cleaned = value.strip()
+    if not cleaned:
+        return default
+    if not config._MODEL.match(cleaned):
+        raise ValueError(f"{field} {cleaned!r} is not a valid model id")
+    return cleaned
+
+
+def _valid_model_or_default(value: object, default: str) -> str:
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned and config._MODEL.match(cleaned):
+            return cleaned
+    return default
 
 
 def _atomic_write_json(path: Path, data: dict[str, Any], retries: int = 5) -> None:
@@ -105,6 +128,13 @@ def load(home: Path | str | None = None) -> dict[str, Any]:
     usage["alert_tokens_7d"] = a7d if _is_valid_tokens(a7d) else DEFAULT_ALERT_TOKENS_7D
     out["usage"] = usage
 
+    if "models" in raw:
+        raw_models = raw.get("models")
+        models = dict(raw_models) if isinstance(raw_models, dict) else {}
+        models["small"] = _valid_model_or_default(models.get("small"), DEFAULT_SMALL_MODEL)
+        models["large"] = _valid_model_or_default(models.get("large"), DEFAULT_LARGE_MODEL)
+        out["models"] = models
+
     return out
 
 
@@ -119,6 +149,7 @@ def save(
     updates: dict[str, Any] | None = None,
     notifications: dict[str, Any] | None = None,
     usage: dict[str, Any] | None = None,
+    models: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate and atomically save settings, preserving unknown keys."""
     if updates_mode is _UNSET and isinstance(updates, dict):
@@ -131,6 +162,16 @@ def save(
         alert_tokens_5h = usage.get("alert_tokens_5h")
     if alert_tokens_7d is _UNSET and isinstance(usage, dict):
         alert_tokens_7d = usage.get("alert_tokens_7d")
+
+    model_small: object = _UNSET
+    model_large: object = _UNSET
+    if models is not None:
+        if not isinstance(models, dict):
+            raise ValueError("models must be an object")
+        if "small" in models:
+            model_small = _clean_model(models.get("small"), DEFAULT_SMALL_MODEL, "models.small")
+        if "large" in models:
+            model_large = _clean_model(models.get("large"), DEFAULT_LARGE_MODEL, "models.large")
 
     if updates_mode is not _UNSET:
         if not isinstance(updates_mode, str) or updates_mode not in MODES:
@@ -183,6 +224,19 @@ def save(
     elif "alert_tokens_7d" not in curr_usage:
         curr_usage["alert_tokens_7d"] = DEFAULT_ALERT_TOKENS_7D
     out["usage"] = curr_usage
+
+    if models is not None or "models" in raw:
+        raw_models = raw.get("models")
+        curr_models = dict(raw_models) if isinstance(raw_models, dict) else {}
+        if model_small is not _UNSET:
+            curr_models["small"] = model_small
+        else:
+            curr_models["small"] = _valid_model_or_default(curr_models.get("small"), DEFAULT_SMALL_MODEL)
+        if model_large is not _UNSET:
+            curr_models["large"] = model_large
+        else:
+            curr_models["large"] = _valid_model_or_default(curr_models.get("large"), DEFAULT_LARGE_MODEL)
+        out["models"] = curr_models
 
     _atomic_write_json(path, out)
     return out

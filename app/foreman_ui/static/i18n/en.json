@@ -702,5 +702,16 @@
   "live.kind_command": "Command",
   "live.kind_tool": "Tool",
   "live.kind_denied": "Denied",
-  "live.stop_confirm": "Stop the running round in {room}? Partial work will be snapshotted on the task branch."
+  "live.stop_confirm": "Stop the running round in {room}? Partial work will be snapshotted on the task branch.",
+  "settings.models_title": "Suggested task models",
+  "settings.model_small": "Small task model (models.small)",
+  "settings.model_small_hint": "Tasks with at most 3 allowed paths and 3 requirements.",
+  "settings.model_large": "Large task model (models.large)",
+  "settings.model_large_hint": "Tasks with more than 3 allowed paths or 3 requirements.",
+  "dispatch.model_label": "Executor model",
+  "dispatch.send": "Send to executor",
+  "dispatch.sending": "Sending…",
+  "dispatch.sent": "{task} sent to executor.",
+  "dispatch.loading_suggestion": "Checking task size…",
+  "dispatch.paused_hint": "Unpause this project before sending a task."
 }

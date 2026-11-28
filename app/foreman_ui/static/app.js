@@ -43,6 +43,12 @@ const state = {
   liveTick: null,
   liveEpoch: 0,
   liveInFlight: 0,
+  dispatchSuggestion: null,
+  dispatchSuggestionInFlight: null,
+  dispatchSelected: {},
+  dispatchBusy: false,
+  dispatching: null,
+  settingsDirty: false,
 };
 
 /* ------------------------------------------------------------------ strings */
@@ -684,6 +690,8 @@ function renderRoomPage() {
   if (!row) {
     stopLivePolling(true);
     $("room-live-panel").hidden = true;
+    $("room-dispatch").hidden = true;
+    $("room-dispatch").replaceChildren();
     $("room-title-path").textContent = "";
     $("room-title-chip").replaceChildren();
     return;
@@ -695,6 +703,8 @@ function renderRoomPage() {
   if (row.error) {
     stopLivePolling(true);
     $("room-live-panel").hidden = true;
+    $("room-dispatch").hidden = true;
+    $("room-dispatch").replaceChildren();
     for (const id of ["room-stats", "room-activity", "room-evidence", "room-settings", "room-task-chip", "room-evidence-chip"]) {
       $(id).replaceChildren();
     }
@@ -722,7 +732,135 @@ function renderRoomPage() {
     kv(t("set.time_limit"), t("set.time_limit_value", { n: row.timeout_minutes || "?" })),
     kv(t("set.paused"), s.paused === null ? t("set.no") : `${t("set.yes")}${s.paused ? ` · ${s.paused}` : ""}`),
     kv(t("set.folder"), row.dir));
+  renderDispatchBox(row);
   syncRoomLive(row);
+}
+
+function isDispatchStarting(roomName, taskId) {
+  const d = state.dispatching;
+  if (!d || d.room !== roomName || Date.now() >= d.until) return false;
+  return !taskId || d.task === taskId;
+}
+
+async function loadDispatchSuggestion(roomName, taskId) {
+  const key = `${roomName}:${taskId}`;
+  if (state.dispatchSuggestion && state.dispatchSuggestion.key === key) return;
+  if (state.dispatchSuggestionInFlight === key) return;
+  state.dispatchSuggestionInFlight = key;
+  try {
+    const [, sug] = await Promise.all([
+      loadModelsOnce(),
+      api(`/api/suggest?project=${encodeURIComponent(roomName)}&task=${encodeURIComponent(taskId)}`),
+    ]);
+    state.dispatchSuggestion = {
+      key,
+      model: sug && typeof sug.model === "string" ? sug.model : DEFAULT_SMALL_MODEL,
+      reason: sug && typeof sug.reason === "string" ? sug.reason : "",
+      error: "",
+    };
+  } catch (err) {
+    state.dispatchSuggestion = {
+      key,
+      model: DEFAULT_SMALL_MODEL,
+      reason: "",
+      error: err.message || "failed to suggest model",
+    };
+  } finally {
+    if (state.dispatchSuggestionInFlight === key) state.dispatchSuggestionInFlight = null;
+    if (state.view === "room" && state.roomView === roomName) renderRoomPage();
+  }
+}
+
+function renderDispatchBox(row) {
+  const box = $("room-dispatch");
+  if (!box) return;
+  const s = row && row.status;
+  const latest = row && row.latest;
+  const canDraft = Boolean(!row.error && s && !s.running && latest && latest.status === "DRAFT"
+    && !isDispatchStarting(row.name, latest.task));
+  if (!canDraft) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+
+  const key = `${row.name}:${latest.task}`;
+  const sug = state.dispatchSuggestion && state.dispatchSuggestion.key === key ? state.dispatchSuggestion : null;
+  if (!sug) loadDispatchSuggestion(row.name, latest.task);
+
+  const suggestedModel = sug ? sug.model : "";
+  const candidates = [];
+  if (Array.isArray(state.models)) {
+    for (const m of state.models) {
+      if (m && !candidates.includes(m)) candidates.push(m);
+    }
+  }
+  if (suggestedModel && !candidates.includes(suggestedModel)) candidates.push(suggestedModel);
+  if (!Array.isArray(state.models)) {
+    for (const m of [DEFAULT_SMALL_MODEL, DEFAULT_LARGE_MODEL]) {
+      if (!candidates.includes(m)) candidates.push(m);
+    }
+  }
+
+  const chosen = state.dispatchSelected[key] && candidates.includes(state.dispatchSelected[key])
+    ? state.dispatchSelected[key]
+    : (suggestedModel || candidates[0] || DEFAULT_SMALL_MODEL);
+
+  const select = el("select", {
+    id: "dispatch-model",
+    class: "input ltr",
+    disabled: Boolean(state.dispatchBusy),
+    onchange: () => { state.dispatchSelected[key] = select.value; },
+  }, candidates.map((m) => el("option", { value: m, text: m })));
+  select.value = chosen;
+
+  const sendBtn = el("button", {
+    type: "button",
+    class: "btn primary",
+    id: "dispatch-send-btn",
+    disabled: Boolean(s.paused !== null || state.dispatchBusy || !chosen),
+    text: t(state.dispatchBusy ? "dispatch.sending" : "dispatch.send"),
+    onclick: () => sendToExecutor(row, latest.task),
+  });
+
+  const reasonText = sug ? (sug.reason || sug.error || "") : t("dispatch.loading_suggestion");
+  box.replaceChildren(
+    el("div", { class: "dispatch-row" },
+      el("label", { class: "field dispatch-field", for: "dispatch-model" },
+        el("span", { text: t("dispatch.model_label") }),
+        select),
+      sendBtn),
+    reasonText ? el("div", { class: "dispatch-reason", id: "dispatch-reason", dir: "auto", text: reasonText }) : null,
+    s.paused !== null ? el("p", { class: "muted small", text: t("dispatch.paused_hint") }) : null,
+  );
+  box.hidden = false;
+}
+
+async function sendToExecutor(row, taskId) {
+  if (state.dispatchBusy) return;
+  const select = $("dispatch-model");
+  const model = select ? select.value : "";
+  state.dispatchBusy = true;
+  renderDispatchBox(row);
+  try {
+    await api("/api/dispatch", { project: row.name, task: taskId, model });
+    delete state.dispatchSelected[`${row.name}:${taskId}`];
+    state.dispatchSuggestion = null;
+    state.dispatching = { room: row.name, task: taskId, until: Date.now() + 15000 };
+    const timeoutS = (row.timeout_minutes || 45) * 60;
+    state.live = newLiveState(row.name, taskId, 1, 0, timeoutS);
+    toast(t("dispatch.sent", { task: taskId }));
+    renderLivePanel();
+    setTimeout(() => {
+      if (state.view === "room" && state.roomView === row.name) pollLive(row.name);
+    }, 500);
+    setTimeout(loadRooms, 1000);
+  } catch (err) {
+    toast(err.message, 8000);
+  } finally {
+    state.dispatchBusy = false;
+    renderRoomPage();
+  }
 }
 
 const LIVE_POLL_MS = 2000;
@@ -809,10 +947,20 @@ function renderLivePanel() {
 function syncRoomLive(row) {
   const running = row.status && row.status.running;
   if (!running) {
+    const latest = row.latest;
+    const finishedFast = state.dispatching && state.dispatching.room === row.name && latest
+      && latest.task === state.dispatching.task && latest.round > 0 && latest.status !== "DRAFT";
+    if (!finishedFast && isDispatchStarting(row.name)) {
+      renderLivePanel();
+      if (!state.liveTimer && state.liveInFlight !== state.liveEpoch) pollLive(row.name);
+      return;
+    }
+    if (state.dispatching && state.dispatching.room === row.name) state.dispatching = null;
     stopLivePolling(true);
     $("room-live-panel").hidden = true;
     return;
   }
+  if (state.dispatching && state.dispatching.room === row.name) state.dispatching = null;
   const sameRound = state.live && state.live.room === row.name
     && state.live.task === running.task && state.live.round === running.round;
   if (!sameRound) {
@@ -840,11 +988,18 @@ async function pollLive(roomName) {
     if (epoch !== state.liveEpoch || state.offline || state.view !== "room" || state.roomView !== roomName) return;
     state.liveInFlight = 0;
     if (!res.running) {
+      if (isDispatchStarting(roomName)) {
+        renderLivePanel();
+        state.liveTimer = setTimeout(() => pollLive(roomName), 1000);
+        return;
+      }
+      if (state.dispatching && state.dispatching.room === roomName) state.dispatching = null;
       stopLivePolling(true);
       $("room-live-panel").hidden = true;
       loadRooms();
       return;
     }
+    if (state.dispatching && state.dispatching.room === roomName) state.dispatching = null;
     const switched = !state.live || state.live.room !== roomName
       || state.live.task !== res.task || state.live.round !== res.round;
     if (switched) {
@@ -2319,6 +2474,46 @@ function formatCheckTime(iso) {
   return rel ? `${formatted} (${rel})` : formatted;
 }
 
+const DEFAULT_SMALL_MODEL = "gemini-3.8-flash-high";
+const DEFAULT_LARGE_MODEL = "gemini-4-hydrogen-high";
+
+function markSettingsDirty() {
+  state.settingsDirty = true;
+  state.settingsSaved = false;
+  $("settings-saved-chip").hidden = true;
+  $("settings-save-state").textContent = "";
+}
+
+function renderUserModelField(slotId, inputId, currentValue, defaultValue) {
+  const slot = $(slotId);
+  if (!slot) return;
+  const val = (typeof currentValue === "string" && currentValue.trim()) ? currentValue.trim() : defaultValue;
+  if (Array.isArray(state.models)) {
+    const opts = state.models.map((m) => el("option", { value: m, text: m }));
+    if (val && !state.models.includes(val)) opts.push(el("option", { value: val, text: val }));
+    const select = el("select", {
+      id: inputId,
+      class: "input ltr",
+      onchange: markSettingsDirty,
+      oninput: markSettingsDirty,
+    }, opts);
+    select.value = val;
+    slot.replaceChildren(select);
+    return;
+  }
+  const input = el("input", {
+    id: inputId,
+    class: "input mono ltr",
+    type: "text",
+    value: val,
+    placeholder: defaultValue,
+    autocomplete: "off",
+    spellcheck: "false",
+    oninput: markSettingsDirty,
+  });
+  slot.replaceChildren(input);
+}
+
 function renderSettings() {
   const updates = (state.settings && state.settings.updates) || {};
   const mode = updates.mode === "manual" ? "manual" : "auto";
@@ -2333,6 +2528,10 @@ function renderSettings() {
   const usage = (state.settings && state.settings.usage) || {};
   $("settings-alert-5h").value = String(usage.alert_tokens_5h ?? 0);
   $("settings-alert-7d").value = String(usage.alert_tokens_7d ?? 0);
+
+  const models = (state.settings && state.settings.models) || {};
+  renderUserModelField("settings-model-small-slot", "settings-model-small", models.small, DEFAULT_SMALL_MODEL);
+  renderUserModelField("settings-model-large-slot", "settings-model-large", models.large, DEFAULT_LARGE_MODEL);
 
   $("settings-current-version").textContent = (state.updateStatus && state.updateStatus.current) || state.updateCurrent || "—";
   $("settings-last-check").textContent = formatCheckTime(state.updateStatus && state.updateStatus.checked_at);
@@ -2523,7 +2722,10 @@ async function saveProjectSettings() {
 }
 
 async function loadSettings(keepSaved = false) {
-  if (state.view === "settings") loadProjectSettings(keepSaved);
+  if (state.view === "settings") {
+    state.settingsDirty = false;
+    loadProjectSettings(keepSaved);
+  }
   try {
     const [settings, upd] = await Promise.all([api("/api/settings"), api("/api/update-status")]);
     state.settings = settings;
@@ -2537,6 +2739,11 @@ async function loadSettings(keepSaved = false) {
   renderSettings();
   renderUpdateBanner();
   loadUsage();
+  if (state.view === "settings" && !state.modelsLoaded) {
+    loadModelsOnce().then(() => {
+      if (state.view === "settings" && !state.settingsDirty && state.settings) renderSettings();
+    });
+  }
 }
 
 async function saveSettings() {
@@ -2563,6 +2770,10 @@ async function saveSettings() {
     $("settings-alert-7d").focus();
     return;
   }
+  const smallEl = $("settings-model-small");
+  const largeEl = $("settings-model-large");
+  const modelSmall = (smallEl ? smallEl.value : "").trim() || DEFAULT_SMALL_MODEL;
+  const modelLarge = (largeEl ? largeEl.value : "").trim() || DEFAULT_LARGE_MODEL;
   const btn = $("settings-save");
   btn.disabled = true;
   try {
@@ -2570,8 +2781,11 @@ async function saveSettings() {
       updates: { mode, check_hours: hours },
       notifications: { enabled: notifEnabled },
       usage: { alert_tokens_5h: alert5h, alert_tokens_7d: alert7d },
+      models: { small: modelSmall, large: modelLarge },
     }, "PUT");
+    state.settingsDirty = false;
     state.settingsSaved = true;
+    state.dispatchSuggestion = null;
     renderSettings();
     renderUpdateBanner();
     loadUsage();
@@ -2638,11 +2852,7 @@ for (const b of document.querySelectorAll("[data-range]")) {
 }
 for (const id of ["settings-mode-auto", "settings-mode-manual", "settings-check-hours",
                   "settings-notifications-enabled", "settings-alert-5h", "settings-alert-7d"]) {
-  $(id).addEventListener("input", () => {
-    state.settingsSaved = false;
-    $("settings-saved-chip").hidden = true;
-    $("settings-save-state").textContent = "";
-  });
+  $(id).addEventListener("input", markSettingsDirty);
 }
 $("ps-project").addEventListener("change", (event) => { state.psRoom = event.target.value; loadProjectSettings(); });
 for (const id of ["ps-effort", "ps-room-run", "ps-timeout", "ps-max-rounds", "ps-inner-loop", "ps-review-pass",
