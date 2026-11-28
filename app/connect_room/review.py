@@ -33,6 +33,7 @@ WARNING_TEXT = {
     "TESTS_CHANGED_IN_LOOP": "a fix iteration changed a test file: check it did not weaken the test",
     "REQUIREMENT_MAP_GAPS": "the requirement map is incomplete or names tests the diff does not contain",
     "ELIDED_CODE": "placeholder text was written instead of code",
+    "SHADOW_WRITE_LEAK": "the shadow self-review wrote files despite the deny rules; they were stashed and the branch reset",
     "INNER_LOOP_STUCK": "the loop stopped because consecutive fix iterations failed with the same line",
 }
 

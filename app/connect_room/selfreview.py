@@ -175,7 +175,17 @@ def run(room, c: dict, launch: Launcher, brief: str, round_result: dict,
 
     files_changed: list[str] = []
     committed = False
-    if not shadow:
+    if shadow:
+        # Shadow must leave the branch untouched. If the deny rules did not hold, keep the writes in a stash
+        # (evidence, nothing deleted) and put the branch back where it was.
+        leaked = gitops.run(repo, "status", "--porcelain").stdout.strip()
+        if leaked or gitops.rev(repo) != head_before_sr:
+            if leaked:
+                gitops.run(repo, "stash", "push", "-u", "-m", f"{task['id']} self-review shadow leak")
+            gitops.run(repo, "reset", "--hard", head_before_sr)
+            if "SHADOW_WRITE_LEAK" not in warnings:
+                warnings.append("SHADOW_WRITE_LEAK")
+    else:
         allowed = c["meta"].get("allowed_paths") or []
         sr_git = rounds.capture(room, task, n, head_before_sr, allowed, c["meta"]["title"],
                                 sr_status, label="self-review")
