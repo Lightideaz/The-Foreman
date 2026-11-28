@@ -352,5 +352,65 @@ class InitTests(unittest.TestCase):
         self.assertIn("--room is required", err)
 
 
+class PreambleTests(unittest.TestCase):
+    def setUp(self):
+        self.path = TOOL_HOME / "prompts" / "gemini-preamble.md"
+        self.text = self.path.read_text(encoding="utf-8")
+
+    def test_preamble_r1_plan_before_editing(self):
+        rule = (
+            "12. Before editing, write a short plan in your working notes answering (a) inputs and outputs,\n"
+            "    (b) edge cases and null/empty values, (c) compatibility with existing callers."
+        )
+        self.assertIn(rule, self.text)
+        self.assertIn("(a) inputs and outputs", self.text)
+        self.assertIn("(b) edge cases and null/empty values", self.text)
+        self.assertIn("(c) compatibility with existing callers", self.text)
+
+    def test_preamble_r2_write_files_completely(self):
+        rule = (
+            "13. Write every edited file completely; never use placeholders such as \"rest of the code\", \"...\",\n"
+            "    or \"unchanged\"; never drop existing imports."
+        )
+        self.assertIn(rule, self.text)
+        self.assertIn("never use placeholders such as \"rest of the code\"", self.text)
+        self.assertIn("never drop existing imports", self.text)
+
+    def test_preamble_r3_follow_reference_files(self):
+        rule = (
+            "14. Follow the reference files named in the task as the pattern for naming, error handling and\n"
+            "    response shape."
+        )
+        self.assertIn(rule, self.text)
+        self.assertIn("pattern for naming, error handling and response shape", self.text.replace("\n    ", " "))
+
+    def test_preamble_r4_reread_diff_senior_reviewer(self):
+        rule = (
+            "15. Before finishing, re-read your whole diff as a strict senior reviewer (security, crashes,\n"
+            "    missing cases, scope) and fix what you find, then run the self-check commands."
+        )
+        self.assertIn(rule, self.text)
+        self.assertIn("re-read your whole diff as a strict senior reviewer", self.text)
+        self.assertIn("self-check commands", self.text)
+
+    def test_preamble_r5_rules_appended_and_numbered(self):
+        # Assert rules 1 through 15 are sequentially numbered and all present
+        for i in range(1, 16):
+            self.assertRegex(self.text, rf"(?m)^{i}\. ")
+        pos11 = self.text.find("11. Write in English.")
+        pos12 = self.text.find("12. Before editing")
+        pos13 = self.text.find("13. Write every edited file completely")
+        pos14 = self.text.find("14. Follow the reference files")
+        pos15 = self.text.find("15. Before finishing")
+        self.assertTrue(pos11 < pos12 < pos13 < pos14 < pos15)
+        # Assert the four new rules are present
+        self.assertIn("inputs and outputs", self.text)
+        self.assertIn("placeholders", self.text)
+        self.assertIn("reference files", self.text)
+        self.assertIn("senior reviewer", self.text)
+        # Assert project-neutral (no toolchains, user paths, or specific project names)
+        self.assertIsNone(re.search(r"(?i)pnpm|turbo\.json|husky|[A-Z]:\\Users\\", self.text))
+
+
 if __name__ == "__main__":
     unittest.main()

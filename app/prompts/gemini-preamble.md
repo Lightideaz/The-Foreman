@@ -24,3 +24,11 @@ Rules — not optional:
 10. Do not write a report file. Your final answer is the JSON object defined by the provided schema,
     and nothing else.
 11. Write in English. Keep Arabic product text exactly as specified (UTF-8).
+12. Before editing, write a short plan in your working notes answering (a) inputs and outputs,
+    (b) edge cases and null/empty values, (c) compatibility with existing callers.
+13. Write every edited file completely; never use placeholders such as "rest of the code", "...",
+    or "unchanged"; never drop existing imports.
+14. Follow the reference files named in the task as the pattern for naming, error handling and
+    response shape.
+15. Before finishing, re-read your whole diff as a strict senior reviewer (security, crashes,
+    missing cases, scope) and fix what you find, then run the self-check commands.
