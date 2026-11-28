@@ -974,7 +974,8 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `stuck_watch` | `{median_s, samples, threshold_s, flagged_at_s}` | §8 likely stuck |
 | `tools` | `{mode, enforcement, denied_patterns, offered, denied_offered[], used[], used_denied[]}` | §6 denied tools |
 | `requirement_map` | `{ids, rows: [{id, files, tests, check}], gaps}` \| null | §7 |
-| new warnings | | `FAN_OUT_USED`, `DENIED_TOOL_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS` |
+| new warnings | | `FAN_OUT_USED`, `DENIED_TOOL_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS`, `ELIDED_CODE` |
+| `warnings` (`ELIDED_CODE`) | string | `ELIDED_CODE (file:line, …)` listing up to 10 entries when added lines contain placeholders instead of code |
 | new notices | | `LIKELY_STUCK (…)`, `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)` |
 
 **`verify-manual-<k>.json`:** `failure_class`, `failure_classes`, commands as above, `rebased_from` (the reviewed head, when accept verified a rebased head).

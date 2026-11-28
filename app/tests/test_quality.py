@@ -263,3 +263,212 @@ class LikelyStuckTests(RoomCase):
         self.dispatch(tid, "done_ok")
         sw = read_run(self.room, tid)["stuck_watch"]
         self.assertEqual((sw["samples"], sw["threshold_s"], sw["flagged_at_s"]), (0, None, None))
+
+
+class ElidedCodeTests(unittest.TestCase):
+    def test_elided_lines_positives(self):
+        diff = (
+            "diff --git a/src/app.py b/src/app.py\n"
+            "--- a/src/app.py\n"
+            "+++ b/src/app.py\n"
+            "@@ -1,3 +1,15 @@\n"
+            " context 1\n"
+            "+// rest of the code\n"
+            "+# rest of code\n"
+            "+// remain same\n"
+            "+# remains the same\n"
+            "+// ... existing code ...\n"
+            "+// unchanged\n"
+            "+# unchanged\n"
+            "+/* unchanged */\n"
+            "+ * logic unchanged\n"
+            "+...\n"
+            "+# ...\n"
+            "+// ...\n"
+            "+// TODO: implement\n"
+            "+# TODO: implement\n"
+            " context 2\n"
+        )
+        hits = review.elided_lines(diff)
+        self.assertEqual(len(hits), 14)
+        expected_patterns = [
+            (2, "// rest of the code"),
+            (3, "# rest of code"),
+            (4, "// remain same"),
+            (5, "# remains the same"),
+            (6, "// ... existing code ..."),
+            (7, "// unchanged"),
+            (8, "# unchanged"),
+            (9, "/* unchanged */"),
+            (10, " * logic unchanged"),
+            (11, "..."),
+            (12, "# ..."),
+            (13, "// ..."),
+            (14, "// TODO: implement"),
+            (15, "# TODO: implement"),
+        ]
+        for (line, text), (p, l, t) in zip(expected_patterns, hits):
+            self.assertEqual(p, "src/app.py")
+            self.assertEqual(l, line)
+            self.assertEqual(t, text)
+
+    def test_elided_lines_negatives(self):
+        # 1. Removed lines with the same patterns
+        diff_removed = (
+            "diff --git a/src/app.py b/src/app.py\n"
+            "--- a/src/app.py\n"
+            "+++ b/src/app.py\n"
+            "@@ -1,8 +1,2 @@\n"
+            "-// rest of the code\n"
+            "-# remains the same\n"
+            "-// existing code\n"
+            "-// unchanged\n"
+            "-...\n"
+            "-# ...\n"
+            "-// ...\n"
+            "-// TODO: implement\n"
+            " context\n"
+            "+int real_code = 1;\n"
+        )
+        self.assertEqual(review.elided_lines(diff_removed), [])
+
+        # 2. Markdown files are ignored
+        diff_md = (
+            "diff --git a/README.md b/README.md\n"
+            "--- a/README.md\n"
+            "+++ b/README.md\n"
+            "@@ -1 +1,7 @@\n"
+            "+rest of the code\n"
+            "+remains the same\n"
+            "+existing code\n"
+            "+// unchanged\n"
+            "+...\n"
+            "+TODO: implement\n"
+            "diff --git a/docs/spec.markdown b/docs/spec.markdown\n"
+            "--- a/docs/spec.markdown\n"
+            "+++ b/docs/spec.markdown\n"
+            "@@ -1 +1,2 @@\n"
+            "+# ...\n"
+        )
+        self.assertEqual(review.elided_lines(diff_md), [])
+
+        # 3. Ordinary prose strings that are not comments
+        diff_prose = (
+            "diff --git a/src/app.py b/src/app.py\n"
+            "--- a/src/app.py\n"
+            "+++ b/src/app.py\n"
+            "@@ -1 +1,9 @@\n"
+            '+status = "unchanged"\n'
+            "+msg = 'the file is unchanged'\n"
+            '+print("unchanged")\n'
+            '+if status == "unchanged":\n'
+            '+url = "https://example.com/unchanged"\n'
+            '+/* note */ call("unchanged")\n'
+            '+def bar(): ...\n'
+            '+foo(...)\n'
+            '+// TODO: fix something else\n'
+        )
+        self.assertEqual(review.elided_lines(diff_prose), [])
+
+    def test_warning_formatting_and_limit(self):
+        from pathlib import Path
+        from connect_room import render
+        lines = ["--- a/src/app.py", "+++ b/src/app.py", "@@ -1,3 +1,18 @@", " context"]
+        for i in range(15):
+            lines.append(f"+// unchanged line {i}")
+        diff = "\n".join(lines) + "\n"
+        hits = review.elided_lines(diff)
+        self.assertEqual(len(hits), 15)
+        entries = [f"{f}:{line}" for f, line, _ in hits[:10]]
+        warning = f"ELIDED_CODE ({', '.join(entries)})"
+        self.assertEqual(len(entries), 10)
+        self.assertEqual(entries[0], "src/app.py:2")
+        self.assertEqual(entries[9], "src/app.py:11")
+        self.assertIn("src/app.py:11", warning)
+        self.assertNotIn("src/app.py:12", warning)
+
+        run = {
+            "task_id": "T-0001", "round": 1, "run_status": "COMPLETED",
+            "verdict_hint": "NEEDS_ATTENTION", "warnings": [warning],
+        }
+        summary_lines = render.summary(run, "/tmp/round-1")
+        summary_text = "\n".join(summary_lines)
+        self.assertIn(f"warnings: {warning}", summary_text)
+
+        self.assertIn("ELIDED_CODE", review.WARNING_TEXT)
+        brief = review.build("T-0001", 1, "Task Title", "## Goal\nfoo", run, Path("."), [])
+        self.assertIn(f"- **{warning}**: {review.WARNING_TEXT['ELIDED_CODE']}", brief)
+
+
+
+class ElidedCodeRound(RoomCase):
+    def _set_agent_script(self, code_to_write: str):
+        agent_script = self.root / "fake_elided.py"
+        escaped_code = repr(code_to_write)
+        agent_script.write_text(
+            "import sys, json\n"
+            "from pathlib import Path\n"
+            "argv = sys.argv[1:]\n"
+            "if '--version' in argv:\n"
+            "    print('1.5.9')\n"
+            "    sys.exit(0)\n"
+            f"Path('src/greet.js').write_text({escaped_code}, encoding='utf-8')\n"
+            "print(json.dumps({'event': 'init', 'conversation_id': 'c1', 'init': {'tools': []}}))\n"
+            "res = {'status': 'SUCCESS', 'conversation_id': 'c1', 'structured_output': "
+            "{'status': 'DONE', 'summary': 'done', 'files_changed': [{'path': 'src/greet.js', 'change': 'edit'}], "
+            "'commands_run': [], 'questions': [], 'open_issues': []}}\n"
+            "print(json.dumps({'event': 'result', 'result': res}))\n",
+            encoding="utf-8"
+        )
+        from helpers import FAKE_AGENT
+        toml_path = self.room / "room.toml"
+        toml_text = toml_path.read_text(encoding="utf-8")
+        toml_path.write_text(toml_text.replace(q(FAKE_AGENT), q(agent_script)), encoding="utf-8")
+
+    def test_elided_code_warning_in_round(self):
+        tid = self.new_task()
+        self._set_agent_script("// unchanged\n")
+        code, out, err = self.dispatch(tid, "done_ok")
+        self.assertEqual(code, 0, err)
+        run = read_run(self.room, tid)
+        self.assertIn("ELIDED_CODE (src/greet.js:1)", run["warnings"])
+        self.assertIn("ELIDED_CODE (src/greet.js:1)", out)
+        brief = (self.room / "tasks" / tid / "rounds" / "1" / "review.md").read_text(encoding="utf-8")
+        self.assertIn("- **ELIDED_CODE (src/greet.js:1)**: placeholder text was written instead of code", brief)
+        self.assertEqual(run["verdict_hint"], "NEEDS_ATTENTION")
+
+    def test_elided_code_warning_limits_to_ten(self):
+        tid = self.new_task()
+        lines = "\n".join([f"// unchanged line {i}" for i in range(15)]) + "\n"
+        self._set_agent_script(lines)
+        code, out, err = self.dispatch(tid, "done_ok")
+        self.assertEqual(code, 0, err)
+        run = read_run(self.room, tid)
+        warning = [w for w in run["warnings"] if w.startswith("ELIDED_CODE")][0]
+        inside = warning[warning.index("(") + 1:warning.rindex(")")]
+        entries = [e.strip() for e in inside.split(",")]
+        self.assertEqual(len(entries), 10)
+        self.assertEqual(entries[0], "src/greet.js:1")
+        self.assertEqual(entries[9], "src/greet.js:10")
+
+    def test_clean_round_has_no_elided_code_warning(self):
+        tid = self.new_task()
+        code, out, err = self.dispatch(tid, "done_ok")
+        self.assertEqual(code, 0, err)
+        run = read_run(self.room, tid)
+        self.assertFalse(any(w.startswith("ELIDED_CODE") for w in run["warnings"]))
+
+
+class ElidedCodeDesignTests(unittest.TestCase):
+    def test_elided_code_documented_in_design(self):
+        from helpers import TOOL_HOME
+        design_text = (TOOL_HOME / "docs" / "DESIGN.md").read_text(encoding="utf-8")
+        self.assertIn("Appendix D", design_text)
+        app_d = design_text[design_text.index("## Appendix D"):]
+        self.assertIn("ELIDED_CODE", app_d)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+

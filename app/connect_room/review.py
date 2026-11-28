@@ -32,6 +32,7 @@ WARNING_TEXT = {
     "CONTAINER_VERIFY_FAILED": "the inner loop ended without a passing container verify",
     "TESTS_CHANGED_IN_LOOP": "a fix iteration changed a test file: check it did not weaken the test",
     "REQUIREMENT_MAP_GAPS": "the requirement map is incomplete or names tests the diff does not contain",
+    "ELIDED_CODE": "placeholder text was written instead of code",
 }
 
 # Generic risk signals in added lines (no project specifics: the tool is project-neutral).
@@ -257,3 +258,93 @@ def write(room, tid: str, n: int, run: dict, manual: dict | None = None) -> str 
         return None
     except Exception as exc:  # noqa: BLE001 - reported as a notice by the caller
         return f"{type(exc).__name__}: {exc}"
+
+
+_PAT_REST_OF_CODE = re.compile(r"\brest of (?:the )?code\b", re.I)
+_PAT_REMAINS_SAME = re.compile(r"\bremains? (?:the )?same\b", re.I)
+_PAT_EXISTING_CODE = re.compile(r"\bexisting code\b", re.I)
+_PAT_ONLY_DOTS = re.compile(r"^\s*(?:\.\.\.|#\s*\.\.\.|\/\/\s*\.\.\.)\s*$")
+_PAT_TODO_IMPLEMENT = re.compile(r"\bTODO:\s*implement\b", re.I)
+
+
+def _is_markdown(path: str) -> bool:
+    p = path.replace("\\", "/").lower()
+    return p.endswith((".md", ".markdown", ".mdown", ".mkdn"))
+
+
+def _is_unchanged_comment(text: str) -> bool:
+    if not re.search(r"\bunchanged\b", text, re.I):
+        return False
+    for m in re.finditer(r"/\*(.*?)(?:\*/|$)", text, re.I):
+        if re.search(r"\bunchanged\b", m.group(1), re.I):
+            return True
+    for m in re.finditer(r"<!--(.*?)(?:-->|$)", text, re.I):
+        if re.search(r"\bunchanged\b", m.group(1), re.I):
+            return True
+    for m in re.finditer(r'("""|\'\'\')(.*?)(?:\1|$)', text, re.I):
+        if re.search(r"\bunchanged\b", m.group(2), re.I):
+            return True
+    for pat in (re.compile(r"#.*$", re.I), re.compile(r"(?<!:)//.*$", re.I),
+                re.compile(r"--.*$", re.I), re.compile(r"^\s*\*.*$", re.I)):
+        m = pat.search(text)
+        if m and re.search(r"\bunchanged\b", m.group(0), re.I):
+            return True
+    return False
+
+
+def _is_elided(text: str) -> bool:
+    return bool(
+        _PAT_REST_OF_CODE.search(text)
+        or _PAT_REMAINS_SAME.search(text)
+        or _PAT_EXISTING_CODE.search(text)
+        or _PAT_ONLY_DOTS.match(text)
+        or _PAT_TODO_IMPLEMENT.search(text)
+        or _is_unchanged_comment(text)
+    )
+
+
+def elided_lines(diff_text: str) -> list[tuple[str, int, str]]:
+    """Scan ONLY added lines of a unified diff for placeholder patterns.
+
+    Returns [(file, line, text)]. Markdown files are ignored.
+    """
+    found: list[tuple[str, int, str]] = []
+    path: str | None = None
+    current_line: int = 0
+    in_hunk: bool = False
+
+    for raw_line in diff_text.splitlines():
+        if raw_line.startswith("diff --git "):
+            path = None
+            in_hunk = False
+        elif raw_line.startswith("+++ "):
+            p = raw_line[6:].strip() if raw_line.startswith("+++ b/") else raw_line[4:].strip()
+            if p.startswith('"') and p.endswith('"'):
+                p = p[1:-1]
+            p = p.replace("\\", "/")
+            if p == "/dev/null" or _is_markdown(p):
+                path = None
+            else:
+                path = p
+            in_hunk = False
+        elif raw_line.startswith("--- "):
+            in_hunk = False
+        elif raw_line.startswith("@@"):
+            m = _HUNK.match(raw_line)
+            if m:
+                current_line = int(m.group(3))
+                in_hunk = True
+            else:
+                in_hunk = False
+        elif in_hunk and path is not None:
+            if raw_line.startswith("+") and not raw_line.startswith("+++"):
+                text = raw_line[1:]
+                if _is_elided(text):
+                    found.append((path, current_line, text))
+                current_line += 1
+            elif raw_line.startswith("-") and not raw_line.startswith("---"):
+                pass
+            elif raw_line.startswith(" ") or raw_line == "":
+                current_line += 1
+    return found
+

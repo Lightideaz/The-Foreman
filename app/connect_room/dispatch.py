@@ -286,6 +286,16 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
             warnings.append("REQUIREMENT_MAP_GAPS")
     elif c["requirement_ids"]:
         req_map = {"ids": c["requirement_ids"], "rows": [], "gaps": ["no valid result, so no map"]}
+    base_sha, head_now = task.get("base_sha") or head_before, gitops.rev(repo)
+    if base_sha:
+        try:
+            diff_text = gitops.run(repo, "diff", "-M", base_sha, head_now).stdout
+            elided = review.elided_lines(diff_text)
+            if elided:
+                entries = [f"{f}:{line}" for f, line, _ in elided[:10]]
+                warnings.append(f"ELIDED_CODE ({', '.join(entries)})")
+        except gitops.GitError:
+            pass
     evidence = verify.agent_evidence(c["verify_cmds"], parsed)
     room_run = cfg["verify"]["room_run"]
     room_results = []
