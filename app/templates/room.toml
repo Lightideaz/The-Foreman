@@ -9,7 +9,7 @@ branch_prefix = "room/"
 [agent]
 command          = @@AGENT@@
 args_prefix      = []
-tested_version   = "1.5.12"
+tested_version   = "1.5.14"
 permission_model = "sandbox"          # sandbox: every agent command stays in the sandbox, a bypass ends
                                       # the round; allowlist: exact allow rules (bypassable, DESIGN F17)
 mode             = "accept-edits"     # the only accepted value
