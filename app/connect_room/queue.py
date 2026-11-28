@@ -15,13 +15,13 @@ FILE = "queue.json"
 
 
 def _empty() -> dict:
-    return {"auto": False, "tasks": []}
+    return {"autorun": False, "tasks": []}
 
 
 def _normalize(raw: Any) -> dict:
     if not isinstance(raw, dict):
         return _empty()
-    auto = raw.get("auto")
+    auto = raw.get("autorun")
     auto_flag = auto if isinstance(auto, bool) else False
     tasks: list[str] = []
     raw_tasks = raw.get("tasks")
@@ -29,7 +29,7 @@ def _normalize(raw: Any) -> dict:
         for item in raw_tasks:
             if isinstance(item, str) and TASK_ID.match(item) and item not in tasks:
                 tasks.append(item)
-    return {"auto": auto_flag, "tasks": tasks}
+    return {"autorun": auto_flag, "tasks": tasks}
 
 
 def _validate_tid(tid: str) -> str:
@@ -39,7 +39,7 @@ def _validate_tid(tid: str) -> str:
 
 
 def load(room_dir: Path) -> dict:
-    """Read <project>/queue.json, returning {'auto': bool, 'tasks': [ids]}."""
+    """Read <project>/queue.json, returning {'autorun': bool, 'tasks': [ids]}."""
     try:
         raw = store.read_json(room_dir / FILE, default=None)
     except (OSError, ValueError):
@@ -110,7 +110,7 @@ def move_down(room: Room, tid: str) -> tuple[dict, bool]:
 def set_auto(room: Room, enabled: bool) -> dict:
     """Enable or disable automatic dispatch of the next queued DRAFT task."""
     q = load(room.dir)
-    q["auto"] = bool(enabled)
+    q["autorun"] = bool(enabled)
     return save(room.dir, q)
 
 
@@ -149,7 +149,7 @@ def status_data(room: Room) -> dict:
             continue
         if task.get("status") == "DRAFT":
             drafts.append({"id": tid, "title": _task_title(room, tid, str(task.get("title") or ""))})
-    return {"auto": q["auto"], "tasks": q["tasks"], "items": items, "drafts": drafts}
+    return {"autorun": q["autorun"], "tasks": q["tasks"], "items": items, "drafts": drafts}
 
 
 def next_draft(room: Room) -> str | None:
@@ -201,7 +201,7 @@ def auto_dispatch(room: Room) -> list[str]:
     if room.paused is not None:
         return []
     q = load(room.dir)
-    if not q["auto"]:
+    if not q["autorun"]:
         return []
     next_tid = next_draft(room)
     if not next_tid:

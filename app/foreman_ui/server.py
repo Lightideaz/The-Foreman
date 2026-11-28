@@ -1036,13 +1036,13 @@ class Handler(BaseHTTPRequestHandler):
             tid = task_id(body.get("task", ""))
             builder = getattr(self.server.commands, f"queue_{action}")
             argv = builder(room_dir.name, tid)
-        elif action == "auto":
-            enabled = body.get("auto")
+        elif action == "autorun":
+            enabled = body.get("autorun")
             if not isinstance(enabled, bool):
-                raise InvalidInput("auto must be true or false")
+                raise InvalidInput("autorun must be true or false")
             argv = self.server.commands.queue_auto(room_dir.name, enabled)
         else:
-            raise InvalidInput("action must be add, remove, up, down, or auto")
+            raise InvalidInput("action must be add, remove, up, down, or autorun")
         res = self._simple(argv)
         if res["code"] != 0:
             raise InvalidInput(res["error"] or res["output"] or "queue update failed")

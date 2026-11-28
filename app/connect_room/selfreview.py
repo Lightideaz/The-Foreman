@@ -182,7 +182,7 @@ def run(room, c: dict, launch: Launcher, brief: str, round_result: dict,
         if leaked or gitops.rev(repo) != head_before_sr:
             if leaked:
                 gitops.run(repo, "stash", "push", "-u", "-m", f"{task['id']} self-review shadow leak")
-            gitops.run(repo, "reset", "--hard", head_before_sr)
+            gitops.run(repo, "reset", "--keep", head_before_sr)  # tree is clean after the stash
             if "SHADOW_WRITE_LEAK" not in warnings:
                 warnings.append("SHADOW_WRITE_LEAK")
     else:

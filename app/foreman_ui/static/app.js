@@ -998,18 +998,18 @@ function renderQueuePanel(row) {
 
   const q = state.queue && state.queueRoom === r.name ? state.queue : null;
   const autoToggle = $("queue-auto");
-  autoToggle.checked = Boolean(q && q.auto);
+  autoToggle.checked = Boolean(q && q.autorun);
   autoToggle.disabled = !q || state.queueBusy;
   autoToggle.onchange = () => {
     const enabled = autoToggle.checked;
-    queueMutate(r.name, { action: "auto", auto: enabled }, enabled ? t("queue.auto_on") : t("queue.auto_off"));
+    queueMutate(r.name, { action: "autorun", autorun: enabled }, enabled ? t("queue.auto_on") : t("queue.auto_off"));
   };
 
   const items = q && Array.isArray(q.items) ? q.items : [];
   $("queue-count").textContent = q && items.length ? String(items.length) : "";
 
   const pausedNote = $("queue-paused-note");
-  const showPaused = Boolean(q && q.auto && r.status && r.status.paused !== null);
+  const showPaused = Boolean(q && q.autorun && r.status && r.status.paused !== null);
   pausedNote.hidden = !showPaused;
   pausedNote.textContent = showPaused ? t("queue.paused_note") : "";
 

@@ -82,7 +82,7 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("action", choices=["add", "list"])
     s.add_argument("text", nargs="?", default="")
     s = sub.add_parser("queue", help="manage the task queue for auto-dispatch")
-    s.add_argument("action", choices=["list", "add", "remove", "up", "down", "auto"])
+    s.add_argument("action", choices=["list", "add", "remove", "up", "down", "autorun"])
     s.add_argument("target", nargs="?", default=None, help="task ID (add/remove/up/down) or on|off (auto)")
     s.add_argument("--json", action="store_true", help="queue state as JSON (with `list`)")
     s = sub.add_parser("doctor", help="check the project, repo, agent and environment")
@@ -715,7 +715,7 @@ def _queue(room: Room, args: argparse.Namespace) -> list[str]:
         if args.json:
             return [json.dumps(queue.status_data(room), ensure_ascii=False, indent=2)]
         data = queue.status_data(room)
-        lines = [f"auto: {'on' if data['auto'] else 'off'}"]
+        lines = [f"autorun: {'on' if data['autorun'] else 'off'}"]
         if not data["items"]:
             lines.append("queue: empty")
         else:
@@ -723,12 +723,12 @@ def _queue(room: Room, args: argparse.Namespace) -> list[str]:
                 title = f" - {item['title']}" if item.get("title") else ""
                 lines.append(f"{i}. {item['id']} ({item['status']}){title}")
         return lines
-    if action == "auto":
+    if action == "autorun":
         mode = target.lower()
         if mode not in ("on", "off"):
-            raise UsageError("`queue auto` needs `on` or `off`")
+            raise UsageError("`queue autorun` needs `on` or `off`")
         q = queue.set_auto(room, mode == "on")
-        return [f"queue auto: {'on' if q['auto'] else 'off'}"]
+        return [f"queue autorun: {'on' if q['autorun'] else 'off'}"]
     if not target:
         raise UsageError(f"`queue {action}` needs a task id (e.g. T-0001)")
     if action == "add":

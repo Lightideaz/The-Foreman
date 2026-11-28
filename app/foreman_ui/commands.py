@@ -190,7 +190,7 @@ class Commands:
     def queue_auto(self, name: str, enabled: bool) -> list[str]:
         if not isinstance(enabled, bool):
             raise InvalidInput("auto must be true or false")
-        return self._room(name, "queue") + ["auto", "on" if enabled else "off"]
+        return self._room(name, "queue") + ["autorun", "on" if enabled else "off"]
 
     def dispatch(self, name: str, tid: str) -> list[str]:
         """Build argv for detached `room.py dispatch` (kept separate from synchronous ALLOWED commands)."""

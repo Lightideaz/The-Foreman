@@ -22,12 +22,12 @@ from foreman_ui.commands import Commands, InvalidInput
 
 class QueueStoreAndCliTests(RoomCase):
     def test_load_defaults_and_sanitizes_corrupt_file(self):
-        self.assertEqual(queue.load(self.room), {"auto": False, "tasks": []})
+        self.assertEqual(queue.load(self.room), {"autorun": False, "tasks": []})
         qpath = self.room / queue.FILE
         qpath.write_text("{not valid json", encoding="utf-8")
-        self.assertEqual(queue.load(self.room), {"auto": False, "tasks": []})
-        qpath.write_text(json.dumps({"auto": "yes", "tasks": ["bad", "T-0001", "T-0001", 42]}), encoding="utf-8")
-        self.assertEqual(queue.load(self.room), {"auto": False, "tasks": ["T-0001"]})
+        self.assertEqual(queue.load(self.room), {"autorun": False, "tasks": []})
+        qpath.write_text(json.dumps({"autorun": "yes", "tasks": ["bad", "T-0001", "T-0001", 42]}), encoding="utf-8")
+        self.assertEqual(queue.load(self.room), {"autorun": False, "tasks": ["T-0001"]})
 
     def test_queue_edits_and_only_draft_allowed(self):
         t1 = self.new_task(title="First")
@@ -39,7 +39,7 @@ class QueueStoreAndCliTests(RoomCase):
         self.assertEqual(queue.add(room, t1)[1], False)  # duplicate is a no-op
         queue.add(room, t2)
         queue.add(room, t3)
-        self.assertEqual(queue.list_queue(room), {"auto": False, "tasks": [t1, t2, t3]})
+        self.assertEqual(queue.list_queue(room), {"autorun": False, "tasks": [t1, t2, t3]})
 
         # Boundary moves are no-ops; interior moves swap neighbors
         self.assertFalse(queue.move_up(room, t1)[1])
@@ -75,7 +75,7 @@ class QueueStoreAndCliTests(RoomCase):
 
         # Auto flag persists
         queue.set_auto(room, True)
-        self.assertEqual(queue.load(self.room), {"auto": True, "tasks": [t3, t2]})
+        self.assertEqual(queue.load(self.room), {"autorun": True, "tasks": [t3, t2]})
 
     def test_cli_queue_subcommands(self):
         t1 = self.new_task(title="Alpha")
@@ -85,7 +85,7 @@ class QueueStoreAndCliTests(RoomCase):
 
         rc, out, err = self.cli("queue", "list")
         self.assertEqual(rc, 0, err)
-        self.assertIn("auto: off", out)
+        self.assertIn("autorun: off", out)
         self.assertIn("queue: empty", out)
 
         rc, out, err = self.cli("queue", "add", t1)
@@ -102,14 +102,14 @@ class QueueStoreAndCliTests(RoomCase):
         self.assertEqual(rc, 0, err)
         self.assertIn("position 2", out)
 
-        rc, out, err = self.cli("queue", "auto", "on")
+        rc, out, err = self.cli("queue", "autorun", "on")
         self.assertEqual(rc, 0, err)
-        self.assertIn("auto: on", out)
+        self.assertIn("autorun: on", out)
 
         rc, out, err = self.cli("queue", "list", "--json")
         self.assertEqual(rc, 0, err)
         data = json.loads(out)
-        self.assertEqual(data["auto"], True)
+        self.assertEqual(data["autorun"], True)
         self.assertEqual(data["tasks"], [t1, t2])
         self.assertEqual([item["title"] for item in data["items"]], ["Alpha", "Beta"])
 
@@ -117,9 +117,9 @@ class QueueStoreAndCliTests(RoomCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(queue.load(self.room)["tasks"], [t2])
 
-        rc, out, err = self.cli("queue", "auto", "off")
+        rc, out, err = self.cli("queue", "autorun", "off")
         self.assertEqual(rc, 0, err)
-        self.assertFalse(queue.load(self.room)["auto"])
+        self.assertFalse(queue.load(self.room)["autorun"])
 
         # Non-DRAFT refused via CLI
         self.dispatch(t1, "done_ok")
@@ -128,7 +128,7 @@ class QueueStoreAndCliTests(RoomCase):
         self.assertIn("DRAFT", err)
 
         # Usage errors
-        for bad_args in (("add",), ("auto", "maybe"), ("list", t1), ("auto", "on", "--json")):
+        for bad_args in (("add",), ("autorun", "maybe"), ("list", t1), ("autorun", "on", "--json")):
             rc, _, _ = self.cli("queue", *bad_args)
             self.assertEqual(rc, 2, bad_args)
 
@@ -156,7 +156,7 @@ class AutoDispatchTests(RoomCase):
 
         self.assertEqual(self.cli("queue", "add", t2)[0], 0)
         self.assertEqual(self.cli("queue", "add", t3)[0], 0)
-        self.assertEqual(self.cli("queue", "auto", "on")[0], 0)
+        self.assertEqual(self.cli("queue", "autorun", "on")[0], 0)
 
         patcher, calls = self._patch_dispatch_popen()
         with patcher:
@@ -186,7 +186,7 @@ class AutoDispatchTests(RoomCase):
         t2 = self.new_task(title="Second")
         self.dispatch(t1, "done_ok")
         self.cli("queue", "add", t2)
-        self.cli("queue", "auto", "on")
+        self.cli("queue", "autorun", "on")
 
         patcher, calls = self._patch_dispatch_popen()
         with patcher:
@@ -201,7 +201,7 @@ class AutoDispatchTests(RoomCase):
         t2 = self.new_task(title="Second")
         self.dispatch(t1, "done_ok")
         self.cli("queue", "add", t2)
-        self.cli("queue", "auto", "on")
+        self.cli("queue", "autorun", "on")
         self.cli("pause", "maintenance")
 
         patcher, calls = self._patch_dispatch_popen()
@@ -230,7 +230,7 @@ class AutoDispatchTests(RoomCase):
         # Failed accept (empty commit message) with auto on
         t3 = self.new_task(title="Third")
         self.dispatch(t3, "done_ok")
-        self.cli("queue", "auto", "on")
+        self.cli("queue", "autorun", "on")
         patcher, calls = self._patch_dispatch_popen()
         with patcher:
             rc, out, err = self.cli("accept", t3, "-m", "   ")
@@ -243,7 +243,7 @@ class AutoDispatchTests(RoomCase):
         t2 = self.new_task(title="Second")
         self.dispatch(t1, "done_ok")
         self.cli("queue", "add", t2)
-        self.cli("queue", "auto", "on")
+        self.cli("queue", "autorun", "on")
 
         patcher, calls = self._patch_dispatch_popen(fail_exc=OSError("spawn blocked"))
         with patcher:
@@ -259,7 +259,7 @@ class AutoDispatchTests(RoomCase):
         t3 = self.new_task(title="Third")
         self.dispatch(t1, "done_ok")
         # Manually write a stale non-DRAFT entry ahead of a DRAFT entry
-        queue.save(self.room, {"auto": True, "tasks": [t1, t2, t3]})
+        queue.save(self.room, {"autorun": True, "tasks": [t1, t2, t3]})
 
         patcher, calls = self._patch_dispatch_popen()
         with patcher:
@@ -333,7 +333,7 @@ class QueueApiAndUiTests(unittest.TestCase):
 
         for method, path, body in (
             ("GET", "/api/queue?project=demo", None),
-            ("POST", "/api/queue", {"project": "demo", "action": "auto", "auto": True}),
+            ("POST", "/api/queue", {"project": "demo", "action": "autorun", "autorun": True}),
         ):
             r, payload = self.request(method, path, body=body, token_header=False)
             self.assertEqual((r.status, payload), (403, b""), (method, path))
@@ -347,7 +347,7 @@ class QueueApiAndUiTests(unittest.TestCase):
         self.assertEqual(r.status, 200, body)
         d = json.loads(body)
         self.assertEqual(d["project"], "demo")
-        self.assertFalse(d["auto"])
+        self.assertFalse(d["autorun"])
         self.assertEqual(d["tasks"], [])
         self.assertEqual([x["id"] for x in d["drafts"]], [t1, t2])
 
@@ -367,9 +367,9 @@ class QueueApiAndUiTests(unittest.TestCase):
         self.assertEqual(r.status, 200, body)
         self.assertEqual(json.loads(body)["tasks"], [t1, t2])
 
-        r, body = self.request("POST", "/api/queue", body={"project": "demo", "action": "auto", "auto": True})
+        r, body = self.request("POST", "/api/queue", body={"project": "demo", "action": "autorun", "autorun": True})
         self.assertEqual(r.status, 200, body)
-        self.assertTrue(json.loads(body)["auto"])
+        self.assertTrue(json.loads(body)["autorun"])
 
         r, body = self.request("POST", "/api/queue", body={"project": "demo", "action": "remove", "task": t1})
         self.assertEqual(r.status, 200, body)
@@ -381,9 +381,9 @@ class QueueApiAndUiTests(unittest.TestCase):
         for bad in (
             {"project": "demo", "action": "add", "task": t3},
             {"project": "demo", "action": "add", "task": "bad"},
-            {"project": "demo", "action": "auto", "auto": "yes"},
+            {"project": "demo", "action": "autorun", "autorun": "yes"},
             {"project": "demo", "action": "bogus"},
-            {"project": "nope", "action": "auto", "auto": True},
+            {"project": "nope", "action": "autorun", "autorun": True},
         ):
             r, _ = self.request("POST", "/api/queue", body=bad)
             self.assertEqual(r.status, 400, bad)
@@ -395,8 +395,8 @@ class QueueApiAndUiTests(unittest.TestCase):
         self.assertEqual(c.queue_remove("app", "T-0001")[-2:], ["remove", "T-0001"])
         self.assertEqual(c.queue_up("app", "T-0001")[-2:], ["up", "T-0001"])
         self.assertEqual(c.queue_down("app", "T-0001")[-2:], ["down", "T-0001"])
-        self.assertEqual(c.queue_auto("app", True)[-2:], ["auto", "on"])
-        self.assertEqual(c.queue_auto("app", False)[-2:], ["auto", "off"])
+        self.assertEqual(c.queue_auto("app", True)[-2:], ["autorun", "on"])
+        self.assertEqual(c.queue_auto("app", False)[-2:], ["autorun", "off"])
         with self.assertRaises(InvalidInput):
             c.queue_auto("app", "on")  # type: ignore[arg-type]
         with self.assertRaises(InvalidInput):
