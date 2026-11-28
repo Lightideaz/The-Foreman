@@ -267,7 +267,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
             warnings += [w for w in last["warnings"] + rounds.refresh(room, task, head_before,
                          c["meta"].get("allowed_paths") or [], git_part) if w not in warnings]
             eligible = eligible and agent_status == "DONE"
-        if inner.get("final", {}).get("status") == "FAILED":
+        if inner.get("final", {}).get("status") == "FAILED" and inner.get("mode") != "shadow":
             warnings.append("CONTAINER_VERIFY_FAILED")
         if marker.exists() and inner.get("stopped_because") == "stopped":
             stop_reason = store.read_text(marker).strip() or "stop requested"
@@ -314,6 +314,14 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
              and git_part["git"]["snapshot"] in ("COMMITTED", "NO_CHANGES")
              and verify_part["status"] in ("PASSED", "AWAITING_ROOM_RUN") and not warnings)
 
+    candidates = lessons.find_candidates(room, tid, n, {"verify": verify_part, "inner_loop": inner})
+    shadow_lessons = "lessons_auto" in cfg["policy"].get("shadow", [])
+    if not shadow_lessons:
+        for candidate in candidates:
+            added, _ = lessons.add(room.dir, candidate)
+            if added:
+                room.event("lesson_added", tid, n, text=candidate)
+
     run = {
         "schema": 1, "task_id": tid, "round": n, "room_version": __version__, "title": c["meta"]["title"],
         "base_branch": c["base_branch"], "started_at": started_at, "ended_at": store.now_iso(),
@@ -338,6 +346,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         "git": git_part["git"], "checks": git_part["checks"], "verify": verify_part,
         "claim_mismatches": mismatches, "warnings": warnings, "notices": notices,
         "continuation": c["continuation"], "inner_loop": inner, "lessons_count": len(c["lessons"]),
+        "lessons": {"candidates": candidates},
         "requirement_map": req_map, "tools": tools_part,
         "stuck_watch": {k: watch[k] for k in ("median_s", "samples", "threshold_s", "flagged_at_s")},
         "result_summary": (data or {}).get("summary", ""),

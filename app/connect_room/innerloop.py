@@ -23,6 +23,11 @@ VERDICT_STUCK = "STUCK"
 Launcher = Callable[[str, "str | None", float, object, object], "tuple[int, bool]"]
 
 
+def stuck_name(stop: str) -> str:
+    """Legacy 'no_progress' is reported as 'stuck'."""
+    return "stuck" if stop == "no_progress" else stop
+
+
 def stopped_because(inner_or_val: dict | str | None) -> str | None:
     """Outcome of an inner loop, normalizing legacy 'no_progress' to 'stuck'."""
     val = inner_or_val.get("stopped_because") if isinstance(inner_or_val, dict) else inner_or_val
@@ -63,14 +68,19 @@ def run(room, c: dict, launch: Launcher, conversation: str | None, start_warning
     """Returns (the run.json `inner_loop` record, the last iteration's {parsed, res, warnings} or None)."""
     cfg, repo, task, n, rdir = room.config, room.repo, c["task"], c["n"], c["rdir"]
     ct, max_k = cfg["container"], cfg["verify"]["inner_loop"]
+    shadow = "inner_loop" in cfg.get("policy", {}).get("shadow", [])
     record: dict = {"max": max_k, "budget_minutes": cfg["verify"]["inner_loop_minutes"],
                     "container": {"image": ct["image"], "network": "none" if not ct["services"] else "internal",
                                   "image_pinned": container.pinned(ct["image"])},
                     "iterations": [], "stopped_because": None}
+    if shadow:
+        record["mode"] = "shadow"
     blocked = [w for w in start_warnings if w in BLOCKING]
     if not eligible or blocked:
         record["stopped_because"] = "not_eligible"
         record["not_eligible_because"] = blocked or ["the round did not complete with status DONE and a snapshot"]
+        if shadow:
+            record["would"] = "stop:not_eligible"
         return record, None
     deadline = time.monotonic() + cfg["verify"]["inner_loop_minutes"] * 60
     marker = room.dir / "STOP_REQUESTED"
@@ -115,8 +125,16 @@ def run(room, c: dict, launch: Launcher, conversation: str | None, start_warning
                     entry["warnings"].append(warn)
                 if last is not None and warn not in last.get("warnings", []):
                     last.setdefault("warnings", []).append(warn)
+            if shadow:
+                record["would"] = f"stop:{stuck_name(stop)}"
             return record, last
         previous_sig = _signature(result)
+
+        if shadow:
+            record["stopped_because"] = "shadow"
+            record["would"] = "continue"
+            record["final"] = {"status": result["status"], "head": head, "failure_class": result["failure_class"]}
+            return record, None
 
         k += 1
         idir = rdir / "inner" / str(k)

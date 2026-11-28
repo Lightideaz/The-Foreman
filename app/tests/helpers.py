@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,20 @@ FAIL_CMD = f'"{PY}" -c "import sys; sys.exit(3)"'
 
 def q(value) -> str:
     return json.dumps(str(value), ensure_ascii=False)
+
+
+def set_shadow(room, values) -> None:
+    room_dir = room.dir if hasattr(room, "dir") else Path(room)
+    toml_path = room_dir / "room.toml"
+    text = toml_path.read_text(encoding="utf-8")
+    formatted = f"shadow = [{', '.join(q(v) for v in values)}]"
+    if re.search(r"^shadow\s*=.*$", text, flags=re.M):
+        text = re.sub(r"^shadow\s*=.*$", formatted, text, flags=re.M)
+    elif "[policy]" in text:
+        text = text.replace("[policy]", f"[policy]\n{formatted}")
+    else:
+        text += f"\n[policy]\n{formatted}\n"
+    toml_path.write_text(text, encoding="utf-8")
 
 
 def git(repo: Path, *args: str) -> str:
@@ -59,7 +74,7 @@ def make_room(root: Path, repo: Path, verify=(OK_CMD,), room_run="after_round", 
         'mode = "accept-edits"', "sandbox = true", f"timeout_minutes = {timeout_minutes}", "",
         "[verify]", f"default_commands = [{', '.join(q(c) for c in verify)}]", "timeout_minutes = 1",
         f"room_run = {q(room_run)}", "",
-        "[policy]", f"max_rounds = {max_rounds}", 'protected_paths = ["docs/"]', "",
+        "[policy]", f"max_rounds = {max_rounds}", 'protected_paths = ["docs/"]', "shadow = []", "",
     ])
     (room / "room.toml").write_text(toml, encoding="utf-8")
     shutil.copyfile(TOOL_HOME / "templates" / "agy-settings.base.json", room / "agy-settings.base.json")

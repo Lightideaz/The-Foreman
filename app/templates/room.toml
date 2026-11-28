@@ -47,6 +47,8 @@ protected_paths      = []
 sensitive_patterns   = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*.ppk", "*.keystore", "*.jks",
                         "id_rsa*", "id_ed25519*", "credentials.json"]
 sensitive_exceptions = [".env.example"]
+shadow               = []             # mechanisms running in shadow mode (compute and record, but not act):
+                                      # "inner_loop", "lessons_auto"
 
 [container]                           # used only when verify.inner_loop > 0 (DESIGN.md section 15)
 engine      = "docker"

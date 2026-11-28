@@ -131,6 +131,35 @@ class InnerLoopTests(InnerLoopCase):
         self.assertIn("SCOPE_VIOLATION", run["inner_loop"]["not_eligible_because"])
         self.assertEqual(self.calls(), [])
 
+    def test_shadow_mode_runs_verify_and_records_would_without_continuing(self):
+        from helpers import set_shadow
+        set_shadow(self.room, ["inner_loop"])
+        tid, run, out = self.run_loop("fix_loop")
+        loop = run["inner_loop"]
+        self.assertEqual(loop["mode"], "shadow")
+        self.assertEqual(loop["stopped_because"], "shadow")
+        self.assertEqual(loop["would"], "continue")
+        self.assertEqual([i["k"] for i in loop["iterations"]], [0])
+        self.assertEqual(loop["iterations"][0]["verify"]["status"], "FAILED")
+        self.assertEqual(loop["iterations"][0]["verify"]["failure_class"], "code")
+        self.assertNotIn("round 1 fix 1", git(self.repo, "log", "--format=%s", f"main..room/{tid}"))
+        self.assertNotIn("CONTAINER_VERIFY_FAILED", run["warnings"])
+        self.assertFalse((self.room / "tasks" / tid / "rounds" / "1" / "inner" / "1").exists())
+
+    def test_shadow_mode_records_stop_passed(self):
+        from helpers import set_shadow, write_task
+        set_shadow(self.room, ["inner_loop"])
+        tid = self.new_task()
+        write_task(self.room, tid, verify=[f'"{PY}" -c "import sys; sys.exit(0)"'])
+        code, out, err = self.dispatch(tid, "done_ok", FAKE_DOCKER_STATE=self.docker_state,
+                                       FAKE_AGENT_STATE_DIR=self.root / "agent-state")
+        self.assertEqual(code, 0, f"{out}\n{err}")
+        run = read_run(self.room, tid)
+        loop = run["inner_loop"]
+        self.assertEqual(loop["mode"], "shadow")
+        self.assertEqual(loop["stopped_because"], "passed")
+        self.assertEqual(loop["would"], "stop:passed")
+
 
 class InnerLoopEnvironment(InnerLoopCase):
     def test_missing_image_is_an_environment_failure_and_no_fix_is_tried(self):
@@ -172,6 +201,7 @@ class ContainerConfigTests(unittest.TestCase):
 
     def test_validation(self):
         self.assertEqual(self.load()["verify"]["inner_loop"], 0)
+        self.assertEqual(self.load()["policy"]["shadow"], [])
         for verify_part, extra, message in (
                 ("inner_loop = 2", "", "needs container.image"),
                 ("inner_loop = 9", "[container]\nimage='i'", "between 0 and 5"),
@@ -179,9 +209,15 @@ class ContainerConfigTests(unittest.TestCase):
                 ("", "[container]\nuser='0:0'", "never root"),
                 ("", "[container]\nenv=['no equals']", "NAME=value"),
                 ("", "[container]\ndeps_volume='v'", "go together"),
-                ("", "[[container.services]]\nname='db'", "needs name and image")):
+                ("", "[[container.services]]\nname='db'", "needs name and image"),
+                ("", "[policy]\nshadow=['foo']", "policy.shadow values must be one of inner_loop, lessons_auto"),
+                ("", "[policy]\nshadow='inner_loop'", "policy.shadow must be a list of strings")):
             with self.subTest(message=message), self.assertRaisesRegex(ConfigError, message):
                 self.load(verify_part, extra)
+
+    def test_shadow_config_accepted(self):
+        cfg = self.load(extra="[policy]\nshadow = ['inner_loop', 'lessons_auto']")
+        self.assertEqual(cfg["policy"]["shadow"], ["inner_loop", "lessons_auto"])
 
     def test_pinned(self):
         self.assertTrue(container.pinned(IMAGE))

@@ -143,6 +143,104 @@ class LessonsTests(RoomCase):
                                              encoding="utf-8")
         self.assertEqual(lessons.read(self.room), ["one", "two"])
 
+    def test_auto_proposal_in_shadow_records_candidate_without_writing_file(self):
+        from helpers import set_shadow
+        set_shadow(self.room, ["lessons_auto"])
+        cmd = f'"{PY}" -c "import sys; print(\'FAIL greet: expected fixed\'); sys.exit(1)"'
+        # Round 1 of task 1: appears once -> not a candidate yet
+        tid1 = self.new_task(verify=[cmd])
+        code, _, err = self.dispatch(tid1, "done_ok")
+        self.assertEqual(code, 0, err)
+        run1 = read_run(self.room, tid1)
+        self.assertEqual(run1["lessons"]["candidates"], [])
+        self.assertFalse((self.room / "LESSONS.md").exists())
+
+        # Round 1 of task 2: same failure line appears in 2nd round -> candidate recorded
+        tid2 = self.new_task(verify=[cmd])
+        code, _, err = self.dispatch(tid2, "done_ok")
+        self.assertEqual(code, 0, err)
+        run2 = read_run(self.room, tid2)
+        self.assertIn("FAIL greet: expected fixed", run2["lessons"]["candidates"])
+        # Under shadow, LESSONS.md is NEVER written
+        self.assertFalse((self.room / "LESSONS.md").exists())
+
+    def test_auto_proposal_outside_shadow_appends_to_lessons(self):
+        cmd = f'"{PY}" -c "import sys; print(\'FAIL greet: expected fixed\'); sys.exit(1)"'
+        tid1 = self.new_task(verify=[cmd])
+        code, _, err = self.dispatch(tid1, "done_ok")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(read_run(self.room, tid1)["lessons"]["candidates"], [])
+
+        tid2 = self.new_task(verify=[cmd])
+        code, _, err = self.dispatch(tid2, "done_ok")
+        self.assertEqual(code, 0, err)
+        self.assertIn("FAIL greet: expected fixed", read_run(self.room, tid2)["lessons"]["candidates"])
+        from connect_room import lessons
+        self.assertIn("FAIL greet: expected fixed", lessons.read(self.room))
+
+        # A third round with the same failure does not duplicate the lesson
+        tid3 = self.new_task(verify=[cmd])
+        code, _, err = self.dispatch(tid3, "done_ok")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(lessons.read(self.room).count("FAIL greet: expected fixed"), 1)
+
+class LessonsUnitTests(unittest.TestCase):
+    def test_find_candidates_unit(self):
+        from connect_room import lessons
+        run_a = {"verify": {"commands": [{"failure_evidence": "  FAIL  greet   "}]}}
+        run_b = {"verify": {"commands": [{"failure_evidence": "FAIL greet"}]}}
+        self.assertEqual(lessons.round_failure_lines(run_a), {"FAIL greet"})
+        self.assertEqual(lessons.round_failure_lines(run_b), {"FAIL greet"})
+
+    def test_find_candidates_across_tasks_and_rounds(self):
+        import tempfile
+        from pathlib import Path
+        from connect_room import lessons, store
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            class MockRoom:
+                dir = root
+                def task_ids(self):
+                    return ["T-0001", "T-0002"]
+                def task_dir(self, tid):
+                    return root / "tasks" / tid
+            room = MockRoom()
+            # T-0001 round 1: failure line A
+            r1 = root / "tasks" / "T-0001" / "rounds" / "1"
+            r1.mkdir(parents=True)
+            store.write_json(r1 / "run.json", {"verify": {"commands": [{"failure_evidence": "FAIL test_a"}]}})
+            # T-0002 round 1: failure line B
+            r2 = root / "tasks" / "T-0002" / "rounds" / "1"
+            r2.mkdir(parents=True)
+            store.write_json(r2 / "run.json", {"verify": {"commands": [{"failure_evidence": "FAIL test_b"}]}})
+
+            # Current run (T-0002 round 2) has failure line A and line C
+            current_run = {"verify": {"commands": [
+                {"failure_evidence": "FAIL test_a"},
+                {"failure_evidence": "FAIL test_c"}
+            ]}}
+            cands = lessons.find_candidates(room, "T-0002", 2, current_run)
+            self.assertEqual(cands, ["FAIL test_a"])
+
+    def test_set_shadow_helper(self):
+        import tempfile
+        from pathlib import Path
+        from helpers import set_shadow
+        from connect_room import config
+        with tempfile.TemporaryDirectory() as d:
+            room_dir = Path(d)
+            toml_path = room_dir / "room.toml"
+            toml_path.write_text("[project]\nname='p'\nrepo='r'\n[agent]\ncommand='c'\n[policy]\nmax_rounds=3\n", encoding="utf-8")
+            set_shadow(room_dir, ["inner_loop"])
+            cfg = config.load_room_config(toml_path)
+            self.assertEqual(cfg["policy"]["shadow"], ["inner_loop"])
+            set_shadow(room_dir, ["inner_loop", "lessons_auto"])
+            cfg = config.load_room_config(toml_path)
+            self.assertEqual(cfg["policy"]["shadow"], ["inner_loop", "lessons_auto"])
+            set_shadow(room_dir, [])
+            cfg = config.load_room_config(toml_path)
+            self.assertEqual(cfg["policy"]["shadow"], [])
+
 
 class RequirementMapTests(unittest.TestCase):
     def test_ids_come_from_the_requirements_section(self):

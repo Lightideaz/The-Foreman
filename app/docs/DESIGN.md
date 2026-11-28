@@ -238,6 +238,7 @@ protected_paths      = ["specs/", ".github/", ".husky/", ".npmrc", "pnpm-workspa
 sensitive_patterns   = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*.ppk",
                         "*.keystore", "*.jks", "id_rsa*", "id_ed25519*", "credentials.json"]
 sensitive_exceptions = [".env.example"]
+shadow               = []        # mechanisms running in shadow mode: "inner_loop", "lessons_auto"
 ```
 
 **Parsing:**
@@ -248,6 +249,7 @@ sensitive_exceptions = [".env.example"]
 **Matching rules:**
 - `sensitive_patterns` match file basenames, case-insensitively, using `fnmatch`.
 - `protected_paths` and `allowed_paths` are repo-relative prefixes written with forward slashes.
+- `policy.shadow`: list of mechanisms running in "shadow" mode (compute and record decisions in `run.json`, but do not act; allowed values: `"inner_loop"`, `"lessons_auto"`).
 
 ---
 
@@ -969,8 +971,11 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `verify.commands[].failure_class`, `.failure_evidence`, `.reruns[]`, `.first_exit_code` | | Per command; `first_exit_code` only for flaky |
 | `verify.container` | `{status, head, failure_class}` | Last container verify of the inner loop (evidence only; not the gate) |
 | `inner_loop` | object \| null | §15.7 |
+| `inner_loop.mode` | `"shadow"` \| null | Set to `"shadow"` when running under shadow policy |
+| `inner_loop.would` | string \| null | What the loop would do if active: `"continue"`, `"stop:passed"`, `"stop:stuck"`, `"stop:environment"`, etc. |
 | `review` | `"review.md"` \| null | The round's review brief |
 | `lessons_count` | int | Lessons injected into the prompt |
+| `lessons.candidates` | list[str] | Candidate lessons proposed when a failure line recurs in 2+ rounds |
 | `stuck_watch` | `{median_s, samples, threshold_s, flagged_at_s}` | §8 likely stuck |
 | `tools` | `{mode, enforcement, denied_patterns, offered, denied_offered[], used[], used_denied[]}` | §6 denied tools |
 | `requirement_map` | `{ids, rows: [{id, files, tests, check}], gaps}` \| null | §7 |

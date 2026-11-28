@@ -20,6 +20,7 @@ _REQUIRED = object()
 PERMISSION_MODELS = ("sandbox", "allowlist")
 # When room.py runs the verify commands itself (outside any sandbox).
 ROOM_RUN_MODES = ("after_review", "after_round", "never")
+SHADOW_MODES = ("inner_loop", "lessons_auto")
 
 DEFAULT_ENV_SCRUB = ["*TOKEN*", "*SECRET*", "*PASSWORD*", "*API_KEY*", "*ACCESS_KEY*", "GITHUB_*",
                      "GH_*", "ANTHROPIC_*", "OPENAI_*", "AWS_*", "AZURE_*", "NPM_TOKEN"]
@@ -81,6 +82,7 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "protected_paths": (list, []),
         "sensitive_patterns": (list, DEFAULT_SENSITIVE),
         "sensitive_exceptions": (list, [".env.example"]),
+        "shadow": (list, []),
     },
 }
 
@@ -173,6 +175,9 @@ def _check_values(cfg: dict, where: str) -> None:
         raise ConfigError(f"{where}: agent.denied_tools would deny tools the executor needs: {', '.join(clash)}")
     if cfg["verify"]["rerun_failed"] < 0 or cfg["verify"]["rerun_failed"] > 3:
         raise ConfigError(f"{where}: verify.rerun_failed must be between 0 and 3")
+    for item in cfg["policy"]["shadow"]:
+        if item not in SHADOW_MODES:
+            raise ConfigError(f"{where}: policy.shadow values must be one of {', '.join(SHADOW_MODES)}")
     for section, key in (("agent", "timeout_minutes"), ("verify", "timeout_minutes"),
                          ("agent", "max_prompt_chars"), ("policy", "max_rounds")):
         if cfg[section][key] <= 0:
