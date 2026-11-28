@@ -986,6 +986,7 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `inner_loop.mode` | `"shadow"` \| null | Set to `"shadow"` when running under shadow policy |
 | `inner_loop.would` | string \| null | What the loop would do if active: `"continue"`, `"stop:passed"`, `"stop:stuck"`, `"stop:environment"`, etc. |
 | `review` | `"review.md"` \| null | The round's review brief |
+| `review_pass` | `{mode: "active"\|"shadow", conversation: string\|null, findings: list[str], files_changed: list[str], duration_s: float}` \| null | Second executor conversation that reviews the round's diff when `verify.review_pass` is true (`shadow` denies write tools) |
 | `lessons_count` | int | Lessons injected into the prompt |
 | `lessons.candidates` | list[str] | Candidate lessons proposed when a failure line recurs in 2+ rounds |
 | `stuck_watch` | `{median_s, samples, threshold_s, flagged_at_s}` | §8 likely stuck |
@@ -1003,4 +1004,4 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 
 **`show --json`:** `review` (the brief's text).
 
-**Files per round:** `review.md`; `agy-stdout.attempt-<k>.jsonl` / `agy-stderr.attempt-<k>.log` (quota fallback); `verify-<i>-rerun-<k>.log`; `inner/<k>/` (prompt.md, agy-stdout.jsonl, agy-stderr.log, container-verify-<i>.log, container-verify-engine.log).
+**Files per round:** `review.md`; `agy-stdout.attempt-<k>.jsonl` / `agy-stderr.attempt-<k>.log` (quota fallback); `verify-<i>-rerun-<k>.log`; `inner/<k>/` (prompt.md, agy-stdout.jsonl, agy-stderr.log, container-verify-<i>.log, container-verify-engine.log); `self-review/` (prompt.md, agy-settings.json, agy-stdout.jsonl, agy-stderr.log).

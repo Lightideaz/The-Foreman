@@ -11,7 +11,7 @@ import traceback
 from pathlib import Path
 
 from . import (__version__, agent, gitops, history, innerloop, lessons, lifecycle, proc, render, reqmap, review, rounds,
-               store, tools, verify)
+               selfreview, store, tools, verify)
 from .errors import ConfigError, Refused
 from .state import Room, transition
 
@@ -120,6 +120,46 @@ def _previous_summary(room: Room, tid: str, n: int) -> str:
     if aborted:
         lines.append(f"That round ended because this was not allowed: {aborted['tool']} {aborted['target']}")
     return "\n".join(lines)
+
+
+def _check_req_map(repo: Path, task: dict, req_ids: list[str], data: dict | None) -> tuple[dict | None, bool]:
+    if not req_ids:
+        return None, False
+    if data is None:
+        return {"ids": req_ids, "rows": [], "gaps": ["no valid result, so no map"]}, False
+    base_sha, head_now = task.get("base_sha"), gitops.rev(repo)
+    added = reqmap.added_lines(repo, base_sha, head_now) if base_sha else ""
+    changed = [f["path"] for f in gitops.changed_files(repo, base_sha)] if base_sha else []
+    checked = reqmap.check(req_ids, data.get("requirement_map"), changed, added)
+    return checked, bool(checked["gaps"])
+
+
+def _elided_warning(repo: Path, base_sha: str | None, head_now: str) -> str | None:
+    if not base_sha:
+        return None
+    try:
+        diff_text = gitops.run(repo, "diff", "-M", base_sha, head_now).stdout
+        elided = review.elided_lines(diff_text)
+        if elided:
+            entries = [f"{f}:{line}" for f, line, _ in elided[:10]]
+            return f"ELIDED_CODE ({', '.join(entries)})"
+    except gitops.GitError:
+        pass
+    return None
+
+
+def _compute_verify(c: dict, repo: Path, rdir: Path, cfg: dict, evidence: dict,
+                    eligible: bool, inner: dict | None) -> dict:
+    room_run = cfg["verify"]["room_run"]
+    room_results = []
+    if eligible and room_run == "after_round" and c["verify_cmds"]:
+        room_results = verify.run_room(c["verify_cmds"], repo, cfg["verify"]["timeout_minutes"], rdir,
+                                       rerun_failed=cfg["verify"]["rerun_failed"])
+    verify_part = verify.combine(c["verify_cmds"], evidence, room_results, eligible, room_run)
+    verify_part["head"] = gitops.rev(repo)
+    if inner and inner.get("final"):
+        verify_part["container"] = inner["final"]  # evidence only: the accept gate still needs a host pass
+    return verify_part
 
 
 def _run_round(room: Room, c: dict) -> list[str]:
@@ -276,36 +316,15 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
                               acfg["denied_tools"], "active")
     if [x for x in tools_part["used_denied"] if x not in agent.FAN_OUT_TOOLS]:  # fan-out has its own warning
         warnings.append("DENIED_TOOL_USED")
-    req_map = None
-    if c["requirement_ids"] and data is not None:
-        base_sha, head_now = task.get("base_sha"), gitops.rev(repo)
-        added = reqmap.added_lines(repo, base_sha, head_now) if base_sha else ""
-        changed = [f["path"] for f in gitops.changed_files(repo, base_sha)] if base_sha else []
-        req_map = reqmap.check(c["requirement_ids"], data.get("requirement_map"), changed, added)
-        if req_map["gaps"]:
-            warnings.append("REQUIREMENT_MAP_GAPS")
-    elif c["requirement_ids"]:
-        req_map = {"ids": c["requirement_ids"], "rows": [], "gaps": ["no valid result, so no map"]}
+    req_map, has_req_gaps = _check_req_map(repo, task, c["requirement_ids"], data)
+    if has_req_gaps:
+        warnings.append("REQUIREMENT_MAP_GAPS")
     base_sha, head_now = task.get("base_sha") or head_before, gitops.rev(repo)
-    if base_sha:
-        try:
-            diff_text = gitops.run(repo, "diff", "-M", base_sha, head_now).stdout
-            elided = review.elided_lines(diff_text)
-            if elided:
-                entries = [f"{f}:{line}" for f, line, _ in elided[:10]]
-                warnings.append(f"ELIDED_CODE ({', '.join(entries)})")
-        except gitops.GitError:
-            pass
+    elided_warn = _elided_warning(repo, base_sha, head_now)
+    if elided_warn:
+        warnings.append(elided_warn)
     evidence = verify.agent_evidence(c["verify_cmds"], parsed)
-    room_run = cfg["verify"]["room_run"]
-    room_results = []
-    if eligible and room_run == "after_round" and c["verify_cmds"]:
-        room_results = verify.run_room(c["verify_cmds"], repo, cfg["verify"]["timeout_minutes"], rdir,
-                                       rerun_failed=cfg["verify"]["rerun_failed"])
-    verify_part = verify.combine(c["verify_cmds"], evidence, room_results, eligible, room_run)
-    verify_part["head"] = gitops.rev(repo)
-    if inner and inner.get("final"):
-        verify_part["container"] = inner["final"]  # evidence only: the accept gate still needs a host pass
+    verify_part = _compute_verify(c, repo, rdir, cfg, evidence, eligible, inner)
     if not c["verify_cmds"]:
         warnings.append("VERIFY_SKIPPED")
     if verify_part.get("failure_classes", {}).get("flaky"):
@@ -316,7 +335,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
 
     # Candidate lessons are recorded only. The manager confirms each one with `lesson add`; nothing is
     # written to LESSONS.md automatically (a bad line would reach every later prompt).
-    candidates = [c[:300] for c in lessons.find_candidates(room, tid, n, {"verify": verify_part, "inner_loop": inner})]
+    candidates = [cand[:300] for cand in lessons.find_candidates(room, tid, n, {"verify": verify_part, "inner_loop": inner})]
 
     run = {
         "schema": 1, "task_id": tid, "round": n, "room_version": __version__, "title": c["meta"]["title"],
@@ -350,11 +369,53 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         "questions_count": len((data or {}).get("questions", [])),
         "verdict_hint": "READY_FOR_REVIEW" if ready else "NEEDS_ATTENTION",
     }
-    store.write_json(rdir / "result.json", res["data"] if res["data"] is not None else {"raw": res["raw"]})
+    store.write_json(rdir / "result.json", res["data"] if res["status"] == "VALID" else {"raw": res["raw"]})
     store.atomic_write_text(rdir / "report.md", render.report_md(tid, n, res, run))
     problem = review.write(room, tid, n, run)
     if problem:
         run["notices"].append(f"REVIEW_BRIEF_FAILED ({problem[:120]})")
+    brief = store.read_text(rdir / "review.md") if not problem else ""
+
+    def review_launch(review_prompt, minutes, sr_settings_path, out_p, err_p):
+        argv = agent.build_argv({**acfg, "model": model, "effort": effort}, review_prompt, SCHEMA_PATH,
+                                sr_settings_path, minutes, None)
+        return _attempt(room, tid, n, argv, env, out_p, err_p, marker,
+                        time.monotonic() + minutes * 60 + min(90.0, 0.25 * minutes * 60))
+
+    warnings_before_sr = list(warnings)
+    review_pass, sr_committed = selfreview.run(room, c, review_launch, brief, run, warnings, git_part, head_before)
+    if marker.exists():
+        stop_reason = store.read_text(marker).strip() or "stop requested"
+        marker.unlink()
+        run["agent"]["stop_reason"] = stop_reason
+    if sr_committed:
+        warnings[:] = [w for w in warnings if w not in ("REQUIREMENT_MAP_GAPS", "FLAKY_VERIFY")
+                       and not w.startswith("ELIDED_CODE")]
+        req_map, has_req_gaps = _check_req_map(repo, task, c["requirement_ids"], data)
+        if has_req_gaps:
+            warnings.append("REQUIREMENT_MAP_GAPS")
+        elided_warn = _elided_warning(repo, base_sha, gitops.rev(repo))
+        if elided_warn:
+            warnings.append(elided_warn)
+        verify_part = _compute_verify(c, repo, rdir, cfg, evidence, eligible, inner)
+        if verify_part.get("failure_classes", {}).get("flaky"):
+            warnings.append("FLAKY_VERIFY")
+        candidates = [cand[:300] for cand in lessons.find_candidates(
+            room, tid, n, {"verify": verify_part, "inner_loop": inner})]
+        run["verify"] = verify_part
+        run["requirement_map"] = req_map
+        run["lessons"] = {"candidates": candidates}
+    if sr_committed or warnings != warnings_before_sr:
+        ready = (run_status == "COMPLETED" and res["status"] == "VALID" and agent_status == "DONE"
+                 and git_part["git"]["snapshot"] in ("COMMITTED", "NO_CHANGES")
+                 and verify_part["status"] in ("PASSED", "AWAITING_ROOM_RUN") and not warnings)
+        run["git"] = git_part["git"]
+        run["checks"] = git_part["checks"]
+        run["verdict_hint"] = "READY_FOR_REVIEW" if ready else "NEEDS_ATTENTION"
+        problem = review.write(room, tid, n, run)
+        if problem:
+            run["notices"].append(f"REVIEW_BRIEF_FAILED ({problem[:120]})")
+    run["review_pass"] = review_pass
     run["review"] = None if problem else "review.md"
     store.write_json(rdir / "run.json", run)
     task["last_conversation_id"] = run["agent"]["conversation_id"] or task.get("last_conversation_id")

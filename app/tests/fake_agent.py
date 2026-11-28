@@ -108,6 +108,7 @@ def main(argv):
         print("1.5.9")
         return 0
     prompt = argv[argv.index("-p") + 1]
+    settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text(encoding="utf-8")) if "--settings" in argv else {}
     state_dir = os.environ.get("FAKE_AGENT_STATE_DIR")
     if state_dir:
         Path(state_dir).mkdir(parents=True, exist_ok=True)
@@ -115,7 +116,7 @@ def main(argv):
             "argv": argv[:argv.index("-p") + 1] + ["<prompt>"] + argv[argv.index("-p") + 2:],
             "env_has_secret": "CR_TEST_SECRET_TOKEN" in os.environ,
             "env_has_keep": "CR_TEST_KEEP" in os.environ,
-            "settings": json.loads(Path(argv[argv.index("--settings") + 1]).read_text(encoding="utf-8")),
+            "settings": settings,
             "prompt": prompt}, ensure_ascii=False), encoding="utf-8")
         with open(Path(state_dir, "argv-log.jsonl"), "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"argv": [a for a in argv if a != prompt], "prompt": prompt}, ensure_ascii=False) + "\n")
@@ -144,10 +145,28 @@ def main(argv):
         sys.stderr.write("Error: RESOURCE_EXHAUSTED (quota)\n")
         return 1
 
+    is_review = "strict senior reviewer" in prompt and "You are the implementing engineer" not in prompt
+    if is_review:
+        em.conversation = "fake-conv-review-0001"
+
     em.init()
     if scenario in ("done_ok", "done_tests_fail", "quota_small_model"):
         em.write("src/greet.js", "// farewell added\n")
         em.result(answer(files=[{"path": "src/greet.js", "change": "added a line"}], commands=run_verify(em, cmds)))
+    elif scenario == "self_review":
+        if is_review:
+            deny = (settings.get("permissions") or {}).get("deny") or []
+            writes_denied = any(r in deny for r in ("write_file(regex:.*)", "edit_file(regex:.*)",
+                                                    "write_file(*)", "edit_file(*)"))
+            files = []
+            if not writes_denied:
+                em.write("src/greet.js", "// self-review fix\n")
+                files.append({"path": "src/greet.js", "change": "fixed review finding"})
+            em.result(answer(summary="self-review: found 1 issue", files=files, commands=[],
+                             open_issues=["src/greet.js:1: missing error check"]))
+        else:
+            em.write("src/greet.js", "// farewell added\n")
+            em.result(answer(files=[{"path": "src/greet.js", "change": "added a line"}], commands=run_verify(em, cmds)))
     elif scenario == "fan_out":
         em.step("define_subagent", {"Name": "helper"})
         em.step("invoke_subagent", {}, step_type="subagent")  # as agy 1.5.14 streams it (F27)

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import copy
-from typing import Any
+import time
+from pathlib import Path
+from typing import Any, Callable
 
-from . import innerloop
+from . import agent, gitops, innerloop, rounds, store
 
 BLOCKING = innerloop.BLOCKING
 MAX_DIFF_CHARS = 12000
@@ -14,6 +16,8 @@ REVIEW_INSTRUCTION = (
     "Review this diff as a strict senior reviewer against the brief: list each problem "
     "(file:line, why), then fix them in the repository. Do not change scope."
 )
+
+Launcher = Callable[[str, float, Path, Path, Path], tuple[int, bool]]
 
 
 def should_run(cfg: dict | None, round_result: dict | None) -> bool:
@@ -96,3 +100,96 @@ def record(mode: str, conversation: str | None, findings: Any, files_changed: An
                           else ([] if files_changed is None else files_changed)),
         "duration_s": duration_s,
     }
+
+
+def extract_findings(res: dict | None) -> list[str]:
+    """Extract finding strings from an agent extract_result() dict."""
+    if not isinstance(res, dict) or res.get("status") != "VALID":
+        return []
+    data = res.get("data")
+    if not isinstance(data, dict):
+        return []
+    issues = [str(x).strip() for x in (data.get("open_issues") or []) if str(x).strip()]
+    if issues:
+        return issues
+    if data.get("files_changed"):
+        summary = str(data.get("summary") or "").strip()
+        if summary:
+            return [summary]
+    return []
+
+
+def _review_diff(repo: Path, base_branch: str, base_sha: str | None) -> str:
+    try:
+        return gitops.run(repo, "diff", f"{base_branch}...HEAD").stdout
+    except gitops.GitError:
+        if base_sha:
+            try:
+                return gitops.run(repo, "diff", base_sha, "HEAD").stdout
+            except gitops.GitError:
+                return ""
+        return ""
+
+
+def run(room, c: dict, launch: Launcher, brief: str, round_result: dict,
+        warnings: list[str], git_part: dict, head_before: str) -> tuple[dict | None, bool]:
+    """Run the self-review pass when eligible. Returns (run.json review_pass record or None, files_committed)."""
+    if not should_run(room.config, round_result):
+        return None, False
+    cfg, repo, task, n, rdir = room.config, room.repo, c["task"], c["n"], c["rdir"]
+    shadow = "review_pass" in cfg.get("policy", {}).get("shadow", [])
+    mode = "shadow" if shadow else "active"
+    diff = _review_diff(repo, c["base_branch"], task.get("base_sha"))
+    prompt = build_review_prompt(brief, c.get("lessons") or [], diff)
+    settings = review_settings(c.get("settings"), shadow)
+
+    sr_dir = rdir / "self-review"
+    sr_dir.mkdir(parents=True, exist_ok=True)
+    store.atomic_write_text(sr_dir / "prompt.md", prompt)
+    settings_path = sr_dir / "agy-settings.json"
+    store.write_json(settings_path, settings)
+    out_path, err_path = sr_dir / "agy-stdout.jsonl", sr_dir / "agy-stderr.log"
+
+    head_before_sr = gitops.rev(repo)
+    marker = room.dir / "STOP_REQUESTED"
+    t0 = time.monotonic()
+    exit_code, timed_out = launch(prompt, c["timeout_min"], settings_path, out_path, err_path)
+    duration_s = round(time.monotonic() - t0, 1)
+
+    parsed = agent.parse_stream(out_path.read_bytes().decode("utf-8", "replace"), repo)
+    res = agent.extract_result(parsed)
+    envelope = parsed["result"] or {}
+    conv_id = envelope.get("conversation_id") or parsed["conversation_id"]
+    findings = extract_findings(res)
+
+    if timed_out:
+        sr_status = "TIMED_OUT"
+    elif marker.exists():
+        sr_status = "INTERRUPTED"
+    elif exit_code != 0:
+        sr_status = "CRASHED"
+    elif parsed["aborted_on"]:
+        sr_status = "ABORTED_PERMISSION"
+    else:
+        sr_status = "COMPLETED"
+
+    files_changed: list[str] = []
+    committed = False
+    if not shadow:
+        allowed = c["meta"].get("allowed_paths") or []
+        sr_git = rounds.capture(room, task, n, head_before_sr, allowed, c["meta"]["title"],
+                                sr_status, label="self-review")
+        files_changed = [f["path"] for f in sr_git["git"]["files"]]
+        committed = (sr_git["git"]["snapshot"] == "COMMITTED"
+                     or sr_git["git"]["head_after_agent"] != head_before_sr)
+        for path in sr_git["checks"]["sensitive_files"]:
+            if path not in git_part["checks"]["sensitive_files"]:
+                git_part["checks"]["sensitive_files"].append(path)
+        extra_warnings = list(sr_git["warnings"])
+        if committed or files_changed:
+            extra_warnings += rounds.refresh(room, task, head_before, allowed, git_part)
+        for w in extra_warnings:
+            if w not in warnings:
+                warnings.append(w)
+
+    return record(mode, conv_id, findings, files_changed, duration_s), committed

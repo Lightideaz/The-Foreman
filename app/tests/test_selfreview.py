@@ -1,12 +1,18 @@
-"""Unit tests for the self-review pass building blocks (no agent launch)."""
+"""Unit and dispatch tests for the self-review pass."""
 import copy
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import TOOL_HOME
+os.environ.setdefault("GIT_CONFIG_COUNT", "1")
+os.environ.setdefault("GIT_CONFIG_KEY_0", "safe.directory")
+os.environ.setdefault("GIT_CONFIG_VALUE_0", "*")
 
-from connect_room import config, selfreview
+from helpers import TOOL_HOME, RoomCase, git, read_run, set_shadow
+
+from connect_room import config, gitops, selfreview
 from connect_room.errors import ConfigError
 
 
@@ -197,6 +203,116 @@ class RecordTests(unittest.TestCase):
         )
         self.assertEqual(rec_empty["findings"], [])
         self.assertEqual(rec_empty["files_changed"], [])
+
+
+class SelfReviewDispatchTests(RoomCase):
+    def _enable_review_pass(self) -> None:
+        toml = self.room / "room.toml"
+        text = toml.read_text(encoding="utf-8")
+        toml.write_text(text.replace('room_run = "after_round"', 'room_run = "after_round"\nreview_pass = true'),
+                        encoding="utf-8")
+
+    def _launch_log(self, state_dir: Path) -> list[dict]:
+        path = state_dir / "argv-log.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+    def test_disabled_runs_one_launch_only(self):
+        state_dir = self.root / "agent-state"
+        tid = self.new_task()
+        code, out, err = self.dispatch(tid, "self_review", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, f"{out}\n{err}")
+        run = read_run(self.room, tid)
+        self.assertIsNone(run["review_pass"])
+        calls = self._launch_log(state_dir)
+        self.assertEqual(len(calls), 1)
+        log = git(self.repo, "log", "--format=%s", f"main..room/{tid}")
+        self.assertNotIn("self-review", log)
+
+    def test_enabled_records_findings_and_creates_self_review_commit(self):
+        self._enable_review_pass()
+        self.cli("lesson", "add", "Always validate null inputs")
+        state_dir = self.root / "agent-state"
+        tid = self.new_task()
+        code, out, err = self.dispatch(tid, "self_review", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, f"{out}\n{err}")
+        run = read_run(self.room, tid)
+        rp = run["review_pass"]
+        self.assertIsInstance(rp, dict)
+        self.assertEqual(rp["mode"], "active")
+        self.assertEqual(rp["conversation"], "fake-conv-review-0001")
+        self.assertNotEqual(rp["conversation"], run["agent"]["conversation_id"])
+        self.assertEqual(rp["findings"], ["src/greet.js:1: missing error check"])
+        self.assertEqual(rp["files_changed"], ["src/greet.js"])
+        self.assertIsInstance(rp["duration_s"], float)
+
+        calls = self._launch_log(state_dir)
+        self.assertEqual(len(calls), 2)
+        sr_argv = calls[1]["argv"]
+        self.assertNotIn("--conversation", sr_argv)
+        self.assertIn("--sandbox", sr_argv)
+        self.assertIn("--print-timeout", sr_argv)
+        sr_prompt = calls[1]["prompt"]
+        self.assertIn("strict senior reviewer", sr_prompt)
+        self.assertIn("# Review brief", sr_prompt)
+        self.assertIn("Always validate null inputs", sr_prompt)
+        self.assertIn("diff --git a/src/greet.js b/src/greet.js", sr_prompt)
+
+        log = git(self.repo, "log", "--format=%s", f"main..room/{tid}").splitlines()
+        self.assertEqual(len(log), 2)
+        self.assertIn("round 1 self-review", log[0])
+        self.assertIn("round 1 snapshot", log[1])
+        self.assertEqual(run["git"]["snapshot_sha"], gitops.rev(self.repo))
+        self.assertEqual(run["verify"]["head"], gitops.rev(self.repo))
+        self.assertIn("// self-review fix", (self.repo / "src" / "greet.js").read_text(encoding="utf-8"))
+
+        # The final self-review head is verified, so accept passes cleanly.
+        acode, _, aerr = self.cli("accept", tid, "-m", "feat: add greet")
+        self.assertEqual(acode, 0, aerr)
+
+    def test_shadow_denies_write_tools_and_makes_no_file_changes(self):
+        self._enable_review_pass()
+        set_shadow(self.room, ["review_pass"])
+        state_dir = self.root / "agent-state"
+        tid = self.new_task()
+        code, out, err = self.dispatch(tid, "self_review", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, f"{out}\n{err}")
+        run = read_run(self.room, tid)
+        rp = run["review_pass"]
+        self.assertIsInstance(rp, dict)
+        self.assertEqual(rp["mode"], "shadow")
+        self.assertEqual(rp["conversation"], "fake-conv-review-0001")
+        self.assertEqual(rp["findings"], ["src/greet.js:1: missing error check"])
+        self.assertEqual(rp["files_changed"], [])
+
+        calls = self._launch_log(state_dir)
+        self.assertEqual(len(calls), 2)
+        sr_settings = json.loads(
+            (self.room / "tasks" / tid / "rounds" / "1" / "self-review" / "agy-settings.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        deny = sr_settings["permissions"]["deny"]
+        self.assertIn("write_file(regex:.*)", deny)
+        self.assertIn("edit_file(regex:.*)", deny)
+
+        log = git(self.repo, "log", "--format=%s", f"main..room/{tid}").splitlines()
+        self.assertEqual(len(log), 1)
+        self.assertIn("round 1 snapshot", log[0])
+        self.assertNotIn("// self-review fix", (self.repo / "src" / "greet.js").read_text(encoding="utf-8"))
+
+    def test_blocking_warning_skips_self_review(self):
+        self._enable_review_pass()
+        state_dir = self.root / "agent-state"
+        tid = self.new_task()
+        code, out, err = self.dispatch(tid, "out_of_scope", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, f"{out}\n{err}")
+        run = read_run(self.room, tid)
+        self.assertIn("SCOPE_VIOLATION", run["warnings"])
+        self.assertIsNone(run["review_pass"])
+        calls = self._launch_log(state_dir)
+        self.assertEqual(len(calls), 1)
+        log = git(self.repo, "log", "--format=%s", f"main..room/{tid}")
+        self.assertNotIn("self-review", log)
 
 
 if __name__ == "__main__":
