@@ -28,6 +28,10 @@ const state = {
   rpRoom: null,
   rpRange: "all",
   rpSort: { key: "id", dir: 1 },
+  settings: null,
+  updateStatus: null,
+  updateCurrent: null,
+  settingsSaved: false,
 };
 
 /* ------------------------------------------------------------------ strings */
@@ -152,8 +156,9 @@ function icon(paths, cls = "") {
 
 /* ------------------------------------------------------------------ API */
 
-async function api(path, body) {
-  const opts = { method: body === undefined ? "GET" : "POST", cache: "no-store",
+async function api(path, body, method) {
+  const verb = method || (body === undefined ? "GET" : "POST");
+  const opts = { method: verb, cache: "no-store",
                  headers: { "X-Foreman-Token": TOKEN } };
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
@@ -181,7 +186,7 @@ function goOffline(message) {
 
 /* ------------------------------------------------------------------ routing */
 
-const VIEWS = ["rooms", "room", "reports", "start", "guide", "about", "add"];
+const VIEWS = ["rooms", "room", "reports", "settings", "start", "guide", "about", "add"];
 const ALIASES = { setup: "start" };
 
 function markNav() {
@@ -211,6 +216,7 @@ function route() {
   if (view === "room") renderRoomPage();
   if (view === "start" && changed) loadSetup();
   if (view === "reports" && changed) loadReport();
+  if (view === "settings" && changed) loadSettings();
   if (view === "add" && (!state.wiz || state.step === 4)) resetWizard();
   placeWizard();
   if (changed || view === "room") window.scrollTo(0, 0);
@@ -1911,12 +1917,154 @@ async function create() {
   if (state.view === "start") loadSetup();   // stay on step 6 so the check results stay visible
 }
 
+/* ------------------------------------------------------------------ settings & updates */
+
+const UPDATE_DISMISS_PREFIX = "foreman.update.dismissed.";
+
+function isBannerDismissed(key) {
+  try {
+    return window.localStorage.getItem(UPDATE_DISMISS_PREFIX + key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function dismissBanner(key) {
+  try {
+    window.localStorage.setItem(UPDATE_DISMISS_PREFIX + key, "1");
+  } catch { /* storage unavailable */ }
+}
+
+function updateBannerInfo() {
+  const st = state.updateStatus;
+  if (!st) return null;
+  const mode = (state.settings && state.settings.updates && state.settings.updates.mode) || "auto";
+  if (st.state === "failed" || st.state === "rolled_back") {
+    const version = st.latest || st.current || st.checked_at || "unknown";
+    return {
+      tone: "warn",
+      dismissKey: `${st.state}:${version}`,
+      nodes: [el("span", { text: st.message || t("updates.banner_failed") })],
+    };
+  }
+  if (st.state === "installed") {
+    const version = st.latest || st.current || "";
+    if (!version) return null;
+    return {
+      tone: "good",
+      dismissKey: `installed:${version}`,
+      nodes: [el("span", { text: t("updates.banner_installed", { version }) })],
+    };
+  }
+  if (st.available && mode === "manual" && st.latest) {
+    return {
+      tone: "info",
+      dismissKey: `available:${st.latest}`,
+      nodes: [
+        el("span", { text: t("updates.banner_available", { version: st.latest }) }),
+        el("span", { class: "muted small", text: t("updates.banner_run") }),
+        el("code", { class: "ltr", text: "python app/room.py update" }),
+      ],
+    };
+  }
+  return null;
+}
+
+function renderUpdateBanner() {
+  const banner = $("update-banner");
+  if (!banner) return;
+  const info = updateBannerInfo();
+  if (!info || isBannerDismissed(info.dismissKey)) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  banner.className = `banner ${info.tone} update-banner`;
+  banner.replaceChildren(
+    el("div", { class: "update-banner-body" }, ...info.nodes),
+    el("button", {
+      type: "button",
+      class: "btn ghost small",
+      text: t("updates.dismiss"),
+      onclick: () => {
+        dismissBanner(info.dismissKey);
+        renderUpdateBanner();
+      },
+    }));
+  banner.hidden = false;
+}
+
+function formatCheckTime(iso) {
+  if (!iso) return t("settings.never_checked");
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  const locale = state.lang === "ar" ? "ar-u-nu-latn" : "en-GB";
+  const formatted = new Date(ms).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+  const rel = ago(iso);
+  return rel ? `${formatted} (${rel})` : formatted;
+}
+
+function renderSettings() {
+  const updates = (state.settings && state.settings.updates) || {};
+  const mode = updates.mode === "manual" ? "manual" : "auto";
+  const hours = Number.isInteger(updates.check_hours) ? updates.check_hours : 24;
+  $("settings-mode-auto").checked = mode === "auto";
+  $("settings-mode-manual").checked = mode === "manual";
+  $("settings-check-hours").value = String(hours);
+  $("settings-current-version").textContent = (state.updateStatus && state.updateStatus.current) || state.updateCurrent || "—";
+  $("settings-last-check").textContent = formatCheckTime(state.updateStatus && state.updateStatus.checked_at);
+  $("settings-saved-chip").hidden = !state.settingsSaved;
+  $("settings-save-state").textContent = state.settingsSaved
+    ? t("settings.saved_state", { mode: t(mode === "manual" ? "settings.mode_name_manual" : "settings.mode_name_auto"), hours })
+    : "";
+}
+
+async function loadSettings(keepSaved = false) {
+  try {
+    const [settings, upd] = await Promise.all([api("/api/settings"), api("/api/update-status")]);
+    state.settings = settings;
+    state.updateStatus = upd.status || null;
+    state.updateCurrent = upd.current || null;
+    if (!keepSaved) state.settingsSaved = false;
+  } catch (err) {
+    if (state.view === "settings") toast(err.message, 6000);
+    return;
+  }
+  renderSettings();
+  renderUpdateBanner();
+}
+
+async function saveSettings() {
+  const mode = $("settings-mode-manual").checked ? "manual" : "auto";
+  const raw = $("settings-check-hours").value.trim();
+  const hours = raw === "" ? NaN : Number(raw);
+  if (!Number.isInteger(hours) || hours < 1 || hours > 168) {
+    toast(t("settings.bad_hours"), 5000);
+    $("settings-check-hours").focus();
+    return;
+  }
+  const btn = $("settings-save");
+  btn.disabled = true;
+  try {
+    state.settings = await api("/api/settings", { updates: { mode, check_hours: hours } }, "PUT");
+    state.settingsSaved = true;
+    renderSettings();
+    renderUpdateBanner();
+    toast(t("settings.saved_chip"), 2500);
+  } catch (err) {
+    toast(err.message, 6000);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 /* ------------------------------------------------------------------ wiring */
 
 const ACTIONS = {
   theme: () => cycleTheme(),
   "rp-print": () => window.print(),
   "rp-copy": () => copyReport(),
+  "save-settings": () => saveSettings(),
   lang: () => switchLanguage(),
   "gs-reset": () => resetSetup(),
   "copy-room-instructions": () => copyInstructions(state.roomView),
@@ -1961,6 +2109,13 @@ $("rp-start").addEventListener("change", saveStart);
 for (const b of document.querySelectorAll("[data-range]")) {
   b.addEventListener("click", () => { state.rpRange = b.dataset.range; loadReport(); });
 }
+for (const id of ["settings-mode-auto", "settings-mode-manual", "settings-check-hours"]) {
+  $(id).addEventListener("input", () => {
+    state.settingsSaved = false;
+    $("settings-saved-chip").hidden = true;
+    $("settings-save-state").textContent = "";
+  });
+}
 
 /* Get started: arrow keys move between step headers. */
 $("gs-steps").addEventListener("keydown", (event) => {
@@ -2003,6 +2158,7 @@ async function start() {
   loadMachine();
   await loadRooms();
   loadAbout();
+  if (state.view !== "settings") loadSettings();
   if (state.view === "start") renderStart();
   if (state.view === "reports") loadReport();
 }

@@ -730,10 +730,26 @@ table.tasks td.num { text-align: end; font-variant-numeric: tabular-nums; white-
 @media print {
   body { background: #fff; }
   .app { display: block; margin: 0; border: 0; box-shadow: none; max-width: none; min-height: 0; }
-  .sidebar, .rp-tools, .run-pill, .toast, .baseline-field, .view:not(#view-reports) { display: none !important; }
+  .sidebar, .rp-tools, .run-pill, .toast, .update-banner, .baseline-field, .view:not(#view-reports) { display: none !important; }
   .print-only { display: block; }
   .main { margin: 0; padding: 0; border: 0; box-shadow: none; }
   .panel, .stat { break-inside: avoid; box-shadow: none; }
   .table-wrap { overflow: visible; }
   table.tasks tbody tr:hover td { background: none; }
 }
+
+/* ------------------------------------------------------------------ updates banner & settings */
+.update-banner { margin-bottom: 18px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px 16px; border: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
+.update-banner-body { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
+.update-banner code { color: var(--text); background: var(--raised); border-color: var(--line-strong); }
+.update-banner .btn { flex: none; }
+
+.choice-group { display: flex; flex-direction: column; gap: 8px; }
+.choice-item { display: flex; align-items: flex-start; gap: 10px; padding: 11px 14px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--sunken); cursor: pointer; font-size: 14px; color: var(--text); }
+.choice-item:hover { background: var(--hover); border-color: var(--line-strong); }
+.choice-item:has(input:checked) { background: var(--raised); border-color: var(--line-strong); box-shadow: var(--selected-shadow); }
+.choice-item input[type="radio"] { width: 16px; height: 16px; accent-color: var(--text); margin: 3px 0 0; flex: none; }
+.settings-interval .input { max-width: 140px; }
+.settings-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 6px; }

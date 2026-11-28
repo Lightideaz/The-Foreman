@@ -34,6 +34,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 19.5h15"></path><path d="M7.5 16v-5"></path><path d="M12 16V7"></path><path d="M16.5 16v-8"></path></svg>
       <span data-t="nav.reports"></span><kbd>R</kbd>
     </a>
+    <a href="#settings" data-view="settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10"></path><path d="M18 7h2"></path><circle cx="16" cy="7" r="2"></circle><path d="M4 17h2"></path><path d="M10 17h10"></path><circle cx="8" cy="17" r="2"></circle></svg>
+      <span data-t="nav.settings"></span>
+    </a>
     <a href="#start" data-view="start">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="m8.5 12.2 2.4 2.4 4.6-4.9"></path></svg>
       <span data-t="nav.start"></span><kbd>2</kbd>
@@ -81,6 +85,7 @@
 <div class="main">
 
 <div id="offline" class="banner crit" hidden data-t="offline.stopped"></div>
+<div id="update-banner" class="banner update-banner" role="region" data-t-aria="settings.updates_title" hidden></div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <!-- ------------------------------------------------------------ Home -->
@@ -256,6 +261,58 @@
       <div class="table-wrap"><table class="tasks" id="rp-tasks"></table></div>
     </section>
   </div>
+</main>
+
+<!-- ------------------------------------------------------------ Settings -->
+<main id="view-settings" class="view" hidden>
+  <header class="page-head">
+    <div>
+      <h1 data-t="settings.title"></h1>
+      <p class="sub" data-t="settings.sub"></p>
+    </div>
+  </header>
+
+  <section class="panel" aria-labelledby="settings-updates-title">
+    <div class="panel-head">
+      <h2 id="settings-updates-title" data-t="settings.updates_title"></h2>
+      <span id="settings-saved-chip" class="chip good" hidden data-t="settings.saved_chip"></span>
+    </div>
+
+    <div class="choice-group" role="radiogroup" data-t-aria="settings.mode_label">
+      <label class="choice-item">
+        <input type="radio" name="updates-mode" id="settings-mode-auto" value="auto">
+        <span data-t="settings.mode_auto"></span>
+      </label>
+      <label class="choice-item">
+        <input type="radio" name="updates-mode" id="settings-mode-manual" value="manual">
+        <span data-t="settings.mode_manual"></span>
+      </label>
+    </div>
+
+    <div class="settings-interval">
+      <label class="field" for="settings-check-hours">
+        <span data-t="settings.check_hours"></span>
+        <input id="settings-check-hours" class="input mono ltr" type="number" min="1" max="168" step="1" inputmode="numeric">
+        <small class="muted" data-t="settings.check_hours_hint"></small>
+      </label>
+    </div>
+
+    <div class="kv-list mono-values">
+      <div class="kv">
+        <span data-t="settings.current_version"></span>
+        <bdi class="val ltr" id="settings-current-version">—</bdi>
+      </div>
+      <div class="kv">
+        <span data-t="settings.last_check"></span>
+        <bdi class="val" id="settings-last-check">—</bdi>
+      </div>
+    </div>
+
+    <div class="settings-foot">
+      <button type="button" class="btn primary" id="settings-save" data-action="save-settings" data-t="settings.save"></button>
+      <span id="settings-save-state" class="muted small" role="status" aria-live="polite"></span>
+    </div>
+  </section>
 </main>
 
 <!-- ------------------------------------------------------------ Get started -->

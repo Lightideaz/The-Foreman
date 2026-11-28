@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 from connect_room import __version__, config
 from connect_room.errors import RoomError
 
-from . import attention, reports, setup, stacks, starter, token_economizer
+from . import attention, reports, settings_store, setup, stacks, starter, token_economizer
 from .commands import DEFAULT_ROOMS_DIR, ROOM_NAME, TOOL_HOME, Commands, InvalidInput, console_python, run, suggest_room_name, task_id
 
 STATIC = Path(__file__).with_name("static")
@@ -35,6 +35,7 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'
 MAX_BODY = 64 * 1024
 TOKEN_HEADER = "X-Foreman-Token"
 PREFS = TOOL_HOME / "ui-prefs.json"
+SETTINGS_HOME: Path | None = None
 CHECKS_MAX_AGE = 600   # seconds; machine checks change rarely (Docker started, agy updated)
 THEMES = ("system", "light", "dark")
 LANGS = ("en", "ar")
@@ -143,7 +144,7 @@ def same_token(given: str | None, token: str) -> bool:
 def check_request(method: str, path: str, query_token: str | None, headers: dict[str, str | None],
                   token: str, port: int) -> str | None:
     """Why a request is refused, or None when it may proceed. Pure, so it is unit-tested."""
-    if method not in ("GET", "POST"):
+    if method not in ("GET", "POST", "PUT"):
         return "method not allowed"
     if headers.get("host") != f"127.0.0.1:{port}":
         return "wrong host"
@@ -155,8 +156,8 @@ def check_request(method: str, path: str, query_token: str | None, headers: dict
     if path.startswith("/api/"):
         if not same_token(headers.get(TOKEN_HEADER.lower()), token):
             return "missing or wrong token"
-        if method == "POST" and (headers.get("content-type") or "").split(";")[0].strip() != "application/json":
-            return "POST needs application/json"
+        if method in ("POST", "PUT") and (headers.get("content-type") or "").split(";")[0].strip() != "application/json":
+            return f"{method} needs application/json"
         return None
     if method != "GET":
         return "method not allowed"
@@ -206,11 +207,12 @@ def _git(repo: Path, *args: str) -> str | None:
 class UIServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, rooms_dir: Path | None = None, idle_minutes: float = 10):
+    def __init__(self, rooms_dir: Path | None = None, idle_minutes: float = 10, settings_home: Path | None = None):
         super().__init__(("127.0.0.1", 0), Handler)
         self.token = secrets.token_urlsafe(32)
         self.port = self.server_address[1]
         self.commands = Commands(rooms_dir) if rooms_dir else Commands()
+        self.settings_home = settings_home
         self.idle_s = idle_minutes * 60
         self.last_seen = time.monotonic()
         self._stopping = threading.Event()
@@ -289,7 +291,25 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, data: object, status: int = 200) -> None:
         self._send(status, json.dumps(data, ensure_ascii=False).encode("utf-8"), TYPES["json"])
 
+    def _drain_small_body(self) -> None:
+        if self.command not in ("POST", "PUT"):
+            return
+        try:
+            length = int(self.headers.get("content-length") or 0)
+        except ValueError:
+            return
+        if 0 < length <= MAX_BODY:
+            try:
+                self.connection.settimeout(0.05)
+                self.rfile.read(length)
+            except OSError:
+                pass
+            finally:
+                self.connection.settimeout(None)
+
     def _refuse(self, status: int = 403) -> None:
+        self._drain_small_body()
+        self.close_connection = True
         self._send(status, b"", "text/plain")
 
     def _guard(self) -> tuple[str, dict] | None:
@@ -336,10 +356,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": str(exc)}, 400)
         self._api("POST", path, query, body)
 
+    def do_PUT(self) -> None:   # noqa: N802
+        guarded = self._guard()
+        if not guarded:
+            return
+        path, query = guarded
+        try:
+            body = self._body()
+        except (InvalidInput, ValueError) as exc:
+            return self._json({"error": str(exc)}, 400)
+        self._api("PUT", path, query, body)
+
     def do_OPTIONS(self) -> None:   # noqa: N802 - no CORS, ever
         self._refuse(405)
 
-    do_PUT = do_DELETE = do_PATCH = do_OPTIONS
+    do_DELETE = do_PATCH = do_OPTIONS
 
     def _static(self, name: str) -> None:
         if name != "index.html" and not STATIC_NAME.match(name):
@@ -527,6 +558,24 @@ class Handler(BaseHTTPRequestHandler):
         save_prefs({"setup": marks})
         return self._setup_view(marks)
 
+    def _settings_home(self) -> Path | None:
+        return self.server.settings_home if self.server.settings_home is not None else SETTINGS_HOME
+
+    def api_settings_get(self, query: dict, body: dict) -> dict:
+        return settings_store.load(self._settings_home())
+
+    def api_settings_put(self, query: dict, body: dict) -> dict:
+        updates = body.get("updates")
+        if not isinstance(updates, dict):
+            raise InvalidInput("updates must be a JSON object")
+        try:
+            return settings_store.save(self._settings_home(), updates.get("mode"), updates.get("check_hours"))
+        except ValueError as exc:
+            raise InvalidInput(str(exc)) from None
+
+    def api_update_status(self, query: dict, body: dict) -> dict:
+        return {"status": settings_store.update_status(self._settings_home()), "current": __version__}
+
     def api_heartbeat(self, query: dict, body: dict) -> dict:
         return {"ok": True}
 
@@ -555,6 +604,9 @@ ROUTES = {
     ("GET", "/api/report/tokens"): Handler.api_report_tokens,
     ("GET", "/api/setup"): Handler.api_setup,
     ("POST", "/api/setup"): Handler.api_setup_mark,
+    ("GET", "/api/settings"): Handler.api_settings_get,
+    ("PUT", "/api/settings"): Handler.api_settings_put,
+    ("GET", "/api/update-status"): Handler.api_update_status,
     ("POST", "/api/heartbeat"): Handler.api_heartbeat,
     ("POST", "/api/quit"): Handler.api_quit,
 }
