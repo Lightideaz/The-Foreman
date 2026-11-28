@@ -59,6 +59,8 @@ const state = {
   queueRoom: null,
   queueLoading: null,
   queueBusy: false,
+  tw: null,
+  twProject: null,
 };
 
 /* ------------------------------------------------------------------ strings */
@@ -214,14 +216,15 @@ function goOffline(message) {
 
 /* ------------------------------------------------------------------ routing */
 
-const VIEWS = ["rooms", "room", "review", "reports", "settings", "start", "guide", "about", "add"];
-const ALIASES = { setup: "start" };
+const VIEWS = ["rooms", "room", "review", "reports", "settings", "start", "guide", "about", "add", "new-task"];
+const ALIASES = { setup: "start", task: "new-task" };
 
 function markNav() {
   for (const a of document.querySelectorAll(".nav a[data-view], .nav a[data-room]")) {
     const current = a.dataset.room !== undefined
       ? (state.view === "room" && a.dataset.room === state.roomView)
         || (state.view === "review" && a.dataset.room === state.reviewProject)
+        || (state.view === "new-task" && a.dataset.room === state.twProject)
       : a.dataset.view === state.view;
     if (current) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -238,6 +241,8 @@ function route() {
   const prevReviewKey = `${state.reviewProject || ""}/${state.reviewTask || ""}`;
   state.reviewProject = null;
   state.reviewTask = null;
+  const prevTwProject = state.twProject;
+  state.twProject = null;
   if (rawParts[0] === "room" && rawParts.length >= 2) {
     view = "room";
     try { state.roomView = decodeURIComponent(rawParts.slice(1).join("/")); } catch { state.roomView = rawParts.slice(1).join("/"); }
@@ -249,6 +254,13 @@ function route() {
     } catch {
       state.reviewProject = rawParts[1] || null;
       state.reviewTask = rawParts[2] || null;
+    }
+  } else if (rawParts[0] === "new-task" || rawParts[0] === "task") {
+    view = "new-task";
+    try {
+      state.twProject = rawParts[1] ? decodeURIComponent(rawParts[1]) : null;
+    } catch {
+      state.twProject = rawParts[1] || null;
     }
   }
   if (!VIEWS.includes(view)) view = "rooms";
@@ -263,12 +275,13 @@ function route() {
     if (state.roomView) loadQueue(state.roomView);
   }
   if (view === "review" && (changed || prevReviewKey !== nextReviewKey)) loadReview();
+  if (view === "new-task" && (changed || prevTwProject !== state.twProject || !state.tw)) openTaskWizard(state.twProject);
   if (view === "start" && changed) loadSetup();
   if (view === "reports" && changed) loadReport();
   if (view === "settings" && changed) loadSettings();
   if (view === "add" && (!state.wiz || state.step === 4)) resetWizard();
   placeWizard();
-  if (changed || view === "room" || view === "review") window.scrollTo(0, 0);
+  if (changed || view === "room" || view === "review" || view === "new-task") window.scrollTo(0, 0);
 }
 
 /* ------------------------------------------------------------------ theme */
@@ -553,6 +566,7 @@ function roomActions(row) {
   }
   const s = row.status;
   const latest = row.latest;
+  actions.append(button(t("tw.open"), (name) => { location.hash = taskWizardHref(name); }, row.name));
   if (!s.running) actions.append(button(t("room.doctor"), runDoctor, row.name));
   actions.append(s.paused !== null ? button(t("room.unpause"), unpauseRoom, row.name) : button(t("room.pause"), pauseRoom, row.name));
   if (s.running) actions.append(button(t("room.stop"), stopRound, row.name, "danger"));
@@ -722,6 +736,7 @@ function renderRoomPage() {
   $("room-title-name").textContent = state.roomView || t("page.room");
   $("room-missing").hidden = Boolean(row) || !state.roomsLoaded;
   $("room-content").hidden = !row;
+  const newTaskBtn = $("room-new-task");
   if (!row) {
     stopLivePolling(true);
     $("room-live-panel").hidden = true;
@@ -731,10 +746,15 @@ function renderRoomPage() {
     if (qp) qp.hidden = true;
     $("room-title-path").textContent = "";
     $("room-title-chip").replaceChildren();
+    if (newTaskBtn) newTaskBtn.hidden = true;
     return;
   }
   $("room-title-path").textContent = roomWhere(row);
   $("room-title-chip").replaceChildren(roomChip(row));
+  if (newTaskBtn) {
+    newTaskBtn.href = taskWizardHref(row.name);
+    newTaskBtn.hidden = Boolean(row.error);
+  }
   $("room-task").replaceChildren(...roomDetails(row));
   $("room-actions").replaceChildren(...roomActions(row).childNodes);
   if (row.error) {
@@ -1334,6 +1354,7 @@ async function loadRooms() {
     renderRoomPage();
     if (state.view === "room" && state.roomView) loadQueue(state.roomView);
     if (state.view === "review" && !state.review) loadReview();
+    if (state.view === "new-task" && (!state.tw || !state.tw.project)) openTaskWizard(state.twProject);
     if (state.view === "settings" && !state.projectSettings) loadProjectSettings();
   } catch (err) {
     if (!state.offline) $("room-list").replaceChildren(el("p", { class: "problem", text: t("home.read_failed", { error: err.message }) }));
@@ -2476,6 +2497,465 @@ async function create() {
   if (state.view === "start") loadSetup();   // stay on step 6 so the check results stay visible
 }
 
+/* ------------------------------------------------------------------ task wizard */
+
+function taskWizardHref(room) {
+  return `#new-task/${encodeURIComponent(room)}`;
+}
+
+function newTaskWizardState(project) {
+  return {
+    project: project || "",
+    step: 1,
+    title: "",
+    goal: "",
+    context: "",
+    files: [],
+    filesLoaded: false,
+    filesError: "",
+    filter: "",
+    selectedPaths: [],
+    reqs: [""],
+    acceptance: "",
+    verify: [],
+    verifyEdited: false,
+    timeoutMinutes: null,
+    roomModel: "",
+    model: "",
+    modelManual: false,
+    previewMarkdown: "",
+    suggestion: null,
+    sizeReason: "",
+    busy: false,
+    createError: "",
+  };
+}
+
+function showTwStep(n) {
+  if (!state.tw) return;
+  state.tw.step = n;
+  for (const panel of document.querySelectorAll("[data-tw-panel]")) {
+    panel.hidden = Number(panel.dataset.twPanel) !== n;
+  }
+  for (const li of document.querySelectorAll("#tw-stepper li")) {
+    const s = Number(li.dataset.twStep);
+    li.classList.toggle("current", s === n);
+    li.classList.toggle("done", s < n);
+  }
+}
+
+async function openTaskWizard(preferredProject) {
+  const rooms = state.rooms.filter((r) => !r.error).map((r) => r.name);
+  if (!rooms.length) {
+    state.tw = newTaskWizardState("");
+    $("tw-no-rooms").hidden = false;
+    $("tw-wrap").hidden = true;
+    $("tw-cancel-link").href = "#rooms";
+    return;
+  }
+  $("tw-no-rooms").hidden = true;
+  $("tw-wrap").hidden = false;
+  const project = preferredProject && rooms.includes(preferredProject) ? preferredProject : rooms[0];
+  state.tw = newTaskWizardState(project);
+  state.twProject = project;
+  markNav();
+
+  const sel = $("tw-project");
+  sel.replaceChildren(...rooms.map((n) => el("option", { value: n, text: n })));
+  sel.value = project;
+  $("tw-cancel-link").href = roomHref(project);
+
+  $("tw-title").value = "";
+  $("tw-title").placeholder = t("tw.title_ph");
+  $("tw-goal").value = "";
+  $("tw-goal").placeholder = t("tw.goal_ph");
+  $("tw-context").value = "";
+  $("tw-context").placeholder = t("tw.context_ph");
+  $("tw-files-filter").value = "";
+  $("tw-files-filter").placeholder = t("tw.filter_ph");
+  $("tw-manual-path").value = "";
+  $("tw-manual-path").placeholder = t("tw.manual_path_ph");
+  $("tw-acceptance").value = "";
+  $("tw-acceptance").placeholder = t("tw.acceptance_ph");
+  $("tw-create-error").hidden = true;
+  $("tw-create-error").textContent = "";
+
+  showTwStep(1);
+  loadTaskContext(project);
+}
+
+async function loadTaskContext(project) {
+  if (!project) return;
+  try {
+    const res = await api(`/api/task/context?project=${encodeURIComponent(project)}`);
+    if (!state.tw || state.tw.project !== project) return;
+    state.tw.files = Array.isArray(res.files) ? res.files : [];
+    state.tw.filesLoaded = true;
+    state.tw.filesError = res.files_error || "";
+    state.tw.timeoutMinutes = res.timeout_minutes ?? null;
+    state.tw.roomModel = res.room_model || "";
+    if (!state.tw.verifyEdited) {
+      state.tw.verify = (Array.isArray(res.verify) ? res.verify : []).map((cmd) => ({ command: cmd, checked: true }));
+    }
+    if (state.tw.step === 2) renderTwFiles();
+    if (state.tw.step === 4) renderTwVerify();
+  } catch (err) {
+    if (!state.tw || state.tw.project !== project) return;
+    state.tw.filesLoaded = true;
+    state.tw.filesError = err.message;
+    if (state.tw.step === 2) renderTwFiles();
+  }
+}
+
+function twNormalizePath(raw) {
+  const s = String(raw || "").trim();
+  if (!s || /[\r\n\x00]/.test(s)) return null;
+  if (/^[A-Za-z]:/.test(s) || s.startsWith("/") || s.startsWith("\\")) return null;
+  if (s.split(/[\\/]/).includes("..")) return null;
+  let norm = s.replace(/\\/g, "/");
+  while (norm.startsWith("./")) norm = norm.slice(2);
+  if (!norm || norm === "." || norm.startsWith("/")) return null;
+  return norm;
+}
+
+function twTogglePath(path, checked) {
+  const w = state.tw;
+  if (!w) return;
+  if (checked) {
+    if (!w.selectedPaths.includes(path)) w.selectedPaths.push(path);
+  } else {
+    w.selectedPaths = w.selectedPaths.filter((p) => p !== path);
+  }
+  renderTwSelectedFiles();
+}
+
+function renderTwSelectedFiles() {
+  const w = state.tw;
+  if (!w) return;
+  $("tw-files-count").textContent = t("tw.selected_count", { n: w.selectedPaths.length });
+  $("tw-selected-files").replaceChildren(...w.selectedPaths.map((p) => el("span", { class: "chip info" },
+    el("span", { class: "mono ltr", text: p }),
+    el("button", {
+      type: "button",
+      class: "tw-chip-rm",
+      "aria-label": `${t("tw.remove")} ${p}`,
+      text: "×",
+      onclick: () => {
+        twTogglePath(p, false);
+        renderTwFilesListOnly();
+      },
+    }))));
+}
+
+function renderTwFilesListOnly() {
+  const w = state.tw;
+  if (!w) return;
+  const listEl = $("tw-files-list");
+  if (!w.filesLoaded) {
+    listEl.replaceChildren(el("p", { class: "muted small", text: t("tw.loading_files") }));
+    return;
+  }
+  if (!w.files.length) {
+    listEl.replaceChildren(el("p", { class: "muted small", text: t("tw.no_tracked_files") }));
+    return;
+  }
+  const needle = (w.filter || "").trim().toLowerCase();
+  const shown = needle ? w.files.filter((p) => p.toLowerCase().includes(needle)) : w.files;
+  if (!shown.length) {
+    listEl.replaceChildren(el("p", { class: "muted small", text: t("tw.no_files_match") }));
+    return;
+  }
+  const selected = new Set(w.selectedPaths);
+  listEl.replaceChildren(...shown.map((path) => {
+    const box = el("input", { type: "checkbox" });
+    box.checked = selected.has(path);
+    box.addEventListener("change", () => twTogglePath(path, box.checked));
+    return el("label", { class: "tw-file-row ltr" }, box, el("span", { text: path }));
+  }));
+}
+
+function renderTwFiles() {
+  const w = state.tw;
+  if (!w) return;
+  const errEl = $("tw-files-error");
+  errEl.hidden = !w.filesError;
+  errEl.textContent = w.filesError || "";
+  renderTwSelectedFiles();
+  renderTwFilesListOnly();
+}
+
+function twAddManualPath() {
+  const w = state.tw;
+  if (!w) return;
+  const input = $("tw-manual-path");
+  const norm = twNormalizePath(input.value);
+  if (!norm) {
+    toast(t("tw.bad_path"), 5000);
+    input.focus();
+    return;
+  }
+  if (!w.selectedPaths.includes(norm)) w.selectedPaths.push(norm);
+  input.value = "";
+  renderTwFiles();
+}
+
+function renderTwReqs() {
+  const w = state.tw;
+  if (!w) return;
+  if (!w.reqs.length) w.reqs.push("");
+  $("tw-reqs-list").replaceChildren(...w.reqs.map((req, idx) => {
+    const input = el("input", {
+      type: "text",
+      class: "input grow",
+      value: req,
+      maxlength: 2000,
+      placeholder: t("tw.req_ph"),
+      autocomplete: "off",
+      oninput: () => { w.reqs[idx] = input.value; },
+    });
+    const rmBtn = el("button", {
+      type: "button",
+      class: "btn ghost small danger",
+      text: t("tw.remove"),
+      disabled: w.reqs.length <= 1,
+      onclick: () => {
+        w.reqs.splice(idx, 1);
+        renderTwReqs();
+      },
+    });
+    return el("div", { class: "check-item" },
+      el("span", { class: "mono small tw-req-id ltr", text: `R${idx + 1}` }),
+      input,
+      rmBtn);
+  }));
+  $("tw-acceptance").value = w.acceptance;
+}
+
+function renderTwVerify() {
+  const w = state.tw;
+  if (!w) return;
+  const listEl = $("tw-verify-list");
+  if (!w.verify.length) {
+    listEl.replaceChildren(el("p", { class: "empty", text: t("wiz.no_cmds") }));
+    return;
+  }
+  listEl.replaceChildren(...w.verify.map((item, idx) => {
+    const box = el("input", { type: "checkbox" });
+    box.checked = Boolean(item.checked);
+    box.addEventListener("change", () => { item.checked = box.checked; w.verifyEdited = true; });
+    const input = el("input", {
+      type: "text",
+      class: "input mono ltr",
+      value: item.command,
+      placeholder: t("wiz.cmd_ph"),
+      maxlength: 300,
+      spellcheck: "false",
+      autocomplete: "off",
+      oninput: () => { item.command = input.value; w.verifyEdited = true; },
+    });
+    const rmBtn = el("button", {
+      type: "button",
+      class: "btn ghost small danger",
+      text: t("tw.remove"),
+      onclick: () => {
+        w.verify.splice(idx, 1);
+        w.verifyEdited = true;
+        renderTwVerify();
+      },
+    });
+    return el("div", { class: "check-item" }, box, input, rmBtn);
+  }));
+}
+
+function twToStep2() {
+  const w = state.tw;
+  if (!w) return;
+  const title = $("tw-title").value.trim();
+  const goal = $("tw-goal").value.trim();
+  if (!title || /[\r\n]/.test(title)) {
+    toast(t("tw.need_title"), 5000);
+    $("tw-title").focus();
+    return;
+  }
+  if (!goal) {
+    toast(t("tw.need_goal"), 5000);
+    $("tw-goal").focus();
+    return;
+  }
+  w.title = title;
+  w.goal = goal;
+  w.context = $("tw-context").value;
+  renderTwFiles();
+  showTwStep(2);
+}
+
+function twToStep3() {
+  const w = state.tw;
+  if (!w) return;
+  if (!w.selectedPaths.length) {
+    toast(t("tw.need_paths"), 5000);
+    return;
+  }
+  renderTwReqs();
+  showTwStep(3);
+}
+
+function twToStep4() {
+  const w = state.tw;
+  if (!w) return;
+  const cleanReqs = w.reqs.map((r) => r.trim()).filter(Boolean);
+  if (!cleanReqs.length) {
+    toast(t("tw.need_reqs"), 5000);
+    const first = $("tw-reqs-list").querySelector("input");
+    if (first) first.focus();
+    return;
+  }
+  w.reqs = cleanReqs;
+  w.acceptance = $("tw-acceptance").value;
+  renderTwVerify();
+  showTwStep(4);
+}
+
+function twToStep5() {
+  const w = state.tw;
+  if (!w) return;
+  const verifyCmds = w.verify.filter((v) => v.checked && v.command.trim()).map((v) => v.command.trim());
+  const bad = verifyCmds.find((v) => v.length > 300 || /[\r\n]/.test(v));
+  if (bad) {
+    toast(t("wiz.line_limit"), 6000);
+    return;
+  }
+  w.createError = "";
+  $("tw-create-error").hidden = true;
+  showTwStep(5);
+  loadTwPreview();
+}
+
+function twPayload(modelOverride) {
+  const w = state.tw;
+  const model = modelOverride !== undefined ? modelOverride : (w.model || "");
+  return {
+    project: w.project,
+    title: w.title.trim(),
+    goal: w.goal.trim(),
+    context: (w.context || "").trim(),
+    allowed_paths: [...w.selectedPaths],
+    requirements: w.reqs.map((r) => r.trim()).filter(Boolean),
+    verify: w.verify.filter((v) => v.checked && v.command.trim()).map((v) => v.command.trim()),
+    acceptance_criteria: (w.acceptance || "").trim(),
+    timeout_minutes: w.timeoutMinutes,
+    model,
+  };
+}
+
+function renderTwPreview() {
+  const w = state.tw;
+  if (!w) return;
+  $("tw-preview").textContent = w.previewMarkdown || t("tw.loading_preview");
+  const sug = w.suggestion;
+  const chipEl = $("tw-model-chip");
+  const sugModel = sug && typeof sug.model === "string" ? sug.model : "";
+  if (sugModel) {
+    chipEl.textContent = t("tw.model_auto", { model: sugModel });
+    chipEl.hidden = false;
+  } else {
+    chipEl.hidden = true;
+  }
+  $("tw-model-reason").textContent = w.sizeReason || (sug && sug.reason) || "";
+
+  const candidates = [];
+  if (Array.isArray(state.models)) {
+    for (const m of state.models) {
+      if (m && !candidates.includes(m)) candidates.push(m);
+    }
+  }
+  if (sugModel && !candidates.includes(sugModel)) candidates.push(sugModel);
+  if (!Array.isArray(state.models)) {
+    for (const m of [DEFAULT_SMALL_MODEL, DEFAULT_LARGE_MODEL]) {
+      if (!candidates.includes(m)) candidates.push(m);
+    }
+  }
+  const currentModel = w.model || "";
+  if (currentModel && !candidates.includes(currentModel)) candidates.push(currentModel);
+
+  const select = el("select", {
+    id: "tw-model",
+    class: "input ltr",
+    disabled: Boolean(w.busy),
+    onchange: () => {
+      w.model = select.value;
+      w.modelManual = true;
+      loadTwPreview();
+    },
+  }, [
+    el("option", { value: "", text: t("tw.model_default_opt") }),
+    ...candidates.map((m) => el("option", { value: m, text: m })),
+  ]);
+  select.value = currentModel;
+  $("tw-model-slot").replaceChildren(select);
+  $("tw-create-btn").disabled = Boolean(w.busy || !w.previewMarkdown);
+  $("tw-create-btn").textContent = t(w.busy ? "tw.creating" : "tw.create");
+}
+
+async function loadTwPreview() {
+  const w = state.tw;
+  if (!w) return;
+  const project = w.project;
+  $("tw-preview").textContent = t("tw.loading_preview");
+  $("tw-create-btn").disabled = true;
+  try {
+    const autoSuggest = !w.modelManual;
+    const [, res] = await Promise.all([
+      loadModelsOnce(),
+      api("/api/task/preview", twPayload(autoSuggest ? "" : w.model)),
+    ]);
+    if (!state.tw || state.tw.project !== project) return;
+    w.suggestion = res.suggestion || null;
+    if (autoSuggest && res.suggestion && res.suggestion.reason) {
+      w.sizeReason = res.suggestion.reason;
+    } else if (w.modelManual) {
+      w.sizeReason = (res.suggestion && res.suggestion.reason) || "";
+    }
+    if (autoSuggest && res.suggestion && res.suggestion.model) {
+      w.model = res.suggestion.model;
+      const resWithModel = await api("/api/task/preview", twPayload(w.model));
+      if (!state.tw || state.tw.project !== project) return;
+      w.previewMarkdown = resWithModel.markdown || "";
+    } else {
+      w.previewMarkdown = res.markdown || "";
+    }
+    $("tw-create-error").hidden = true;
+    renderTwPreview();
+  } catch (err) {
+    if (!state.tw || state.tw.project !== project) return;
+    $("tw-create-error").textContent = err.message;
+    $("tw-create-error").hidden = false;
+    $("tw-preview").textContent = "";
+    renderTwPreview();
+  }
+}
+
+async function twCreate() {
+  const w = state.tw;
+  if (!w || w.busy) return;
+  w.busy = true;
+  $("tw-create-error").hidden = true;
+  renderTwPreview();
+  try {
+    const res = await api("/api/task", twPayload());
+    toast(t("tw.created", { task: res.task }));
+    const project = res.project;
+    state.tw = null;
+    await loadRooms();
+    location.hash = roomHref(project);
+  } catch (err) {
+    w.busy = false;
+    $("tw-create-error").textContent = err.message;
+    $("tw-create-error").hidden = false;
+    renderTwPreview();
+  }
+}
+
 /* ------------------------------------------------------------------ round review */
 
 function reviewHref(room, task) {
@@ -3386,6 +3866,15 @@ const ACTIONS = {
   create,
   "add-verify": () => { state.wiz.verify.push({ command: "", reason: t("wiz.added"), checked: true }); renderStack(); },
   "add-protect": () => { state.wiz.protect.push({ path: "", reason: t("wiz.added"), checked: true }); renderStack(); },
+  "tw-to-1": () => showTwStep(1),
+  "tw-to-2": () => (state.tw && state.tw.step === 1 ? twToStep2() : showTwStep(2)),
+  "tw-to-3": () => (state.tw && state.tw.step === 2 ? twToStep3() : showTwStep(3)),
+  "tw-to-4": () => (state.tw && state.tw.step === 3 ? twToStep4() : showTwStep(4)),
+  "tw-to-5": () => twToStep5(),
+  "tw-add-path": () => twAddManualPath(),
+  "tw-add-req": () => { if (state.tw) { state.tw.reqs.push(""); renderTwReqs(); } },
+  "tw-add-verify": () => { if (state.tw) { state.tw.verify.push({ command: "", checked: true }); state.tw.verifyEdited = true; renderTwVerify(); } },
+  "tw-create": () => twCreate(),
   quit: async () => {
     try { await api("/api/quit", {}); } catch { /* already gone */ }
     goOffline(t("offline.closed"));
@@ -3400,6 +3889,21 @@ document.addEventListener("click", (event) => {
 });
 
 $("folder").addEventListener("keydown", (event) => { if (event.key === "Enter") detect(); });
+$("tw-project").addEventListener("change", (event) => {
+  const project = event.target.value;
+  if (project) location.hash = taskWizardHref(project);
+});
+$("tw-files-filter").addEventListener("input", (event) => {
+  if (!state.tw) return;
+  state.tw.filter = event.target.value;
+  renderTwFilesListOnly();
+});
+$("tw-manual-path").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    twAddManualPath();
+  }
+});
 $("ask-reason").addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
     if (ask.submit) ask.submit();

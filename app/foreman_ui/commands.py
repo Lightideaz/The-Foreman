@@ -20,7 +20,7 @@ TOOL_HOME = Path(__file__).resolve().parent.parent
 ROOM_PY = TOOL_HOME / "room.py"
 DEFAULT_ROOMS_DIR = TOOL_HOME.parent / "rooms"
 
-ALLOWED = frozenset({"check", "list", "status", "show", "doctor", "init", "pause", "unpause", "stop",
+ALLOWED = frozenset({"check", "list", "status", "show", "doctor", "init", "new", "pause", "unpause", "stop",
                      "verify", "accept", "rework", "reject", "queue"})
 ROOM_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 TASK_ID = re.compile(r"^T-\d{4,}$")
@@ -139,6 +139,9 @@ class Commands:
 
     def doctor(self, name: str) -> list[str]:
         return self._room(name, "doctor") + ["--json"]
+
+    def new(self, name: str, title: str) -> list[str]:
+        return self._room(name, "new") + ["--", line(title, "title")]
 
     def init(self, name: str, repo: str, base: str, verify: object = None, protect: object = None,
              deny: object = None) -> list[str]:

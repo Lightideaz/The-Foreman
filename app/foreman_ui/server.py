@@ -23,10 +23,10 @@ os.environ.setdefault("GIT_CONFIG_COUNT", "1")
 os.environ.setdefault("GIT_CONFIG_KEY_0", "safe.directory")
 os.environ.setdefault("GIT_CONFIG_VALUE_0", "*")
 
-from connect_room import __version__, config, lock, proc, roomtoml_edit
+from connect_room import __version__, config, lock, proc, roomtoml_edit, store
 from connect_room.errors import RoomError
 
-from . import attention, live, model_suggest, notify, reports, review_view, settings_store, setup, stacks, starter, token_economizer, usage_meter
+from . import attention, live, model_suggest, notify, reports, review_view, settings_store, setup, stacks, starter, task_wizard, token_economizer, usage_meter
 from .commands import (DEFAULT_ROOMS_DIR, ROOM_NAME, TOOL_HOME, Commands, InvalidInput, agy_models,
                        console_python, line, repo_paths, run, start_detached, suggest_room_name, task_id)
 
@@ -1054,6 +1054,90 @@ class Handler(BaseHTTPRequestHandler):
     def api_heartbeat(self, query: dict, body: dict) -> dict:
         return {"ok": True}
 
+    def _task_wizard_fields(self, body: dict, room_dir: Path | None) -> dict:
+        fields = {
+            "title": body.get("title"),
+            "goal": body.get("goal"),
+            "context": body.get("context", ""),
+            "allowed_paths": body.get("allowed_paths"),
+            "requirements": body.get("requirements"),
+            "verify": body.get("verify"),
+            "acceptance_criteria": (
+                body.get("acceptance_criteria") if "acceptance_criteria" in body else body.get("acceptance")
+            ),
+            "timeout_minutes": body.get("timeout_minutes"),
+            "model": body.get("model"),
+            "effort": body.get("effort"),
+            "max_rounds": body.get("max_rounds"),
+            "extra_allow": body.get("extra_allow"),
+        }
+        if room_dir is not None and fields["timeout_minutes"] is None:
+            try:
+                cfg = config.load_room_config(room_dir / "room.toml")
+            except RoomError as exc:
+                raise InvalidInput(str(exc)) from None
+            fields["timeout_minutes"] = cfg["agent"]["timeout_minutes"]
+        return fields
+
+    @staticmethod
+    def _parse_new_task_output(out: str, room_dir: Path) -> tuple[str, Path]:
+        for raw_line in (out or "").splitlines():
+            m = re.match(r"^(T-\d{4,})\s+created:\s+(.+?)\s*$", raw_line.strip())
+            if m:
+                tid = task_id(m.group(1))
+                path = Path(m.group(2).strip())
+                if not inside(path, room_dir) or path.name != "task.md":
+                    raise InvalidInput("unexpected task.md path returned by room.py new")
+                return tid, path
+        raise InvalidInput("could not read created task.md path from room.py new")
+
+    def api_task_context(self, query: dict, body: dict) -> dict:
+        name = (query.get("project") or query.get("room") or [""])[0]
+        room_dir = self._project_dir_checked(name)
+        try:
+            cfg = config.load_room_config(room_dir / "room.toml")
+        except RoomError as exc:
+            raise InvalidInput(str(exc)) from None
+        repo = Path(cfg["project"]["repo"])
+        files, files_error = task_wizard.list_tracked_files(repo)
+        return {
+            "project": room_dir.name,
+            "files": files,
+            "files_error": files_error,
+            "verify": list(cfg["verify"]["default_commands"]),
+            "timeout_minutes": cfg["agent"]["timeout_minutes"],
+            "room_model": cfg["agent"]["model"],
+        }
+
+    def api_task_preview(self, query: dict, body: dict) -> dict:
+        raw_proj = body.get("project") if "project" in body else body.get("room")
+        room_dir = self._project_dir_checked(raw_proj) if raw_proj else None
+        fields = self._task_wizard_fields(body, room_dir)
+        markdown = task_wizard.render(fields)
+        settings = settings_store.load(self._settings_home())
+        suggestion = model_suggest.suggest(markdown, settings)
+        return {"markdown": markdown, "suggestion": suggestion}
+
+    def api_task_create(self, query: dict, body: dict) -> dict:
+        name = body.get("project") if "project" in body else body.get("room", "")
+        room_dir = self._project_dir_checked(name)
+        fields = self._task_wizard_fields(body, room_dir)
+        rendered = task_wizard.render(fields)
+        meta, _ = config.parse_task(rendered)
+        argv = self.server.commands.new(room_dir.name, meta["title"])
+        code, out, err = run(argv)
+        if code != 0:
+            raise InvalidInput(err.strip() or out.strip() or f"room.py new failed (exit {code})")
+        tid, task_md_path = self._parse_new_task_output(out, room_dir)
+        store.atomic_write_text(task_md_path, rendered)
+        return {
+            "ok": True,
+            "project": room_dir.name,
+            "task": tid,
+            "path": str(task_md_path),
+            "markdown": rendered,
+        }
+
     def api_quit(self, query: dict, body: dict) -> dict:
         self.server.stop()
         return {"ok": True}
@@ -1087,6 +1171,9 @@ ROUTES = {
     ("GET", "/api/models"): Handler.api_models,
     ("GET", "/api/suggest"): Handler.api_suggest,
     ("POST", "/api/dispatch"): Handler.api_dispatch,
+    ("GET", "/api/task/context"): Handler.api_task_context,
+    ("POST", "/api/task/preview"): Handler.api_task_preview,
+    ("POST", "/api/task"): Handler.api_task_create,
     ("GET", "/api/project-settings"): Handler.api_project_settings_get,
     ("PUT", "/api/project-settings"): Handler.api_project_settings_put,
     ("GET", "/api/review"): Handler.api_review,

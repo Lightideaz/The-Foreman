@@ -150,7 +150,10 @@
         <p class="sub mono ltr" id="room-title-path"></p>
       </div>
     </div>
-    <span id="room-title-chip"></span>
+    <div class="head-actions">
+      <span id="room-title-chip"></span>
+      <a class="btn primary" id="room-new-task" href="#new-task" data-t="tw.open" hidden></a>
+    </div>
   </header>
 
   <div id="room-missing" class="panel" hidden>
@@ -785,6 +788,132 @@
     </div>
   </section>
   </div>
+  </div>
+</main>
+
+<!-- ------------------------------------------------------------ New task -->
+<main id="view-new-task" class="view" hidden>
+  <header class="page-head">
+    <div>
+      <h1 data-t="tw.title"></h1>
+      <p class="sub" data-t="tw.sub"></p>
+    </div>
+    <div class="head-actions">
+      <a class="btn ghost" id="tw-cancel-link" href="#rooms" data-t="tw.cancel"></a>
+    </div>
+  </header>
+
+  <div id="tw-no-rooms" class="panel" hidden>
+    <div class="empty-state">
+      <span data-t="tw.no_rooms"></span>
+      <a class="btn primary" href="#add" data-t="home.new_room"></a>
+    </div>
+  </div>
+
+  <div id="tw-wrap" class="wizard-wrap" hidden>
+    <ol class="stepper" id="tw-stepper">
+      <li data-tw-step="1" data-t="tw.s1"></li>
+      <li data-tw-step="2" data-t="tw.s2"></li>
+      <li data-tw-step="3" data-t="tw.s3"></li>
+      <li data-tw-step="4" data-t="tw.s4"></li>
+      <li data-tw-step="5" data-t="tw.s5"></li>
+    </ol>
+
+    <section class="panel wizard" data-tw-panel="1">
+      <div class="panel-head"><h2 data-t="tw.step1_title"></h2></div>
+      <label class="field" for="tw-project">
+        <span data-t="tw.project"></span>
+        <select id="tw-project" class="input"></select>
+      </label>
+      <label class="field" for="tw-title">
+        <span data-t="tw.task_title"></span>
+        <input id="tw-title" class="input" type="text" maxlength="300" autocomplete="off">
+      </label>
+      <label class="field" for="tw-goal">
+        <span data-t="tw.goal"></span>
+        <textarea id="tw-goal" class="input ps-textarea" rows="4"></textarea>
+      </label>
+      <label class="field" for="tw-context">
+        <span data-t="tw.context"></span>
+        <textarea id="tw-context" class="input ps-textarea" rows="3"></textarea>
+        <small class="muted" data-t="tw.context_hint"></small>
+      </label>
+      <div class="wizard-nav">
+        <span></span>
+        <button type="button" class="btn primary" data-action="tw-to-2" data-t="wiz.next"></button>
+      </div>
+    </section>
+
+    <section class="panel wizard" data-tw-panel="2" hidden>
+      <div class="panel-head">
+        <h2 data-t="tw.step2_title"></h2>
+        <span class="chip neutral" id="tw-files-count"></span>
+      </div>
+      <p class="muted small" data-t="tw.files_hint"></p>
+      <div class="row-inline">
+        <input id="tw-files-filter" class="input grow" type="search" autocomplete="off" spellcheck="false" data-t-aria="tw.filter_aria">
+      </div>
+      <div id="tw-files-error" class="banner warn" hidden></div>
+      <div id="tw-selected-files" class="chips"></div>
+      <div id="tw-files-list" class="tw-files-list"></div>
+      <div class="row-inline">
+        <input id="tw-manual-path" class="input mono ltr grow" type="text" maxlength="500" autocomplete="off" spellcheck="false" data-t-aria="tw.manual_path_aria">
+        <button type="button" class="btn ghost small" data-action="tw-add-path" data-t="tw.add_path"></button>
+      </div>
+      <div class="wizard-nav">
+        <button type="button" class="btn ghost" data-action="tw-to-1" data-t="wiz.back"></button>
+        <button type="button" class="btn primary" data-action="tw-to-3" data-t="wiz.next"></button>
+      </div>
+    </section>
+
+    <section class="panel wizard" data-tw-panel="3" hidden>
+      <div class="panel-head"><h2 data-t="tw.step3_title"></h2></div>
+      <p class="muted small" data-t="tw.reqs_hint"></p>
+      <div id="tw-reqs-list" class="checklist"></div>
+      <button type="button" class="btn ghost small" data-action="tw-add-req" data-t="tw.add_req"></button>
+      <label class="field" for="tw-acceptance">
+        <span data-t="tw.acceptance"></span>
+        <textarea id="tw-acceptance" class="input ps-textarea" rows="3"></textarea>
+        <small class="muted" data-t="tw.acceptance_hint"></small>
+      </label>
+      <div class="wizard-nav">
+        <button type="button" class="btn ghost" data-action="tw-to-2" data-t="wiz.back"></button>
+        <button type="button" class="btn primary" data-action="tw-to-4" data-t="wiz.next"></button>
+      </div>
+    </section>
+
+    <section class="panel wizard" data-tw-panel="4" hidden>
+      <div class="panel-head"><h2 data-t="tw.step4_title"></h2></div>
+      <p class="muted small" data-t="tw.verify_hint"></p>
+      <div id="tw-verify-list" class="checklist"></div>
+      <button type="button" class="btn ghost small" data-action="tw-add-verify" data-t="wiz.add_cmd"></button>
+      <div class="wizard-nav">
+        <button type="button" class="btn ghost" data-action="tw-to-3" data-t="wiz.back"></button>
+        <button type="button" class="btn primary" data-action="tw-to-5" data-t="wiz.next"></button>
+      </div>
+    </section>
+
+    <section class="panel wizard" data-tw-panel="5" hidden>
+      <div class="panel-head">
+        <h2 data-t="tw.step5_title"></h2>
+        <span id="tw-model-chip" class="chip info" hidden></span>
+      </div>
+      <div class="dispatch-box">
+        <div class="dispatch-row">
+          <label class="field dispatch-field" for="tw-model">
+            <span data-t="tw.model_label"></span>
+            <div id="tw-model-slot"></div>
+          </label>
+        </div>
+        <div id="tw-model-reason" class="dispatch-reason" dir="auto"></div>
+      </div>
+      <div id="tw-create-error" class="banner crit" hidden></div>
+      <pre id="tw-preview" class="code ltr tw-preview"></pre>
+      <div class="wizard-nav">
+        <button type="button" class="btn ghost" data-action="tw-to-4" data-t="wiz.back"></button>
+        <button type="button" class="btn primary" id="tw-create-btn" data-action="tw-create" data-t="tw.create"></button>
+      </div>
+    </section>
   </div>
 </main>
 
