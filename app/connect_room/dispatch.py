@@ -314,13 +314,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
              and git_part["git"]["snapshot"] in ("COMMITTED", "NO_CHANGES")
              and verify_part["status"] in ("PASSED", "AWAITING_ROOM_RUN") and not warnings)
 
-    candidates = lessons.find_candidates(room, tid, n, {"verify": verify_part, "inner_loop": inner})
-    shadow_lessons = "lessons_auto" in cfg["policy"].get("shadow", [])
-    if not shadow_lessons:
-        for candidate in candidates:
-            added, _ = lessons.add(room.dir, candidate)
-            if added:
-                room.event("lesson_added", tid, n, text=candidate)
+    # Candidate lessons are recorded only. The manager confirms each one with `lesson add`; nothing is
+    # written to LESSONS.md automatically (a bad line would reach every later prompt).
+    candidates = [c[:300] for c in lessons.find_candidates(room, tid, n, {"verify": verify_part, "inner_loop": inner})]
 
     run = {
         "schema": 1, "task_id": tid, "round": n, "room_version": __version__, "title": c["meta"]["title"],

@@ -153,6 +153,11 @@ def main(argv):
         em.step("invoke_subagent", {}, step_type="subagent")  # as agy 1.5.14 streams it (F27)
         em.write("src/greet.js", "// written by a worker\n")
         em.result(answer(commands=run_verify(em, cmds)))
+    elif scenario == "fix_loop_varying":
+        import re as _re
+        m = _re.search(r"## Fix iteration (\d+)", prompt)
+        em.write("src/greet.js", f"// try {m.group(1)}\n" if m else "// buggy\n")
+        em.result(answer(summary="varying attempt", commands=[]))
     elif scenario in ("fix_loop", "fix_loop_stuck", "fix_loop_edits_test"):
         fixing = "## Fix iteration" in prompt
         if not fixing:

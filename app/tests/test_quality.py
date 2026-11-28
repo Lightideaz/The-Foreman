@@ -156,6 +156,7 @@ class LessonsTests(RoomCase):
         self.assertFalse((self.room / "LESSONS.md").exists())
 
         # Round 1 of task 2: same failure line appears in 2nd round -> candidate recorded
+        self.cli("reject", tid1, "--reason", "next")
         tid2 = self.new_task(verify=[cmd])
         code, _, err = self.dispatch(tid2, "done_ok")
         self.assertEqual(code, 0, err)
@@ -164,25 +165,21 @@ class LessonsTests(RoomCase):
         # Under shadow, LESSONS.md is NEVER written
         self.assertFalse((self.room / "LESSONS.md").exists())
 
-    def test_auto_proposal_outside_shadow_appends_to_lessons(self):
+    def test_candidates_are_recorded_but_never_written_without_the_manager(self):
         cmd = f'"{PY}" -c "import sys; print(\'FAIL greet: expected fixed\'); sys.exit(1)"'
         tid1 = self.new_task(verify=[cmd])
         code, _, err = self.dispatch(tid1, "done_ok")
         self.assertEqual(code, 0, err)
         self.assertEqual(read_run(self.room, tid1)["lessons"]["candidates"], [])
 
+        self.cli("reject", tid1, "--reason", "next")
+
         tid2 = self.new_task(verify=[cmd])
         code, _, err = self.dispatch(tid2, "done_ok")
         self.assertEqual(code, 0, err)
         self.assertIn("FAIL greet: expected fixed", read_run(self.room, tid2)["lessons"]["candidates"])
-        from connect_room import lessons
-        self.assertIn("FAIL greet: expected fixed", lessons.read(self.room))
-
-        # A third round with the same failure does not duplicate the lesson
-        tid3 = self.new_task(verify=[cmd])
-        code, _, err = self.dispatch(tid3, "done_ok")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(lessons.read(self.room).count("FAIL greet: expected fixed"), 1)
+        # Without the manager's `lesson add`, LESSONS.md is never written
+        self.assertFalse((self.room / "LESSONS.md").exists())
 
 class LessonsUnitTests(unittest.TestCase):
     def test_find_candidates_unit(self):

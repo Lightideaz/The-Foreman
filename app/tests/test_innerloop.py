@@ -100,15 +100,18 @@ class InnerLoopTests(InnerLoopCase):
         self.assertEqual(run["verdict_hint"], "NEEDS_ATTENTION")
 
     def test_different_failure_lines_do_not_stop_the_loop(self):
-        diff_check = (f'"{PY}" -c "import sys; t=open(\'src/greet.js\').read(); '
-                      f'print(\'FAIL 1: initial\') if \'buggy\' in t else print(\'FAIL 2: retry\'); sys.exit(1)"')
+        # Each fix writes a different first line, so consecutive failures differ and the loop runs to its cap.
+        diff_check = (f'"{PY}" -c "import sys; print(\'FAIL: \' + open(\'src/greet.js\').readline().strip()); '
+                      f'sys.exit(1)"')
         tid = self.new_task(verify=[diff_check])
-        code, out, err = self.dispatch(tid, "fix_loop_stuck", FAKE_DOCKER_STATE=self.docker_state,
+        code, out, err = self.dispatch(tid, "fix_loop_varying", FAKE_DOCKER_STATE=self.docker_state,
                                        FAKE_AGENT_STATE_DIR=self.root / "agent-state")
         self.assertEqual(code, 0, f"{out}\n{err}")
         run = read_run(self.room, tid)
         loop = run["inner_loop"]
-        self.assertEqual(loop["stopped_because"], "max_iterations")
+        self.assertEqual(loop["stopped_because"], "max_iterations",
+                         [[c.get("failure_evidence") for c in (i.get("verify") or {}).get("commands", [])]
+                          for i in loop["iterations"]])
         self.assertEqual(len(loop["iterations"]), 3)
         self.assertFalse(any(w.startswith("INNER_LOOP_STUCK") for w in run["warnings"]))
 
