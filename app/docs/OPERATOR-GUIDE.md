@@ -148,12 +148,14 @@ Review in this order, and never accept on the report alone:
 | Decision | Command | Notes |
 |----------|---------|-------|
 | Accept | `ROOM accept T-0007 -m "<message>"` | Needs a passing `verify` of the branch head. Produces one squash commit on the base branch; use the project's commit-message convention (see the notes). Nothing is pushed. `--skip-verify-gate "<reason>"` exists but is logged; use it only with a real reason. |
-| Rework | `ROOM rework T-0007`, write `rounds\<n>\feedback.md`, then `ROOM dispatch T-0007` | Feedback must say exactly what is wrong and what to change. The cap is 3 rounds by default. |
+| Rework | `ROOM rework T-0007`, write `rounds\<n>\feedback.md`, then `ROOM dispatch T-0007` | Pre-fills `feedback.md` with hard evidence from failing checks (capped at 60 lines) and round warnings, or only the manager notes heading if nothing failed. The cap is 3 rounds by default. |
 | Reject | `ROOM reject T-0007 --reason "…"` | The branch is kept. Use `--stash-leftovers` if the tree is dirty. |
 | Continue | `ROOM rework T-0007 --continue`, then `ROOM dispatch T-0007` | Only after `TIMED_OUT` or `INTERRUPTED`: the same agy conversation goes on with a short prompt. Add to the default feedback only if needed. |
 | Take over | Reject, then implement it yourself | Always allowed. |
 
 **Accept when the base moved:** accept rebases the task branch onto the new base (the reviewed head is kept as `room/T-…-pre-rebase-<sha>`), verifies the rebased head, then merges. It refuses on conflicts (nothing changes) or a failing verify (nothing is merged).
+
+**Rework evidence:** when starting a rework after a failing verification, `rework` automatically pre-fills `feedback.md` with an "Evidence from round N (generated)" section containing failing commands, failure classes, failure excerpts (capped at 60 lines in total), and the round's warnings, preceded by an empty "## Manager notes" heading for manager instructions. If verification passed (rework for other reasons), only the empty notes heading is written.
 
 **Lessons:** when you fix the same kind of executor mistake a second time, add it once: `ROOM lesson add "<one-line pitfall>"`. Every later prompt lists it under "Known pitfalls".
 

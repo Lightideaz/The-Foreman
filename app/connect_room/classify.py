@@ -68,7 +68,7 @@ def failure_excerpt(text: str, max_lines: int = 80, context: int = 2) -> str:
         if _FAILURE_LINE.search(line):
             keep.update(range(max(0, i - context), min(len(lines), i + context + 1)))
     if not keep:
-        return "\n".join(lines[-max_lines:])
+        return "\n".join(lines[-max_lines:] if max_lines > 0 else [])
     out, last = [], -2
     for i in sorted(keep):
         if i != last + 1:
@@ -76,7 +76,8 @@ def failure_excerpt(text: str, max_lines: int = 80, context: int = 2) -> str:
         out.append(lines[i][:400])
         last = i
         if len(out) >= max_lines:
-            out.append("... (trimmed)")
+            if max_lines > 0:
+                out[-1] = "... (trimmed)"
             break
     return "\n".join(out)
 

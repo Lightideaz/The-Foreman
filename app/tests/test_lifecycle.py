@@ -6,7 +6,7 @@ import time
 import unittest
 from pathlib import Path
 
-from helpers import PY, TOOL_HOME, RoomCase, git, read_run, scenario
+from helpers import OK_CMD, PY, TOOL_HOME, RoomCase, git, read_run, scenario
 
 from connect_room import gitops, lock, proc
 
@@ -210,6 +210,43 @@ class LifecycleTests(RoomCase):
         self.assertEqual(code, 0)
         self.assertIn("READY_FOR_REVIEW", out)
         self.assertIn("src/greet.js", out)
+
+    def test_rework_after_failing_verify_contains_excerpt_class_and_warnings(self):
+        check = f'"{PY}" -c "print(\'FAIL test_a\\nAssertionError: expected 1 got 2\\n  at run (src/test.py:5)\'); import sys; sys.exit(1)"'
+        tid = self.new_task(verify=[check])
+        self.dispatch(tid, "done_ok")
+        code, out, err = self.cli("rework", tid)
+        self.assertEqual(code, 0, err)
+        fb_text = (self.room / "tasks" / tid / "rounds" / "2" / "feedback.md").read_text(encoding="utf-8")
+        self.assertTrue(fb_text.startswith("## Manager notes"))
+        self.assertIn("## Evidence from round 1 (generated)", fb_text)
+        self.assertIn(check, fb_text)
+        self.assertIn("(code)", fb_text)
+        self.assertIn("FAIL test_a", fb_text)
+        self.assertIn("AssertionError", fb_text)
+        self.assertIn("### Warnings", fb_text)
+
+    def test_rework_after_passing_verify_has_no_evidence_section(self):
+        tid = self.new_task(verify=[OK_CMD])
+        self.dispatch(tid, "done_ok")
+        code, out, err = self.cli("rework", tid)
+        self.assertEqual(code, 0, err)
+        fb_text = (self.room / "tasks" / tid / "rounds" / "2" / "feedback.md").read_text(encoding="utf-8")
+        self.assertEqual(fb_text.strip(), "## Manager notes")
+        self.assertNotIn("Evidence from round", fb_text)
+
+    def test_rework_evidence_60_line_cap_holds(self):
+        check = f'"{PY}" -c "import sys; [print(f\'FAIL test_{{i}}: err {{i}}\') for i in range(120)]; sys.exit(1)"'
+        tid = self.new_task(verify=[check])
+        self.dispatch(tid, "done_ok")
+        code, out, err = self.cli("rework", tid)
+        self.assertEqual(code, 0, err)
+        fb_text = (self.room / "tasks" / tid / "rounds" / "2" / "feedback.md").read_text(encoding="utf-8")
+        self.assertIn("## Evidence from round 1 (generated)", fb_text)
+        self.assertIn("```text\n", fb_text)
+        excerpt = fb_text.split("```text\n", 1)[1].split("\n```", 1)[0]
+        self.assertLessEqual(len(excerpt.splitlines()), 60)
+        self.assertIn("... (trimmed)", excerpt)
 
 
 class AcceptanceA7GitIsolation(RoomCase):

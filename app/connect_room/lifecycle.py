@@ -5,7 +5,7 @@ import contextlib
 import time
 from pathlib import Path
 
-from . import __version__, agent, gitops, lock, proc, render, review, rounds, store, verify
+from . import __version__, agent, classify, gitops, lock, proc, render, review, rounds, store, verify
 from .config import toml_str
 from .errors import Refused, UsageError
 from .state import Room, transition
@@ -55,6 +55,80 @@ def continuation_feedback(run_status: str, of_round: int) -> str:
             "tree. Finish the task, then run the verification commands and return the result.\n")
 
 
+def rework_evidence(room: Room, tid: str, n: int) -> str | None:
+    """Evidence from round N (verify failures and warnings) or None if nothing failed."""
+    prev_rdir = room.round_dir(tid, n)
+    run = store.read_json(prev_rdir / "run.json", default={}) or {}
+    manual = sorted(prev_rdir.glob("verify-manual-*.json"), key=lambda p: int(p.stem.rsplit("-", 1)[-1]))
+    vrec = store.read_json(manual[-1], default={}) or {} if manual else (run.get("verify") or {})
+    commands = vrec.get("commands") or []
+    failing = []
+    for c in commands:
+        if c.get("failure_class") == "flaky":
+            continue
+        if c.get("timed_out"):
+            failing.append(c)
+        elif c.get("room_exit_code") not in (0, None):
+            failing.append(c)
+        elif c.get("agent_exit_code") not in (0, None):
+            failing.append(c)
+        elif c.get("failure_class") in ("code", "environment", "timeout"):
+            failing.append(c)
+    if not failing:
+        return None
+
+    lines = [f"## Evidence from round {n} (generated)", ""]
+    budget = 60
+    for c in failing:
+        cmd = c.get("command") or ""
+        log_name = c.get("log")
+        log_text = ""
+        if log_name:
+            log_path = prev_rdir / log_name
+            if log_path.exists():
+                log_text = log_path.read_bytes().decode("utf-8", "replace")
+        if not log_text and c.get("failure_evidence"):
+            log_text = str(c["failure_evidence"])
+
+        fclass = c.get("failure_class")
+        if not fclass:
+            if c.get("timed_out"):
+                fclass = "timeout"
+            elif c.get("room_exit_code") in classify._ENV_EXIT_CODES:
+                fclass = "environment"
+            else:
+                fclass = classify.classify(c.get("room_exit_code") or c.get("agent_exit_code"),
+                                           bool(c.get("timed_out")), log_text)["class"] or "code"
+
+        if budget > 0:
+            excerpt = classify.failure_excerpt(log_text, max_lines=budget)
+            if not excerpt.strip():
+                excerpt = c.get("failure_evidence") or "(no output)"
+            ex_lines = excerpt.splitlines()
+            budget -= len(ex_lines)
+        else:
+            excerpt = "... (trimmed)"
+
+        lines += [f"### `{cmd}` ({fclass})", "", "```text", excerpt.replace("```", "'''"), "```", ""]
+
+    warnings = run.get("warnings") or []
+    lines += ["### Warnings", ""]
+    if warnings:
+        lines += [f"- {w}" for w in warnings]
+    else:
+        lines.append("- none")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def rework_feedback(room: Room, tid: str, n: int) -> str:
+    """Initial feedback for rework: empty Manager notes, plus evidence if verify failed."""
+    evidence = rework_evidence(room, tid, n)
+    if not evidence:
+        return store.read_text(FEEDBACK_TEMPLATE)
+    template = store.read_text(FEEDBACK_TEMPLATE).rstrip()
+    return f"{template}\n\n{evidence}"
+
+
 def rework(room: Room, tid: str, override_reason: str | None = None, cont: bool = False) -> Path:
     with locked(room, f"rework {tid}"):
         task = room.load_task(tid)
@@ -89,7 +163,7 @@ def rework(room: Room, tid: str, override_reason: str | None = None, cont: bool 
             if not feedback.exists():
                 store.atomic_write_text(feedback, continuation_feedback(continuation["reason"], nxt - 1))
         elif not feedback.exists():
-            store.atomic_write_text(feedback, store.read_text(FEEDBACK_TEMPLATE))
+            store.atomic_write_text(feedback, rework_feedback(room, tid, task["rounds"]))
         task["continuation"] = continuation
         note = (f"round {nxt} prepared" + (" (continues the same conversation)" if continuation else "")
                 + (f" (cap override: {override_reason})" if override_reason else ""))
