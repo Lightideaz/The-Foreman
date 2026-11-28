@@ -20,7 +20,7 @@ _REQUIRED = object()
 PERMISSION_MODELS = ("sandbox", "allowlist")
 # When room.py runs the verify commands itself (outside any sandbox).
 ROOM_RUN_MODES = ("after_review", "after_round", "never")
-SHADOW_MODES = ("inner_loop", "lessons_auto")
+SHADOW_MODES = ("inner_loop", "lessons_auto", "review_pass")
 
 DEFAULT_ENV_SCRUB = ["*TOKEN*", "*SECRET*", "*PASSWORD*", "*API_KEY*", "*ACCESS_KEY*", "GITHUB_*",
                      "GH_*", "ANTHROPIC_*", "OPENAI_*", "AWS_*", "AZURE_*", "NPM_TOKEN"]
@@ -61,6 +61,7 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "rerun_failed": (int, 1),
         "inner_loop": (int, 0),
         "inner_loop_minutes": (_NUM, 30),
+        "review_pass": (bool, False),
     },
     "container": {
         "engine": (str, "docker"),
