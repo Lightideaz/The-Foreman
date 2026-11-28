@@ -965,6 +965,7 @@ function renderReport() {
   renderFailures(r);
   renderInterventions(r);
   renderExecutor(r);
+  renderTokenTotals(r);
   renderTaskTable(r);
 }
 
@@ -972,6 +973,64 @@ function fmtTokens(n) {
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
   if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
   return String(n);
+}
+
+function fmtUsd(usd, partial = false) {
+  if (usd === null || usd === undefined) return "—";
+  const formatted = usd > 0 && usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`;
+  return partial ? `${formatted}+` : formatted;
+}
+
+function fmtManagerTokens(m) {
+  if (!m || !m.requests) return "—";
+  const tok = fmtTokens(m.total);
+  return m.cost_usd !== null && m.cost_usd !== undefined ? `${tok} (${fmtUsd(m.cost_usd, m.cost_partial)})` : tok;
+}
+
+function fmtExecutorTokens(ex) {
+  return ex ? fmtTokens(ex.total) : "—";
+}
+
+function mgrTooltip(m) {
+  if (!m || !m.requests) return "";
+  return t("rp.tok_mgr_tip", {
+    input: fmtTokens(m.input), output: fmtTokens(m.output),
+    cache_read: fmtTokens(m.cache_read), cache_write: fmtTokens(m.cache_write),
+    requests: m.requests,
+  });
+}
+
+function execTooltip(ex) {
+  if (!ex) return "";
+  return t("rp.tok_exec_tip", { input: fmtTokens(ex.input), output: fmtTokens(ex.output) });
+}
+
+function renderTokenTotals(r) {
+  const table = $("rp-tasks");
+  const panel = table ? table.closest(".panel") : null;
+  if (!panel) return;
+  let summary = $("rp-tokens-summary");
+  if (!summary) {
+    summary = el("div", { class: "mini", id: "rp-tokens-summary" });
+    panel.insertBefore(summary, table.closest(".table-wrap"));
+  }
+  let note = $("rp-tokens-note");
+  if (!note) {
+    note = el("p", { class: "note-box", id: "rp-tokens-note" });
+    panel.append(note);
+  }
+  const tok = r.tokens || {};
+  const mgr = tok.manager || {};
+  const ex = tok.executor || {};
+  const mini = (val, key) => el("div", {}, el("b", { class: "ltr", text: val }), el("span", { text: t(key) }));
+  summary.replaceChildren(
+    mini(mgr.requests ? fmtTokens(mgr.total) : "—", "rp.tok_mgr"),
+    mini(mgr.cost_usd !== null && mgr.cost_usd !== undefined ? fmtUsd(mgr.cost_usd, mgr.cost_partial) : "—", "rp.tok_est"),
+    mini(ex.tasks_with_usage ? fmtTokens(ex.total) : "—", "rp.tok_exec"),
+    mini(mgr.requests ? String(mgr.requests) : "—", "rp.tok_req"));
+  const extra = mgr.unpriced_models && mgr.unpriced_models.length
+    ? ` ${t("rp.tok_unpriced", { models: mgr.unpriced_models.join(", ") })}` : "";
+  note.textContent = `${t("rp.tok_note")}${extra}`;
 }
 
 /* TokenEconomizer (optional manager plugin): read-only numbers, shown only when it answers. */
@@ -1127,16 +1186,22 @@ function renderExecutor(r) {
     kv(t("rp.ex_median"), fmt(r.rounds.median_s)), kv(t("rp.ex_longest"), fmt(r.rounds.longest_s)),
     kv(t("rp.ex_timeouts"), String(c.timeouts)), kv(t("rp.ex_aborts"), String(c.aborted)),
     kv(t("rp.ex_denied"), String(c.denied_tasks)),
-    kv(t("rp.ex_verify"), r.rounds.verify_runs_per_task === null ? "—" : String(r.rounds.verify_runs_per_task)));
+    kv(t("rp.ex_verify"), r.rounds.verify_runs_per_task === null ? "—" : String(r.rounds.verify_runs_per_task)),
+    kv(t("rp.ex_tokens"), r.tokens && r.tokens.executor && r.tokens.executor.tasks_with_usage
+      ? fmtTokens(r.tokens.executor.total) : "—"));
   $("rp-exec-note").hidden = ex.source !== "room";
 }
 
 const RP_COLUMNS = [["id", "rp.h_id"], ["title", "rp.h_title"], ["rounds", "rp.h_rounds"], ["first_pass", "rp.h_first"],
-                    ["duration_s", "rp.h_time"], ["warnings", "rp.h_warn"], ["status", "rp.h_outcome"], ["accepted_commit", "rp.h_commit"]];
+                    ["duration_s", "rp.h_time"], ["manager_tokens", "rp.h_mgr_tokens"],
+                    ["executor_tokens", "rp.h_exec_tokens"], ["warnings", "rp.h_warn"], ["status", "rp.h_outcome"],
+                    ["accepted_commit", "rp.h_commit"]];
 
 function renderTaskTable(r) {
   const { key, dir } = state.rpSort;
   const value = (task) => {
+    if (key === "manager_tokens") return task.manager_usage && task.manager_usage.requests ? task.manager_usage.total : -1;
+    if (key === "executor_tokens") return task.executor_usage ? task.executor_usage.total : -1;
     const v = task[key];
     if (Array.isArray(v)) return v.length + (task.timed_out ? 1 : 0);
     if (typeof v === "boolean") return v ? 1 : 0;
@@ -1164,6 +1229,8 @@ function renderTaskTable(r) {
       el("td", {}, task.status === "ACCEPTED" || task.status === "REJECTED"
         ? el("span", { class: task.first_pass ? "yes" : "no", text: t(task.first_pass ? "rp.yes" : "rp.no") }) : "—"),
       el("td", { class: "num", text: task.duration_s ? `${minutes(task.duration_s)} ${t("rp.min")}` : "—" }),
+      el("td", { class: "num ltr", title: mgrTooltip(task.manager_usage), text: fmtManagerTokens(task.manager_usage) }),
+      el("td", { class: "num ltr", title: execTooltip(task.executor_usage), text: fmtExecutorTokens(task.executor_usage) }),
       el("td", {}, warn), el("td", {}, outcome(task.status)), el("td", { class: "mono", text: task.accepted_commit || "—" }));
   });
   $("rp-tasks").replaceChildren(el("thead", {}, head),

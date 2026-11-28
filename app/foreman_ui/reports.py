@@ -19,6 +19,8 @@ from typing import Callable, Iterable
 
 from connect_room import config
 
+from . import manager_cost
+
 SNAPSHOT_EMAILS = ("foreman@localhost", "connect-room@localhost")
 FINISHED = ("ACCEPTED", "REJECTED")
 RANGES = {"7d": 7, "30d": 30, "all": None}
@@ -75,6 +77,10 @@ def _parse_ts(value: object) -> datetime | None:
         return None
 
 
+def _pos_int(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
 def _read_json(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -111,7 +117,56 @@ def _limit_minutes(task_dir: Path, room_limit: int) -> int:
         return room_limit
 
 
-def task_record(task_dir: Path, room_limit: int, git: GitReader | None) -> dict | None:
+def _executor_usage(rounds: list[dict]) -> dict[str, int] | None:
+    ex_in = ex_out = ex_total = 0
+    has_usage = False
+    for r in rounds:
+        run = r["run"]
+        agent_block = run.get("agent") if isinstance(run.get("agent"), dict) else {}
+        usages = [agent_block.get("usage") or run.get("usage")]
+        inner = run.get("inner_loop")
+        if isinstance(inner, dict):
+            for it in inner.get("iterations") or []:
+                if isinstance(it, dict) and isinstance(it.get("agent"), dict):
+                    usages.append(it["agent"].get("usage"))
+        for u in usages:
+            if isinstance(u, dict) and any(k in u for k in ("input_tokens", "output_tokens", "total_tokens")):
+                has_usage = True
+                ui = _pos_int(u.get("input_tokens"))
+                uo = _pos_int(u.get("output_tokens"))
+                ut = _pos_int(u.get("total_tokens")) if u.get("total_tokens") is not None else (ui + uo)
+                ex_in += ui
+                ex_out += uo
+                ex_total += ut
+    return {"input": ex_in, "output": ex_out, "total": ex_total} if has_usage else None
+
+
+def _task_window(state: dict, rounds: list[dict], created: datetime | None,
+                 task_events: dict[str, dict[str, datetime]] | None,
+                 now: datetime | None) -> tuple[datetime, datetime] | None:
+    ev = (task_events or {}).get(state["id"], {})
+    run_starts = [dt for dt in (_parse_ts(r["run"].get("started_at")) for r in rounds) if dt]
+    run_ends = [dt for dt in (_parse_ts(r["run"].get("ended_at")) or _parse_ts(r["run"].get("started_at"))
+                              for r in rounds) if dt]
+    start = created or ev.get("created") or (min(run_starts) if run_starts else None)
+    if start is None:
+        return None
+    if state.get("status") in FINISHED:
+        hist_end = None
+        for entry in reversed(state.get("history") or []):
+            if isinstance(entry, dict) and entry.get("status") in FINISHED:
+                hist_end = _parse_ts(entry.get("ts"))
+                if hist_end is not None:
+                    break
+        end = ev.get("finished") or hist_end or (max(run_ends) if run_ends else start)
+    else:
+        end = now or datetime.now().astimezone()
+    return (start, end)
+
+
+def task_record(task_dir: Path, room_limit: int, git: GitReader | None,
+                task_events: dict[str, dict[str, datetime]] | None = None,
+                now: datetime | None = None) -> dict | None:
     state = _read_json(task_dir / "task-state.json")
     if not state.get("id"):
         return None
@@ -167,6 +222,8 @@ def task_record(task_dir: Path, room_limit: int, git: GitReader | None) -> dict 
     record["models"] = [m for m in (r["run"].get("model") for r in rounds) if isinstance(m, str) and m]
     record["efforts"] = [e for e in (r["run"].get("effort") for r in rounds) if isinstance(e, str) and e]
     record["denied"] = sum(len((r["run"].get("activity") or {}).get("refused") or []) for r in rounds)
+    record["executor_usage"] = _executor_usage(rounds)
+    record["_window"] = _task_window(state, rounds, created, task_events, now)
     return record
 
 
@@ -202,20 +259,39 @@ def trend(tasks: list[dict]) -> dict:
     return {"unit": unit, "points": points, "finished": len(done), "needed": MIN_TREND_TASKS}
 
 
-def _skipped_verify(room_dir: Path, ids: set[str]) -> int:
-    n = 0
+def _read_room_events(room_dir: Path) -> tuple[dict[str, int], dict[str, dict[str, datetime]]]:
+    skipped: dict[str, int] = {}
+    times: dict[str, dict[str, datetime]] = {}
     try:
         lines = (room_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:
-        return 0
+        return skipped, times
     for line in lines:
         try:
             e = json.loads(line)
         except ValueError:
             continue
-        if isinstance(e, dict) and e.get("event") == "verify_gate_skipped" and e.get("task") in ids:
-            n += 1
-    return n
+        if not isinstance(e, dict):
+            continue
+        ev, tid = e.get("event"), e.get("task")
+        if not isinstance(tid, str) or not tid:
+            continue
+        if ev == "verify_gate_skipped":
+            skipped[tid] = skipped.get(tid, 0) + 1
+        elif ev == "task_created":
+            ts = _parse_ts(e.get("ts"))
+            if ts is not None and "created" not in times.setdefault(tid, {}):
+                times[tid]["created"] = ts
+        elif ev in ("task_accepted", "task_rejected"):
+            ts = _parse_ts(e.get("ts"))
+            if ts is not None:
+                times.setdefault(tid, {})["finished"] = ts
+    return skipped, times
+
+
+def _skipped_verify(room_dir: Path, ids: set[str]) -> int:
+    skipped, _ = _read_room_events(room_dir)
+    return sum(skipped.get(tid, 0) for tid in ids)
 
 
 def _count(values: Iterable[str]) -> dict[str, int]:
@@ -226,20 +302,42 @@ def _count(values: Iterable[str]) -> dict[str, int]:
 
 
 def build_report(room_dir: Path, range_key: str = "all", now: datetime | None = None,
-                 git_factory: Callable[[Path], GitReader | None] = GitReader) -> dict:
+                 git_factory: Callable[[Path], GitReader | None] = GitReader,
+                 claude_home: Path | None = None) -> dict:
     if range_key not in RANGES:
         raise ValueError(f"range must be one of {', '.join(RANGES)}")
     cfg = config.load_room_config(room_dir / "room.toml")
     repo = Path(cfg["project"]["repo"])
     git = git_factory(repo) if repo.is_dir() else None
     room_limit = int(cfg["agent"].get("timeout_minutes") or 45)
-    records = [r for r in (task_record(d, room_limit, git) for d in sorted((room_dir / "tasks").glob("T-*"))
-                           if d.is_dir()) if r]
+    ref_now = now or datetime.now().astimezone()
+    skipped_by_task, task_events = _read_room_events(room_dir)
+    records = [r for r in (task_record(d, room_limit, git, task_events=task_events, now=ref_now)
+                           for d in sorted((room_dir / "tasks").glob("T-*")) if d.is_dir()) if r]
     days = RANGES[range_key]
     if days is not None:
-        now = now or datetime.now().astimezone()
-        cutoff = now - timedelta(days=days)
+        cutoff = ref_now - timedelta(days=days)
         records = [r for r in records if r["created"] and _parse_ts(r["created"]) >= cutoff]
+    transcripts_found, transcript_records = manager_cost.load_records(repo, home=claude_home)
+    for r in records:
+        win = r["_window"]
+        if win is not None:
+            mgr = manager_cost.summarize(manager_cost.aggregate_windows(transcript_records, [win]))
+            mgr["window"] = {"start": win[0].isoformat(), "end": win[1].isoformat()}
+        else:
+            mgr = manager_cost.summarize({})
+            mgr["window"] = None
+        r["manager_usage"] = mgr
+    windows = [r["_window"] for r in records if r["_window"] is not None]
+    room_mgr = manager_cost.summarize(manager_cost.aggregate_windows(transcript_records, windows))
+    room_mgr["transcripts_found"] = transcripts_found
+    exec_tasks = [r["executor_usage"] for r in records if r["executor_usage"] is not None]
+    room_exec = {
+        "input": sum(u["input"] for u in exec_tasks),
+        "output": sum(u["output"] for u in exec_tasks),
+        "total": sum(u["total"] for u in exec_tasks),
+        "tasks_with_usage": len(exec_tasks),
+    }
     finished = [r for r in records if r["status"] in FINISHED]
     n = len(finished)
     durations = [d for r in records for d in r["round_durations"]]
@@ -263,14 +361,14 @@ def build_report(room_dir: Path, range_key: str = "all", now: datetime | None = 
         "with_manager_commits": sum(bool(r["manager_commits"]) for r in finished),
         "manager_commits": sum(len(r["manager_commits"]) for r in finished),
         "merges": sum(sum(c["merge"] for c in r["manager_commits"]) for r in finished),
-        "skipped_verify": _skipped_verify(room_dir, {r["id"] for r in finished}),
+        "skipped_verify": sum(skipped_by_task.get(r["id"], 0) for r in finished),
         "claim_mismatch": sum("CLAIM_MISMATCH" in r["warnings"] for r in finished),
         "denied_tasks": sum(("DENIED_BY_RULE" in r["warnings"]) or r["denied"] > 0 for r in finished),
         "git_unknown": sum(not r["git_known"] for r in finished),
     }
     return {
         "room": room_dir.name, "range": range_key,
-        "generated_at": (now or datetime.now().astimezone()).isoformat(timespec="seconds"),
+        "generated_at": ref_now.isoformat(timespec="seconds"),
         "counts": counts,
         "rates": {"first_pass": _rate(counts["first_pass"], n), "clean_verify": _rate(counts["clean_verify"], n)},
         "rounds": {"median_s": round(statistics.median(durations), 1) if durations else None,
@@ -284,8 +382,9 @@ def build_report(room_dir: Path, range_key: str = "all", now: datetime | None = 
         "executor": {"models": models or ({cfg["agent"].get("model") or "default": 0}),
                      "efforts": efforts or ({cfg["agent"].get("effort") or "default": 0}),
                      "source": "rounds" if models else "room"},
+        "tokens": {"executor": room_exec, "manager": room_mgr},
         "tasks": [{k: r[k] for k in ("id", "title", "status", "rounds", "first_pass", "clean_verify", "duration_s",
                                      "timed_out", "interrupted", "aborted", "warnings", "failed_checks", "failure_class",
-                                     "accepted_commit", "report_round", "created")}
+                                     "accepted_commit", "report_round", "created", "executor_usage", "manager_usage")}
                   | {"manager_commits": len(r["manager_commits"])} for r in records],
     }

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from helpers import make_repo, make_room
 
-from foreman_ui import reports
+from foreman_ui import manager_cost, reports
 
 T0 = datetime(2026, 11, 1, 10, 0, tzinfo=timezone.utc)
 FOREMAN = "foreman@localhost"
@@ -34,6 +34,7 @@ class ReportCase(unittest.TestCase):
         self.repo = make_repo(root)
         self.room = make_room(root, self.repo)
         self.git = FakeGit()
+        self.claude_home = root / "claude-home"
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -67,7 +68,7 @@ class ReportCase(unittest.TestCase):
 
     def report(self, range_key="all", now=None):
         return reports.build_report(self.room, range_key, now=now or T0 + timedelta(days=2),
-                                    git_factory=lambda repo: self.git)
+                                    git_factory=lambda repo: self.git, claude_home=self.claude_home)
 
     def by_id(self, report):
         return {t["id"]: t for t in report["tasks"]}
@@ -219,6 +220,137 @@ class ExecutorFieldTests(ReportCase):
         (bad / "task-state.json").write_text("{broken", encoding="utf-8")
         (self.room / "tasks" / "T-0001" / "rounds" / "1" / "verify-manual-1.json").write_text("[]", encoding="utf-8")
         self.assertEqual(self.report()["counts"]["tasks"], 1)
+
+
+class ManagerCostReportTests(ReportCase):
+    def _transcript_line(self, ts: datetime, msg_id: str, model: str, inp=0, out=0, cw=0, cr=0) -> str:
+        return json.dumps({
+            "type": "assistant",
+            "timestamp": ts.isoformat(),
+            "message": {
+                "id": msg_id,
+                "model": model,
+                "usage": {
+                    "input_tokens": inp,
+                    "output_tokens": out,
+                    "cache_creation_input_tokens": cw,
+                    "cache_read_input_tokens": cr,
+                },
+            },
+        })
+
+    def _write_transcripts(self, name: str, lines: list[str]) -> None:
+        tdir = manager_cost.transcript_dir(self.repo, self.claude_home)
+        tdir.mkdir(parents=True, exist_ok=True)
+        (tdir / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def test_per_task_windows_manager_and_executor_tokens(self):
+        t1_start, t1_end = T0, T0 + timedelta(minutes=30)
+        t2_start, t2_end = T0 + timedelta(hours=2), T0 + timedelta(hours=2, minutes=20)
+        t3_start = T0 + timedelta(hours=4)
+        now = T0 + timedelta(hours=5)
+
+        a = self.task(
+            1,
+            status="ACCEPTED",
+            created=t1_start,
+            rounds=[{
+                "run_status": "COMPLETED",
+                "snapshot": "s1",
+                "extra": {
+                    "agent": {"usage": {"input_tokens": 1000, "output_tokens": 200, "total_tokens": 1200}},
+                    "inner_loop": {"iterations": [
+                        {"k": 0, "agent": None},
+                        {"k": 1, "agent": {"usage": {"input_tokens": 300, "output_tokens": 50, "total_tokens": 350}}},
+                    ]},
+                },
+            }],
+        )
+        b = self.task(2, status="REJECTED", created=t2_start)
+        b_state = json.loads((self.room / "tasks" / b / "task-state.json").read_text(encoding="utf-8"))
+        b_state["history"].append({"ts": t2_end.isoformat(), "status": "REJECTED", "note": "nope"})
+        (self.room / "tasks" / b / "task-state.json").write_text(json.dumps(b_state), encoding="utf-8")
+        c = self.task(3, status="RUNNING", created=t3_start, rounds=[{"run_status": None, "snapshot": None}])
+
+        with open(self.room / "events.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": t1_start.isoformat(), "event": "task_created", "task": a}) + "\n")
+            fh.write(json.dumps({"ts": t1_end.isoformat(), "event": "task_accepted", "task": a}) + "\n")
+
+        self._write_transcripts(
+            "session.jsonl",
+            [
+                self._transcript_line(t1_start + timedelta(minutes=5), "m1", "claude-sonnet-5-5", inp=500_000, out=50_000),
+                self._transcript_line(t1_start + timedelta(minutes=6), "m1", "claude-sonnet-5-5", inp=500_000, out=50_000),
+                self._transcript_line(t1_end + timedelta(minutes=15), "between", "claude-sonnet-5-5", inp=999_999, out=1),
+                self._transcript_line(t2_start + timedelta(minutes=5), "m2", "claude-haiku-5-5", inp=1_000_000, out=200_000),
+                self._transcript_line(t3_start + timedelta(minutes=10), "m3", "claude-opus-5-5", inp=250_000, out=25_000),
+                self._transcript_line(now + timedelta(minutes=1), "future", "claude-opus-5-5", inp=999_999),
+            ],
+        )
+
+        rep = self.report(now=now)
+        by_id = self.by_id(rep)
+
+        self.assertEqual(by_id[a]["executor_usage"], {"input": 1300, "output": 250, "total": 1550})
+        self.assertIsNone(by_id[b]["executor_usage"])
+        self.assertEqual(by_id[a]["manager_usage"]["total"], 550_000)
+        self.assertEqual(by_id[a]["manager_usage"]["requests"], 1)
+        self.assertAlmostEqual(by_id[a]["manager_usage"]["cost_usd"], 1.5, places=6)
+        self.assertEqual(by_id[a]["manager_usage"]["cost_label"], "API-equivalent estimate")
+
+        self.assertEqual(by_id[b]["manager_usage"]["total"], 1_200_000)
+        self.assertAlmostEqual(by_id[b]["manager_usage"]["cost_usd"], 0.2, places=6)
+
+        self.assertEqual(by_id[c]["manager_usage"]["total"], 275_000)
+        self.assertAlmostEqual(by_id[c]["manager_usage"]["cost_usd"], 1.5, places=6)
+
+        # Room total sums only messages inside task windows (excludes "between" and "future").
+        room_mgr = rep["tokens"]["manager"]
+        self.assertTrue(room_mgr["transcripts_found"])
+        self.assertEqual(room_mgr["total"], 2_025_000)
+        self.assertEqual(room_mgr["requests"], 3)
+        self.assertAlmostEqual(room_mgr["cost_usd"], 3.2, places=6)
+        self.assertEqual(rep["tokens"]["executor"], {"input": 1300, "output": 250, "total": 1550, "tasks_with_usage": 1})
+
+    def test_room_total_deduplicates_overlapping_task_windows(self):
+        a = self.task(1, status="ACCEPTED", created=T0)
+        b = self.task(2, status="ACCEPTED", created=T0 + timedelta(minutes=10))
+        with open(self.room / "events.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": (T0 + timedelta(minutes=30)).isoformat(), "event": "task_accepted", "task": a}) + "\n")
+            fh.write(json.dumps({"ts": (T0 + timedelta(minutes=40)).isoformat(), "event": "task_accepted", "task": b}) + "\n")
+
+        self._write_transcripts(
+            "overlap.jsonl",
+            [
+                self._transcript_line(T0 + timedelta(minutes=20), "shared", "claude-sonnet-5-5", inp=1_000_000, out=100_000),
+            ],
+        )
+        rep = self.report()
+        by_id = self.by_id(rep)
+        self.assertEqual(by_id[a]["manager_usage"]["total"], 1_100_000)
+        self.assertEqual(by_id[b]["manager_usage"]["total"], 1_100_000)
+        self.assertEqual(rep["tokens"]["manager"]["total"], 1_100_000)
+        self.assertEqual(rep["tokens"]["manager"]["requests"], 1)
+
+    def test_missing_transcript_folder_and_unknown_model_in_report(self):
+        self.task(1, status="ACCEPTED", created=T0)
+        rep_missing = self.report()
+        self.assertFalse(rep_missing["tokens"]["manager"]["transcripts_found"])
+        self.assertEqual(rep_missing["tokens"]["manager"]["total"], 0)
+        self.assertIsNone(rep_missing["tokens"]["manager"]["cost_usd"])
+
+        with open(self.room / "events.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": (T0 + timedelta(minutes=10)).isoformat(), "event": "task_accepted", "task": "T-0001"}) + "\n")
+        self._write_transcripts(
+            "unknown.jsonl",
+            [self._transcript_line(T0 + timedelta(minutes=5), "u1", "mystery-model-1", inp=1000, out=500)],
+        )
+        rep_unknown = self.report()
+        t1 = self.by_id(rep_unknown)["T-0001"]["manager_usage"]
+        self.assertEqual(t1["total"], 1500)
+        self.assertIsNone(t1["cost_usd"])
+        self.assertIsNone(rep_unknown["tokens"]["manager"]["cost_usd"])
+        self.assertEqual(rep_unknown["tokens"]["manager"]["unpriced_models"], ["mystery-model-1"])
 
 
 if __name__ == "__main__":
