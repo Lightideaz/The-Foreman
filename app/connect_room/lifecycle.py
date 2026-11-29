@@ -5,7 +5,7 @@ import contextlib
 import time
 from pathlib import Path
 
-from . import __version__, agent, classify, gitops, lock, proc, queue, redcheck, render, review, rounds, store, verify
+from . import __version__, agent, checks, classify, gitops, lock, proc, queue, redcheck, render, review, rounds, store, verify
 from .config import toml_str
 from .errors import Refused, UsageError
 from .state import Room, transition
@@ -382,6 +382,11 @@ def manual_verify(room: Room, tid: str, owner_edit: str | None = None) -> list[s
                 raise Refused(f"a git {operation} is in progress in the repo")
             gitops.settle_stat_dirty(repo)
             if gitops.dirty_entries(repo):
+                policy = room.config["policy"]
+                blocked = checks.sensitive_files(gitops.changed_files(repo, "HEAD"), policy["sensitive_patterns"],
+                                                 policy["sensitive_exceptions"])
+                if blocked:
+                    raise Refused("owner edit would commit sensitive files: " + ", ".join(blocked[:10]))
                 res = gitops.commit_owner_edit(repo, f"owner edit: {why}")
                 if not res["ok"]:
                     raise Refused("owner edit commit failed:\n" + res["output"].strip())

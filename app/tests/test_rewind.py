@@ -140,6 +140,17 @@ class RewindTests(RoomCase):
 
 
 class OwnerEditTests(RoomCase):
+    def test_owner_edit_refuses_sensitive_files(self):
+        tid = self.new_task()
+        self.assertEqual(self.dispatch(tid, "done_ok")[0], 0)
+        before_sha = gitops.rev(self.repo, f"room/{tid}")
+        (self.repo / ".env").write_text("SECRET=1\n", encoding="utf-8", newline="\n")
+        code, _, err = self.cli("verify", tid, "--owner-edit", "add env")
+        self.assertEqual(code, 3, err)
+        self.assertIn("sensitive files", err)
+        self.assertEqual(gitops.rev(self.repo, f"room/{tid}"), before_sha)
+        self.assertNotIn("owner_edits", Room.open(self.room).load_task(tid))
+
     def test_owner_edit_commits_records_and_appears_in_review_and_receipt(self):
         tid = self.new_task()
         self.assertEqual(self.dispatch(tid, "done_ok")[0], 0)
