@@ -245,6 +245,16 @@ def main(argv):
     elif scenario == "arabic":
         em.write("src/greet.js", "// مع السلامة، سارة\n")
         em.result(answer(summary="أضفت دالة الوداع", commands=run_verify(em, cmds)))
+    elif scenario == "guards_trip":
+        demo_key = "AKIA" + "IOSFODNN7EXAMPLE"
+        em.write(
+            "src/placeholder.py",
+            "import phantom_missing_pkg\n\n\n"
+            "def todo_stub():\n"
+            "    pass\n\n\n"
+            f'KEY_DEMO = "{demo_key}"\n',
+        )
+        em.result(answer(summary="added stub module", commands=run_verify(em, cmds)))
     elif scenario == "spawn_tree":
         em.write("src/partial.txt", "partial work\n")
         pids = [os.getpid()]

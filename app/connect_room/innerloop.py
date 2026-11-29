@@ -13,7 +13,7 @@ from . import agent, classify, container, gitops, review, rounds, store, verify
 
 # Warnings that need the manager: the loop never starts, or stops, when one of them is present.
 BLOCKING = ("SCOPE_VIOLATION", "PROTECTED_PATH", "SENSITIVE_FILES", "AGENT_COMMITTED", "FAN_OUT_USED",
-            "CLAIM_MISMATCH", "SNAPSHOT_FAILED")
+            "CLAIM_MISMATCH", "SNAPSHOT_FAILED", "SECRET_IN_DIFF")
 EXCERPT_LINES = 80
 EXCERPT_TOTAL = 6000
 MIN_SECONDS_FOR_A_FIX = 120

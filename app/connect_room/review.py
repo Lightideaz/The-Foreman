@@ -36,6 +36,13 @@ WARNING_TEXT = {
     "SHADOW_WRITE_LEAK": "the shadow self-review wrote files despite the deny rules; they were stashed and the branch reset",
     "INNER_LOOP_STUCK": "the loop stopped because consecutive fix iterations failed with the same line",
     "TESTS_PASS_WITHOUT_CHANGE": "the task's changed tests passed on the original code, so they do not test the change",
+    "TESTS_WEAKENED": "an existing test file lost assertions or changed an expected literal",
+    "PLACEHOLDER_CODE": "a function added in the diff has only a placeholder body",
+    "DIFF_BLOAT": "the diff is unusually large or touches files missing from the requirement map",
+    "ORPHAN_CODE": "a new symbol or non-test file appears nowhere else in the repository",
+    "NEW_DEPENDENCY": "new dependencies were added to a package manifest",
+    "PHANTOM_IMPORT": "a new import is not stdlib, declared in manifests, or a local repo module",
+    "SECRET_IN_DIFF": "a potential secret or private key was found in added diff lines",
 }
 
 # Generic risk signals in added lines (no project specifics: the tool is project-neutral).
@@ -226,6 +233,23 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
                  f"{', '.join(checks.get('protected_paths_touched') or []) or 'none'} | sensitive: "
                  f"{', '.join(checks.get('sensitive_files') or []) or 'none'}")
     lines.append("")
+
+    guard_rows = run.get("guards") or []
+    if guard_rows:
+        lines += ["## Guards", ""]
+        for g in guard_rows:
+            if not isinstance(g, dict):
+                continue
+            path = str(g.get("path") or "").strip()
+            line_no = g.get("line")
+            if path and line_no is not None:
+                loc = f"`{path}:{line_no}`"
+            elif path:
+                loc = f"`{path}`"
+            else:
+                loc = "diff"
+            lines.append(f"- **{g.get('guard', '')}** ({loc}): {g.get('detail', '')}")
+        lines.append("")
 
     base, head = git.get("base_sha"), git.get("snapshot_sha") or git.get("head_after_agent")
     files: list[dict] = []

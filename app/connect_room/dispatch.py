@@ -10,8 +10,8 @@ import time
 import traceback
 from pathlib import Path
 
-from . import (__version__, agent, gitops, history, innerloop, lessons, lifecycle, proc, render, reqmap, review, rounds,
-               selfreview, store, tools, verify)
+from . import (__version__, agent, gitops, guards, history, innerloop, lessons, lifecycle, proc, render, reqmap,
+               review, rounds, selfreview, store, tools, verify)
 from .errors import ConfigError, Refused
 from .state import Room, transition
 
@@ -146,6 +146,26 @@ def _elided_warning(repo: Path, base_sha: str | None, head_now: str) -> str | No
     except gitops.GitError:
         pass
     return None
+
+
+def _run_guards(repo: Path, base_sha: str | None, head_now: str, allowed_paths: list[str],
+                req_map: dict | None) -> tuple[list[dict], list[str], list[str]]:
+    if not base_sha:
+        return [], [], []
+    try:
+        findings = guards.check(repo, base_sha, head_now, allowed_paths, requirement_map=req_map)
+    except gitops.GitError:
+        return [], [], []
+    guard_warnings: list[str] = []
+    guard_notices: list[str] = []
+    for f in findings:
+        name = f.get("guard")
+        if not name:
+            continue
+        target = guard_notices if name in guards.NOTICE_GUARDS else guard_warnings
+        if name not in target:
+            target.append(name)
+    return findings, guard_warnings, guard_notices
 
 
 def _compute_verify(c: dict, repo: Path, rdir: Path, cfg: dict, evidence: dict,
@@ -323,6 +343,14 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     elided_warn = _elided_warning(repo, base_sha, head_now)
     if elided_warn:
         warnings.append(elided_warn)
+    allowed_paths = c["meta"].get("allowed_paths") or []
+    guard_findings, guard_warnings, guard_notices = _run_guards(repo, base_sha, head_now, allowed_paths, req_map)
+    for w in guard_warnings:
+        if w not in warnings:
+            warnings.append(w)
+    for notice in guard_notices:
+        if notice not in notices:
+            notices.append(notice)
     evidence = verify.agent_evidence(c["verify_cmds"], parsed)
     verify_part = _compute_verify(c, repo, rdir, cfg, evidence, eligible, inner)
     if not c["verify_cmds"]:
@@ -358,7 +386,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         "activity": {"commands": parsed["commands"], "files_written": parsed["files_written"],
                      "refused": parsed["refused"], "aborted_on": parsed["aborted_on"],
                      "fan_out": parsed["fan_out"]},
-        "git": git_part["git"], "checks": git_part["checks"], "verify": verify_part,
+        "git": git_part["git"], "checks": git_part["checks"], "guards": guard_findings, "verify": verify_part,
         "claim_mismatches": mismatches, "warnings": warnings, "notices": notices,
         "continuation": c["continuation"], "inner_loop": inner, "lessons_count": len(c["lessons"]),
         "lessons": {"candidates": candidates},
@@ -390,13 +418,24 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         run["agent"]["stop_reason"] = stop_reason
     if sr_committed:
         warnings[:] = [w for w in warnings if w not in ("REQUIREMENT_MAP_GAPS", "FLAKY_VERIFY")
+                       and w not in guards.WARNING_GUARDS
                        and not w.startswith("ELIDED_CODE")]
+        notices[:] = [x for x in notices if x not in guards.NOTICE_GUARDS]
         req_map, has_req_gaps = _check_req_map(repo, task, c["requirement_ids"], data)
         if has_req_gaps:
             warnings.append("REQUIREMENT_MAP_GAPS")
-        elided_warn = _elided_warning(repo, base_sha, gitops.rev(repo))
+        head_after_sr = gitops.rev(repo)
+        elided_warn = _elided_warning(repo, base_sha, head_after_sr)
         if elided_warn:
             warnings.append(elided_warn)
+        guard_findings, guard_warnings, guard_notices = _run_guards(
+            repo, base_sha, head_after_sr, allowed_paths, req_map)
+        for w in guard_warnings:
+            if w not in warnings:
+                warnings.append(w)
+        for notice in guard_notices:
+            if notice not in notices:
+                notices.append(notice)
         verify_part = _compute_verify(c, repo, rdir, cfg, evidence, eligible, inner)
         if verify_part.get("failure_classes", {}).get("flaky"):
             warnings.append("FLAKY_VERIFY")
@@ -404,6 +443,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
             room, tid, n, {"verify": verify_part, "inner_loop": inner})]
         run["verify"] = verify_part
         run["requirement_map"] = req_map
+        run["guards"] = guard_findings
         run["lessons"] = {"candidates": candidates}
     if sr_committed or warnings != warnings_before_sr:
         ready = (run_status == "COMPLETED" and res["status"] == "VALID" and agent_status == "DONE"
