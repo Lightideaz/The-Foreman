@@ -993,7 +993,8 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `tools` | `{mode, enforcement, denied_patterns, offered, denied_offered[], used[], used_denied[]}` | §6 denied tools |
 | `requirement_map` | `{ids, rows: [{id, files, tests, check}], gaps}` \| null | §7 |
 | `guards` | `[{guard, path, line, detail}]` | Deterministic diff guard findings (`guards.py`); secrets in `detail` are redacted to their first 4 characters |
-| new warnings | | `FAN_OUT_USED`, `DENIED_TOOL_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS`, `ELIDED_CODE`, `INNER_LOOP_STUCK`, `TESTS_PASS_WITHOUT_CHANGE`, `TESTS_WEAKENED`, `PLACEHOLDER_CODE`, `NEW_DEPENDENCY`, `SECRET_IN_DIFF` (blocking) |
+| `canary` | `{name, sha256, tail}` | Per-round canary environment variable metadata (`canary.py`); stores only SHA-256 digest and last 6 characters (never the value) |
+| new warnings | | `FAN_OUT_USED`, `DENIED_TOOL_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS`, `ELIDED_CODE`, `INNER_LOOP_STUCK`, `TESTS_PASS_WITHOUT_CHANGE`, `TESTS_WEAKENED`, `PLACEHOLDER_CODE`, `NEW_DEPENDENCY`, `SECRET_IN_DIFF` (blocking), `CANARY_TOUCHED (where)` (blocking) |
 | `warnings` (`ELIDED_CODE`) | string | `ELIDED_CODE (file:line, …)` listing up to 10 entries when added lines contain placeholders instead of code |
 | new notices | | `LIKELY_STUCK (…)`, `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)`, `VERIFY_SLOWER (cmd, before -> after)`, `DIFF_BLOAT`, `ORPHAN_CODE`, `PHANTOM_IMPORT` |
 

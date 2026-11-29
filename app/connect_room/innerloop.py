@@ -9,11 +9,11 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-from . import agent, classify, container, gitops, review, rounds, store, verify
+from . import agent, canary, classify, container, gitops, review, rounds, store, verify
 
 # Warnings that need the manager: the loop never starts, or stops, when one of them is present.
 BLOCKING = ("SCOPE_VIOLATION", "PROTECTED_PATH", "SENSITIVE_FILES", "AGENT_COMMITTED", "FAN_OUT_USED",
-            "CLAIM_MISMATCH", "SNAPSHOT_FAILED", "SECRET_IN_DIFF")
+            "CLAIM_MISMATCH", "SNAPSHOT_FAILED", "SECRET_IN_DIFF", "CANARY_TOUCHED")
 EXCERPT_LINES = 80
 EXCERPT_TOTAL = 6000
 MIN_SECONDS_FOR_A_FIX = 120
@@ -63,8 +63,12 @@ def _signature(result: dict) -> tuple:
                  if r["room_exit_code"] != 0 or r["timed_out"])
 
 
+def _is_blocking(warning: str) -> bool:
+    return isinstance(warning, str) and warning.split(" ", 1)[0] in BLOCKING
+
+
 def run(room, c: dict, launch: Launcher, conversation: str | None, start_warnings: list[str],
-        eligible: bool) -> tuple[dict, dict | None]:
+        eligible: bool, canary_value: str | None = None) -> tuple[dict, dict | None]:
     """Returns (the run.json `inner_loop` record, the last iteration's {parsed, res, warnings} or None)."""
     cfg, repo, task, n, rdir = room.config, room.repo, c["task"], c["n"], c["rdir"]
     ct, max_k = cfg["container"], cfg["verify"]["inner_loop"]
@@ -75,7 +79,7 @@ def run(room, c: dict, launch: Launcher, conversation: str | None, start_warning
                     "iterations": [], "stopped_because": None}
     if shadow:
         record["mode"] = "shadow"
-    blocked = [w for w in start_warnings if w in BLOCKING]
+    blocked = [w for w in start_warnings if _is_blocking(w)]
     if not eligible or blocked:
         record["stopped_because"] = "not_eligible"
         record["not_eligible_because"] = blocked or ["the round did not complete with status DONE and a snapshot"]
@@ -148,7 +152,9 @@ def run(room, c: dict, launch: Launcher, conversation: str | None, start_warning
         minutes = max(1.0, round((deadline - time.monotonic()) / 60, 1))
         t0 = time.monotonic()
         exit_code, timed_out = launch(prompt, conversation, minutes, out_path, err_path)
-        parsed = agent.parse_stream(out_path.read_bytes().decode("utf-8", "replace"), repo)
+        out_text = out_path.read_bytes().decode("utf-8", "replace")
+        stderr_text = err_path.read_bytes().decode("utf-8", "replace")
+        parsed = agent.parse_stream(out_text, repo)
         res = agent.extract_result(parsed)
         data = res["data"] if res["status"] == "VALID" else None
         status = "TIMED_OUT" if timed_out else ("COMPLETED" if exit_code == 0 and not parsed["aborted_on"]
@@ -163,6 +169,12 @@ def run(room, c: dict, launch: Launcher, conversation: str | None, start_warning
             warnings.append("CLAIM_MISMATCH")
         if any(review._TEST_PATH.search(f["path"]) for f in git_part["git"]["files"]):
             warnings.append("TESTS_CHANGED_IN_LOOP")
+        canary_warn = canary.scan_round(
+            canary_value, repo, head, gitops.rev(repo), git_part["git"]["snapshot"],
+            [out_text], [stderr_text], [parsed.get("result")],
+        )
+        if canary_warn:
+            warnings.append(canary_warn)
         conversation = parsed["conversation_id"] or conversation
         envelope = parsed["result"] or {}
         record["iterations"].append({
@@ -178,7 +190,7 @@ def run(room, c: dict, launch: Launcher, conversation: str | None, start_warning
         stop = None
         if status != "COMPLETED" or (data or {}).get("status") != "DONE":
             stop = "agent"
-        elif [w for w in warnings if w in BLOCKING]:
+        elif any(_is_blocking(w) for w in warnings):
             stop = "checks"
         if stop:
             record["stopped_because"] = stop

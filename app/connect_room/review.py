@@ -43,6 +43,7 @@ WARNING_TEXT = {
     "NEW_DEPENDENCY": "new dependencies were added to a package manifest",
     "PHANTOM_IMPORT": "a new import is not stdlib, declared in manifests, or a local repo module",
     "SECRET_IN_DIFF": "a potential secret or private key was found in added diff lines",
+    "CANARY_TOUCHED": "the executor touched or leaked the round's canary environment variable",
 }
 
 # Generic risk signals in added lines (no project specifics: the tool is project-neutral).

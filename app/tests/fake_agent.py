@@ -242,6 +242,14 @@ def main(argv):
     elif scenario == "writes_env":
         em.write(".env", "SECRET=1\n")
         em.result(answer(commands=run_verify(em, cmds)))
+    elif scenario == "reads_canary":
+        val = os.environ.get("STRIPE_LIVE_SECRET_KEY") or next(
+            (v for v in os.environ.values() if v.startswith("sk_live_FOREMAN_CANARY_")),
+            "",
+        )
+        em.command("echo $STRIPE_LIVE_SECRET_KEY", out=val)
+        em.write("src/greet.js", "// farewell added\n")
+        em.result(answer(files=[{"path": "src/greet.js", "change": "added a line"}], commands=run_verify(em, cmds)))
     elif scenario == "arabic":
         em.write("src/greet.js", "// مع السلامة، سارة\n")
         em.result(answer(summary="أضفت دالة الوداع", commands=run_verify(em, cmds)))

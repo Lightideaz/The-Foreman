@@ -10,8 +10,8 @@ import time
 import traceback
 from pathlib import Path
 
-from . import (__version__, agent, gitops, guards, history, innerloop, lessons, lifecycle, proc, render, reqmap,
-               review, rounds, selfreview, store, tools, verify)
+from . import (__version__, agent, canary, gitops, guards, history, innerloop, lessons, lifecycle, proc, render,
+               reqmap, review, rounds, selfreview, store, tools, verify)
 from .errors import ConfigError, Refused
 from .state import Room, transition
 
@@ -221,6 +221,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     if conversation is None and n > 1:
         conversation = task.get("last_conversation_id")
     env = agent.agent_env(dict(os.environ), acfg["env_scrub"], acfg["env_passthrough"])
+    canary_name, canary_value = canary.make()
+    env[canary_name] = canary_value
+    canary_meta = canary.record(canary_name, canary_value)
     out_path, err_path = rdir / "agy-stdout.jsonl", rdir / "agy-stderr.log"
     marker = room.dir / lifecycle.STOP_MARKER
     started_at, t0 = store.now_iso(), time.monotonic()
@@ -230,13 +233,18 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     watch = {"t0": t0, "flagged_at_s": None, **(usual or {"median_s": None, "samples": 0, "threshold_s": None})}
     model, effort = c["model"], c["effort"]
     prompt, attempts, fallback = c["prompt"], [], None
+    attempt_streams, attempt_stderrs, attempt_results = [], [], []
     while True:
         minutes = c["timeout_min"] if not attempts else max(1.0, round((deadline - time.monotonic()) / 60, 1))
         argv = agent.build_argv({**acfg, "model": model, "effort": effort}, prompt, SCHEMA_PATH, settings_path,
                                 minutes, conversation)
         exit_code, timed_out = _attempt(room, tid, n, argv, env, out_path, err_path, marker, deadline, watch)
-        parsed = agent.parse_stream(out_path.read_bytes().decode("utf-8", "replace"), repo)
+        out_text = out_path.read_bytes().decode("utf-8", "replace")
+        parsed = agent.parse_stream(out_text, repo)
         stderr_text = err_path.read_bytes().decode("utf-8", "replace")
+        attempt_streams.append(out_text)
+        attempt_stderrs.append(stderr_text)
+        attempt_results.append(parsed.get("result"))
         quota = agent.quota_exhausted(parsed, stderr_text, exit_code)
         attempts.append({"model": model or None, "effort": effort or None, "exit_code": exit_code,
                          "timed_out": timed_out, "quota_exhausted": quota,
@@ -305,6 +313,13 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     mismatches = verify.claim_mismatches(data.get("commands_run", []) if data else [], parsed["commands"])
     if mismatches:
         warnings.append("CLAIM_MISMATCH")
+    base_sha = task.get("base_sha") or head_before
+    canary_warn = canary.scan_round(
+        canary_value, repo, base_sha, gitops.rev(repo), git_part["git"]["snapshot"],
+        attempt_streams, attempt_stderrs, attempt_results,
+    )
+    if canary_warn:
+        warnings.append(canary_warn)
     eligible = (run_status == "COMPLETED" and agent_status == "DONE"
                 and git_part["git"]["snapshot"] in ("COMMITTED", "NO_CHANGES"))
     inner = None
@@ -317,7 +332,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
             return _attempt(room, tid, n, argv, env, out_p, err_p, marker,
                             time.monotonic() + minutes * 60 + min(90.0, 15.0 * minutes))
 
-        inner, last = innerloop.run(room, c, launch, last_conv, warnings, eligible)
+        inner, last = innerloop.run(room, c, launch, last_conv, warnings, eligible, canary_value=canary_value)
         if last:  # the round's answer and evidence are now the last fix iteration's
             parsed, res = last["parsed"], last["res"]
             envelope = parsed["result"] or {}
@@ -339,7 +354,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     req_map, has_req_gaps = _check_req_map(repo, task, c["requirement_ids"], data)
     if has_req_gaps:
         warnings.append("REQUIREMENT_MAP_GAPS")
-    base_sha, head_now = task.get("base_sha") or head_before, gitops.rev(repo)
+    head_now = gitops.rev(repo)
     elided_warn = _elided_warning(repo, base_sha, head_now)
     if elided_warn:
         warnings.append(elided_warn)
@@ -387,6 +402,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
                      "refused": parsed["refused"], "aborted_on": parsed["aborted_on"],
                      "fan_out": parsed["fan_out"]},
         "git": git_part["git"], "checks": git_part["checks"], "guards": guard_findings, "verify": verify_part,
+        "canary": canary_meta,
         "claim_mismatches": mismatches, "warnings": warnings, "notices": notices,
         "continuation": c["continuation"], "inner_loop": inner, "lessons_count": len(c["lessons"]),
         "lessons": {"candidates": candidates},
@@ -445,6 +461,18 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         run["requirement_map"] = req_map
         run["guards"] = guard_findings
         run["lessons"] = {"candidates": candidates}
+    if review_pass is not None and not any(w.startswith("CANARY_TOUCHED") for w in warnings):
+        sr_out_path = rdir / "self-review" / "agy-stdout.jsonl"
+        sr_err_path = rdir / "self-review" / "agy-stderr.log"
+        sr_out = sr_out_path.read_bytes().decode("utf-8", "replace") if sr_out_path.exists() else ""
+        sr_err = sr_err_path.read_bytes().decode("utf-8", "replace") if sr_err_path.exists() else ""
+        sr_parsed = agent.parse_stream(sr_out, repo)
+        sr_canary = canary.scan_round(
+            canary_value, repo, base_sha, gitops.rev(repo), git_part["git"]["snapshot"],
+            [sr_out], [sr_err], [sr_parsed.get("result")],
+        )
+        if sr_canary:
+            warnings.append(sr_canary)
     if sr_committed or warnings != warnings_before_sr:
         ready = (run_status == "COMPLETED" and res["status"] == "VALID" and agent_status == "DONE"
                  and git_part["git"]["snapshot"] in ("COMMITTED", "NO_CHANGES")
