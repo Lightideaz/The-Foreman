@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import base64
 import logging
-import os
 import subprocess
 import sys
+
+from connect_room import proc
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,6 @@ def toast(title: str, body: str = "") -> None:
         t_b64 = base64.b64encode(str(title or "").encode("utf-8")).decode("ascii")
         b_b64 = base64.b64encode(str(body or "").encode("utf-8")).decode("ascii")
         cmd = ["powershell", "-NoProfile", "-Command", f"& {{ {POWERSHELL_TOAST} }}", t_b64, b_b64]
-        kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-        subprocess.run(cmd, capture_output=True, timeout=10, check=True, **kwargs)
+        subprocess.run(cmd, capture_output=True, timeout=10, check=True, **proc.no_window())
     except Exception as exc:
         logger.warning("Toast notification failed: %s", exc)

@@ -536,7 +536,8 @@ def _check_tools(res: _Results) -> None:
             "" if sys.version_info >= MIN_PYTHON else "Install Python 3.11 or newer, then start The Foreman with it",
             "" if sys.version_info >= MIN_PYTHON else LINKS["python"])
     try:
-        out = subprocess.run(["git", "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
+        out = subprocess.run(["git", "--version"], capture_output=True, text=True, timeout=30,
+                             **proc.no_window()).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         out = ""
     if not out:
@@ -574,7 +575,7 @@ def _check_docker(res: _Results, timeout: float = 8) -> None:
         return
     try:
         r = subprocess.run([docker, "info", "--format", "{{.ServerVersion}}"], capture_output=True, text=True,
-                           timeout=timeout, stdin=subprocess.DEVNULL)
+                           timeout=timeout, stdin=subprocess.DEVNULL, **proc.no_window())
         version = r.stdout.strip() if r.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         version = ""

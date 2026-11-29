@@ -13,7 +13,7 @@ from unittest import mock
 
 from helpers import OK_CMD, PY, TOOL_HOME, RoomCase, make_repo, make_room, write_task  # noqa: F401
 
-from connect_room import queue
+from connect_room import proc, queue
 from connect_room.errors import NotFound, Refused, UsageError
 from connect_room.state import Room
 from foreman_ui import commands, server
@@ -174,8 +174,7 @@ class AutoDispatchTests(RoomCase):
         self.assertEqual(kwargs.get("stderr"), subprocess.STDOUT)
         self.assertTrue(kwargs.get("close_fds"))
         if os.name == "nt":
-            self.assertEqual(kwargs.get("creationflags"),
-                             subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS)
+            self.assertEqual(kwargs.get("creationflags"), proc.detached()["creationflags"])
         else:
             self.assertTrue(kwargs.get("start_new_session"))
         self.assertTrue((self.room / "tasks" / t2 / "queue-dispatch.log").is_file())

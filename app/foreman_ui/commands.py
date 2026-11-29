@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from connect_room import cli as room_cli, config
+from connect_room import cli as room_cli, config, proc
 
 TOOL_HOME = Path(__file__).resolve().parent.parent
 ROOM_PY = TOOL_HOME / "room.py"
@@ -199,13 +199,10 @@ class Commands:
 
 def run(argv: list[str], timeout: float = 120) -> tuple[int, str, str]:
     """Run one room.py command; output is decoded as UTF-8 (room.py writes UTF-8)."""
-    kwargs: dict = {}
-    if os.name == "nt":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     try:
         r = subprocess.run(argv, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                           cwd=str(TOOL_HOME), env=env, **kwargs)
+                           cwd=str(TOOL_HOME), env=env, **proc.no_window())
     except subprocess.TimeoutExpired:
         return 124, "", f"timed out after {timeout:.0f}s"
     except OSError as exc:
@@ -215,15 +212,10 @@ def run(argv: list[str], timeout: float = 120) -> tuple[int, str, str]:
 
 def start_detached(argv: list[str], log_path: Path) -> int:
     """Start `room.py dispatch` as a detached process with stdout/stderr redirected to `log_path`."""
-    kwargs: dict[str, Any] = {}
-    if os.name == "nt":
-        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
-    else:
-        kwargs["start_new_session"] = True
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "ab") as log_fh:
-        proc = subprocess.Popen(
+        child = subprocess.Popen(
             argv,
             stdin=subprocess.DEVNULL,
             stdout=log_fh,
@@ -231,9 +223,9 @@ def start_detached(argv: list[str], log_path: Path) -> int:
             cwd=str(TOOL_HOME),
             env=env,
             close_fds=True,
-            **kwargs,
+            **proc.detached(),
         )
-    return proc.pid
+    return child.pid
 
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")

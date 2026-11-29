@@ -86,6 +86,7 @@ def _kill_proc(p: subprocess.Popen) -> None:
                 capture_output=True,
                 stdin=subprocess.DEVNULL,
                 timeout=15,
+                **proc.no_window(),
             )
             if r.returncode == 0:
                 return
@@ -131,6 +132,7 @@ def _git_blob(repo: Path, ref: str, rel_path: str) -> bytes | None:
         stdin=subprocess.DEVNULL,
         env=env,
         timeout=30,
+        **proc.no_window(),
     )
     return r.stdout if r.returncode == 0 else None
 

@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable
 
-from connect_room import config
+from connect_room import config, proc
 
 from . import manager_cost
 
@@ -43,7 +43,7 @@ class GitReader:
     def _run(self, *args: str) -> str | None:
         try:
             r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(self.repo), *args], capture_output=True,
-                               timeout=self.timeout, stdin=subprocess.DEVNULL)
+                               timeout=self.timeout, stdin=subprocess.DEVNULL, **proc.no_window())
         except (OSError, subprocess.TimeoutExpired):
             return None
         return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else None

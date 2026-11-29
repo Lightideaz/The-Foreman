@@ -1,4 +1,5 @@
 """Phase 1: store, process liveness, lock, config, task front matter, agent helpers, simple commands."""
+import ast
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # Safe directory for git repositories created in temp directories on Windows
 os.environ["GIT_CONFIG_COUNT"] = "1"
@@ -100,6 +102,84 @@ class ProcTests(unittest.TestCase):
             self.assertFalse(proc.is_alive(grandchild))
         finally:
             parent.kill()
+
+    def test_no_window_and_detached_helpers(self):
+        with mock.patch.object(proc, "IS_WINDOWS", False):
+            self.assertEqual(proc.no_window(), {})
+            self.assertEqual(proc.detached(), {"start_new_session": True})
+            self.assertEqual(proc.popen_kwargs(), {"start_new_session": True})
+        if os.name == "nt":
+            self.assertEqual(proc.no_window(), {"creationflags": subprocess.CREATE_NO_WINDOW})
+            self.assertEqual(
+                proc.detached(),
+                {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW},
+            )
+            self.assertEqual(
+                proc.popen_kwargs(),
+                {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW},
+            )
+            self.assertEqual(proc.detached()["creationflags"] & subprocess.DETACHED_PROCESS, 0)
+
+    def test_all_subprocess_calls_hide_console_window(self):
+        helper_names = {"no_window", "detached", "popen_kwargs"}
+        target_funcs = {"run", "Popen", "check_output"}
+        missing = []
+        checked_calls = 0
+
+        for pkg in ("connect_room", "foreman_ui"):
+            for path in sorted((TOOL_HOME / pkg).glob("*.py")):
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                subproc_mods = set()
+                direct_funcs = set()
+                direct_helpers = set()
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            if alias.name == "subprocess":
+                                subproc_mods.add(alias.asname or alias.name)
+                    elif isinstance(node, ast.ImportFrom):
+                        if node.module == "subprocess":
+                            for alias in node.names:
+                                if alias.name in target_funcs:
+                                    direct_funcs.add(alias.asname or alias.name)
+                        elif node.module in ("connect_room.proc", "proc"):
+                            for alias in node.names:
+                                if alias.name in helper_names:
+                                    direct_helpers.add(alias.asname or alias.name)
+
+                is_proc_mod = pkg == "connect_room" and path.name == "proc.py"
+                for node in ast.walk(tree):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    f = node.func
+                    is_target = (
+                        (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
+                         and f.value.id in subproc_mods and f.attr in target_funcs)
+                        or (isinstance(f, ast.Name) and f.id in direct_funcs)
+                    )
+                    if not is_target:
+                        continue
+                    checked_calls += 1
+                    ok = False
+                    for kw in node.keywords:
+                        if kw.arg == "creationflags":
+                            ok = True
+                            break
+                        if kw.arg is None and isinstance(kw.value, ast.Call):
+                            hf = kw.value.func
+                            if (isinstance(hf, ast.Attribute) and isinstance(hf.value, ast.Name)
+                                    and hf.value.id == "proc" and hf.attr in helper_names):
+                                ok = True
+                                break
+                            if (is_proc_mod or direct_helpers) and isinstance(hf, ast.Name) and (
+                                    hf.id in helper_names or hf.id in direct_helpers):
+                                ok = True
+                                break
+                    if not ok:
+                        missing.append(f"{pkg}/{path.name}:{node.lineno}")
+
+        self.assertGreaterEqual(checked_calls, 10)
+        self.assertEqual(missing, [], f"subprocess calls missing no-window flags: {missing}")
 
     def test_package_never_uses_forbidden_calls(self):
         forbidden = ["os.kill", "dangerously-skip-permissions", "--no-verify", "--privileged", "docker.sock",

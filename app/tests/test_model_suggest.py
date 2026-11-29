@@ -15,7 +15,7 @@ from unittest import mock
 
 from helpers import TOOL_HOME, make_repo, make_room  # noqa: F401 - puts app/ on sys.path
 
-from connect_room import config, lock
+from connect_room import config, lock, proc
 from foreman_ui import commands, model_suggest, server, settings_store
 
 
@@ -319,8 +319,7 @@ class DispatchApiTests(unittest.TestCase):
         self.assertEqual(kwargs.get("stderr"), subprocess.STDOUT)
         self.assertEqual(kwargs.get("stdin"), subprocess.DEVNULL)
         if os.name == "nt":
-            expected_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
-            self.assertEqual(kwargs.get("creationflags"), expected_flags)
+            self.assertEqual(kwargs.get("creationflags"), proc.detached()["creationflags"])
 
         # Commands._base("dispatch") must remain rejected for synchronous runner
         with self.assertRaises(commands.InvalidInput):

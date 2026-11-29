@@ -268,10 +268,9 @@ def inside(child: Path, parent: Path) -> bool:
 
 
 def _git(repo: Path, *args: str) -> str | None:
-    kwargs: dict = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "safe.directory=*", "-C", str(repo), *args],
-                           capture_output=True, timeout=30, stdin=subprocess.DEVNULL, **kwargs)
+                           capture_output=True, timeout=30, stdin=subprocess.DEVNULL, **proc.no_window())
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else None

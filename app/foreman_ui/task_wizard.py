@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import math
-import os
 import re
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from connect_room import config
+from connect_room import config, proc
 from connect_room.errors import ConfigError
 
 from .commands import InvalidInput
@@ -308,7 +307,6 @@ def list_tracked_files(repo: Path, timeout: float = 30) -> tuple[list[str], str]
     """Return sorted relative POSIX paths of tracked files in `repo` via `git ls-files`."""
     if not repo.is_dir():
         return [], f"repository folder not found: {repo}"
-    kwargs: dict[str, Any] = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     argv = [
         "git",
         "-c", "core.fsmonitor=false",
@@ -323,7 +321,7 @@ def list_tracked_files(repo: Path, timeout: float = 30) -> tuple[list[str], str]
             capture_output=True,
             timeout=timeout,
             stdin=subprocess.DEVNULL,
-            **kwargs,
+            **proc.no_window(),
         )
     except subprocess.TimeoutExpired:
         return [], "git ls-files timed out"

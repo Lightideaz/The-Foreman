@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import reqmap, tools
+from . import proc, reqmap, tools
 from .errors import ConfigError
 
 STREAM_FORMAT = "stream-json"
@@ -189,7 +189,7 @@ def agent_env(base: dict[str, str], scrub: list[str], passthrough: list[str]) ->
 def agent_version(agent_cfg: dict, timeout: float = 60) -> str:
     try:
         r = subprocess.run([agent_cfg["command"], *agent_cfg["args_prefix"], "--version"],
-                           capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+                           capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, **proc.no_window())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ConfigError(f"agent command failed to report its version: {exc}") from None
     text = r.stdout.decode("utf-8", "replace").strip()

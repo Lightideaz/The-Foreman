@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import store
+from . import proc, store
 from .errors import NotFound, Refused, RoomError, UsageError
 from .state import TASK_ID, Room
 
@@ -175,11 +175,6 @@ def _console_python(executable: str = sys.executable) -> str:
 
 
 def _start_detached(argv: list[str], log_path: Path) -> int:
-    kwargs: dict[str, Any] = {}
-    if os.name == "nt":
-        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
-    else:
-        kwargs["start_new_session"] = True
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "ab") as log_fh:
@@ -191,7 +186,7 @@ def _start_detached(argv: list[str], log_path: Path) -> int:
             cwd=str(store.TOOL_HOME),
             env=env,
             close_fds=True,
-            **kwargs,
+            **proc.detached(),
         )
     return p.pid
 

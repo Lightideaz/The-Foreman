@@ -70,20 +70,35 @@ def is_alive(pid: int | None, image: str | None = None) -> bool:
     return True
 
 
+def no_window() -> dict:
+    """Return creationflags to hide console windows on Windows, or {} elsewhere."""
+    if IS_WINDOWS:
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
+
+
+def detached() -> dict:
+    """Start detached background processes with a hidden console inherited by their children."""
+    if IS_WINDOWS:
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+    return {"start_new_session": True}
+
+
 def kill_tree(pid: int | None) -> bool:
     if not pid or pid <= 0:
         return False
     if IS_WINDOWS:
-        r = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=60)
+        r = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=60,
+                           **no_window())
     else:
-        r = subprocess.run(["kill", "-9", f"-{pid}"], capture_output=True, timeout=60)
+        r = subprocess.run(["kill", "-9", f"-{pid}"], capture_output=True, timeout=60, **no_window())
     return r.returncode == 0
 
 
 def popen_kwargs() -> dict:
     """Start children in their own process group so a tree kill reaches everything they spawn."""
     if IS_WINDOWS:
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | no_window()["creationflags"]}
     return {"start_new_session": True}
 
 
@@ -105,7 +120,8 @@ def running_image_names(names: tuple[str, ...]) -> list[str]:
     if not IS_WINDOWS:
         return []
     try:
-        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, timeout=30).stdout
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, timeout=30,
+                             **no_window()).stdout
     except (OSError, subprocess.TimeoutExpired):
         return []
     text = out.decode("utf-8", errors="replace")

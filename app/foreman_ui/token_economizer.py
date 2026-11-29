@@ -15,6 +15,8 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
+from connect_room import proc
+
 URL = "https://github.com/microsoft/TokenEconomizer"
 HOME_ENV = "TOKENECONOMIZER_HOME"
 STATUS_TIMEOUT = 30
@@ -31,10 +33,9 @@ def state_dir() -> Path:
 
 def run_quiet(argv: list[str], timeout: float) -> str | None:
     """stdout of a successful run, else None. No console window on Windows; stdin closed."""
-    kwargs: dict = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         r = subprocess.run(argv, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                           env=dict(os.environ, PYTHONUTF8="1"), **kwargs)
+                           env=dict(os.environ, PYTHONUTF8="1"), **proc.no_window())
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None

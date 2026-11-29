@@ -16,6 +16,7 @@ from unittest import mock
 
 from helpers import TOOL_HOME, make_room  # noqa: F401 - puts app/ on sys.path
 
+from connect_room import proc
 from foreman_ui import notify, server, settings_store, usage_meter
 
 
@@ -56,7 +57,7 @@ class NotifyTests(unittest.TestCase):
             # Check subprocess flags on Windows
             if os.name == "nt":
                 kwargs = mock_run.call_args[1]
-                self.assertEqual(kwargs.get("creationflags"), subprocess.CREATE_NO_WINDOW)
+                self.assertEqual(kwargs.get("creationflags"), proc.no_window()["creationflags"])
 
     def test_toast_noop_off_windows(self):
         for non_win in ("linux", "darwin", "freebsd", "java"):
