@@ -20,7 +20,7 @@ TOOL_HOME = Path(__file__).resolve().parent.parent
 ROOM_PY = TOOL_HOME / "room.py"
 DEFAULT_ROOMS_DIR = TOOL_HOME.parent / "rooms"
 
-ALLOWED = frozenset({"check", "list", "status", "show", "doctor", "init", "new", "pause", "unpause", "stop",
+ALLOWED = frozenset({"check", "list", "status", "show", "receipt", "doctor", "init", "new", "pause", "unpause", "stop",
                      "verify", "accept", "rework", "reject", "queue"})
 ROOM_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 TASK_ID = re.compile(r"^T-\d{4,}$")
@@ -136,6 +136,9 @@ class Commands:
 
     def show(self, name: str, tid: str) -> list[str]:
         return self._room(name, "show") + [task_id(tid), "--json"]
+
+    def receipt(self, name: str, tid: str) -> list[str]:
+        return self._room(name, "receipt") + [task_id(tid)]
 
     def doctor(self, name: str) -> list[str]:
         return self._room(name, "doctor") + ["--json"]

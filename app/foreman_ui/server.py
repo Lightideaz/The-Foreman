@@ -956,9 +956,22 @@ class Handler(BaseHTTPRequestHandler):
         room_dir = self._project_dir_checked(name)
         tid, _, _ = self._task_dir_checked(room_dir, raw_tid)
         try:
-            return review_view.review_data(room_dir, tid)
+            data = review_view.review_data(room_dir, tid)
         except RoomError as exc:
             raise InvalidInput(str(exc)) from None
+        code, out, _ = run(self.server.commands.receipt(room_dir.name, tid))
+        data["receipt_md"] = out if code == 0 else ""
+        return data
+
+    def api_review_receipt(self, query: dict, body: dict) -> dict:
+        name = (query.get("project") or [""])[0]
+        raw_tid = (query.get("task") or [""])[0]
+        room_dir = self._project_dir_checked(name)
+        tid, _, _ = self._task_dir_checked(room_dir, raw_tid)
+        code, out, err = run(self.server.commands.receipt(room_dir.name, tid))
+        if code != 0:
+            raise InvalidInput(err.strip() or out.strip() or f"receipt failed (exit {code})")
+        return {"project": room_dir.name, "task": tid, "receipt_md": out}
 
     def api_review_verify(self, query: dict, body: dict) -> dict:
         name = body.get("project") if "project" in body else body.get("room", "")
@@ -1176,6 +1189,7 @@ ROUTES = {
     ("GET", "/api/project-settings"): Handler.api_project_settings_get,
     ("PUT", "/api/project-settings"): Handler.api_project_settings_put,
     ("GET", "/api/review"): Handler.api_review,
+    ("GET", "/api/review/receipt"): Handler.api_review_receipt,
     ("POST", "/api/review/verify"): Handler.api_review_verify,
     ("POST", "/api/review/accept"): Handler.api_review_accept,
     ("POST", "/api/review/rework"): Handler.api_review_rework,

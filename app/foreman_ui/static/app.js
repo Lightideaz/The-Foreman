@@ -2991,6 +2991,7 @@ async function loadReview() {
     $("rv-title").textContent = t("rv.eyebrow");
     $("rv-sub").textContent = "";
     $("rv-status-chip").replaceChildren();
+    if ($("rv-receipt-btn")) $("rv-receipt-btn").hidden = true;
     $("rv-back-room").href = "#rooms";
     $("rv-content").hidden = true;
     $("rv-empty").hidden = false;
@@ -3001,6 +3002,7 @@ async function loadReview() {
   state.reviewTask = task;
   $("rv-back-room").href = roomHref(project);
   $("rv-title").textContent = `${project} • ${task}`;
+  if ($("rv-receipt-btn")) $("rv-receipt-btn").hidden = true;
   $("rv-empty").hidden = false;
   $("rv-content").hidden = true;
   $("rv-empty-text").textContent = t("rv.loading");
@@ -3014,6 +3016,7 @@ async function loadReview() {
   } catch (err) {
     if (state.view !== "review") return;
     state.review = null;
+    if ($("rv-receipt-btn")) $("rv-receipt-btn").hidden = true;
     $("rv-empty").hidden = false;
     $("rv-content").hidden = true;
     $("rv-empty-text").textContent = err.message;
@@ -3199,6 +3202,11 @@ function renderReview() {
   const statusTone = r.status === "ACCEPTED" ? "good" : r.status === "REJECTED" ? "crit"
     : r.status === "AWAITING_REVIEW" ? "warn" : "neutral";
   $("rv-status-chip").replaceChildren(chip(taskStatus(r.status || ""), statusTone));
+  const receiptBtn = $("rv-receipt-btn");
+  if (receiptBtn) {
+    receiptBtn.hidden = false;
+    receiptBtn.disabled = !r.receipt_md;
+  }
 
   const metaChips = [chip(t("rv.round_meta", { round: r.round || 0 }), "neutral")];
   if (r.verdict) {
@@ -3298,6 +3306,41 @@ async function reviewReject() {
   );
   if (reason === null) return;
   await runReviewAction("reject", "/api/review/reject", { project: r.project, task: r.task, reason });
+}
+
+async function copyReviewReceipt() {
+  const r = state.review;
+  const text = (r && r.receipt_md) || "";
+  if (!text) return;
+  const showFallback = () => {
+    const box = el("textarea", {
+      class: "input mono ltr ps-textarea rv-receipt-box",
+      readonly: true,
+      rows: 14,
+      "aria-label": t("rv.btn_receipt"),
+    });
+    box.value = text;
+    box.addEventListener("focus", () => box.select());
+    box.addEventListener("click", () => box.select());
+    openPanel(t("rv.btn_receipt"), [
+      el("p", { class: "muted small", text: t("rv.receipt_copy_hint") }),
+      box,
+    ]);
+    requestAnimationFrame(() => {
+      box.focus();
+      box.select();
+    });
+  };
+  if (!navigator.clipboard || !navigator.clipboard.writeText) {
+    showFallback();
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t("rv.receipt_copied"), 3500);
+  } catch {
+    showFallback();
+  }
 }
 
 /* ------------------------------------------------------------------ settings & updates */
@@ -3858,6 +3901,7 @@ const ACTIONS = {
   "rv-accept": () => reviewAccept(),
   "rv-rework": () => reviewRework(),
   "rv-reject": () => reviewReject(),
+  "rv-receipt": () => copyReviewReceipt(),
   browse,
   detect,
   "to-step-1": () => showStep(1),

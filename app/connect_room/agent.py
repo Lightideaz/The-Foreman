@@ -108,13 +108,98 @@ SANDBOX_COMMANDS_TEXT = [
     "  - If a command fails because of the sandbox (for example EPERM), do not retry it outside;",
     "    report it as not_run with the error and carry on.",
 ]
+MAX_CONTEXT_CHARS = 8000
+
+
+def _norm_rel_path(raw: str) -> str:
+    p = raw.strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p
+
+
+def read_context_files(repo: Path, paths: list[str] | None) -> list[tuple[str, str]]:
+    """Read existing repo-relative project instruction files; missing or unsafe paths are skipped silently."""
+    if not paths or not repo.is_dir():
+        return []
+    repo_root = repo.resolve()
+    items: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for raw in paths:
+        if not isinstance(raw, str):
+            continue
+        stripped = raw.strip()
+        rel = _norm_rel_path(stripped)
+        if not rel or rel in seen or re.match(r"^([A-Za-z]:|[\\/])", stripped) or ".." in re.split(r"[\\/]", stripped):
+            continue
+        seen.add(rel)
+        try:
+            candidate = (repo_root / rel).resolve()
+            candidate.relative_to(repo_root)
+        except (OSError, ValueError):
+            continue
+        if not candidate.is_file():
+            continue
+        try:
+            text = (candidate.read_bytes().decode("utf-8", "replace")
+                    .replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff").strip())
+        except OSError:
+            continue
+        if text:
+            items.append((rel, text))
+    return items
+
+
+def format_context_files(items: list[tuple[str, str]] | dict[str, str] | None,
+                         max_chars: int = MAX_CONTEXT_CHARS) -> str:
+    """Render project instruction files under '## Project instructions (<file>)', capped at max_chars."""
+    if not items:
+        return ""
+    pairs = list(items.items()) if isinstance(items, dict) else list(items)
+    clean: list[tuple[str, str]] = []
+    for path, content in pairs:
+        if not isinstance(path, str) or not isinstance(content, str):
+            continue
+        rel = _norm_rel_path(path)
+        body = content.lstrip("\ufeff").strip()
+        if rel and body:
+            clean.append((rel, body))
+    if not clean or max_chars <= 0:
+        return ""
+    note = f"[trimmed: project instructions capped at {max_chars} chars]"
+    sections: list[str] = []
+    used = 0
+    for path, body in clean:
+        header = f"## Project instructions ({path})\n\n"
+        sep = "\n\n" if sections else ""
+        remaining = max_chars - used - len(sep)
+        full = header + body
+        if len(full) <= remaining:
+            sections.append(full)
+            used += len(sep) + len(full)
+            continue
+        avail_for_body = remaining - len(header) - 2 - len(note)
+        if avail_for_body > 0:
+            sections.append(header + body[:avail_for_body].rstrip() + "\n\n" + note)
+        elif sections:
+            extra = "\n\n" + note
+            last = sections[-1]
+            if used + len(extra) > max_chars:
+                cut = (used + len(extra)) - max_chars
+                last = last[:-cut].rstrip() if cut < len(last) else ""
+            sections[-1] = (last + extra) if last else note[:max_chars]
+        else:
+            sections.append((header + note)[:max_chars])
+        break
+    return "\n\n".join(sections)
 
 
 def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict, body: str,
                  verify_cmds: list[str], allow_rules: list[str], feedback: str | None = None,
                  previous: str | None = None, model: str = "sandbox", fan_out: bool = False,
                  continuation: dict | None = None, lessons: list[str] | None = None,
-                 requirement_ids: list[str] | None = None, denied_tools: list[str] | None = None) -> str:
+                 requirement_ids: list[str] | None = None, denied_tools: list[str] | None = None,
+                 context_files: list[tuple[str, str]] | dict[str, str] | None = None) -> str:
     allowed = meta.get("allowed_paths") or []
     lines = [
         "## Task metadata",
@@ -149,6 +234,10 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
     if lessons:  # also on a continuation: a lesson may have been added since the round started
         parts.append("## Known pitfalls in this project (from earlier tasks; avoid them)\n\n"
                      + "\n".join(f"- {x}" for x in lessons))
+    if context_files and not continuation:
+        ctx_block = format_context_files(context_files)
+        if ctx_block:
+            parts.append(ctx_block)
     if previous:
         parts.append("## Previous round (facts recorded by The Foreman)\n\n" + previous.strip())
     if feedback:

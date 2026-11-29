@@ -83,13 +83,15 @@ def _prepare(room: Room, tid: str) -> dict:
             raise Refused(f"write the feedback in {fb} before dispatching round {n}")
         previous = _previous_summary(room, tid, n - 1)
     known_pitfalls = lessons.read(room.dir)
+    context_files = agent.read_context_files(repo, cfg["agent"]["context_files"])
     req_ids = reqmap.requirement_ids(body)
     continuation = task.get("continuation") if (task.get("continuation") or {}).get("round") == n else None
     prompt = agent.build_prompt(store.read_text(PREAMBLE_PATH), tid, n, branch, meta, body, verify_cmds,
                                 settings["permissions"]["allow"], feedback, previous, model,
                                 fan_out=cfg["agent"]["fan_out"], continuation=continuation,
                                 lessons=known_pitfalls, requirement_ids=req_ids,
-                                denied_tools=cfg["agent"]["denied_tools"])
+                                denied_tools=cfg["agent"]["denied_tools"],
+                                context_files=context_files)
     limit = cfg["agent"]["max_prompt_chars"]
     if len(prompt) > limit:
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "

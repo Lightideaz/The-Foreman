@@ -849,6 +849,7 @@ table.tasks td.num { text-align: end; font-variant-numeric: tabular-nums; white-
 .rv-line.rv-meta { color: var(--muted); font-style: italic; }
 .rv-diff-empty { padding: 16px; }
 .rv-actions { gap: 8px; }
+.rv-receipt-box { width: 100%; min-height: 260px; font-size: 12px; }
 
 @media (max-width: 900px) {
   .rv-split { grid-template-columns: 1fr; }

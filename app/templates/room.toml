@@ -30,6 +30,8 @@ denied_tools     = ["*browser*", "run_workflow", "*subagent*", "schedule", "mana
                     "generate_image", "search_marketplace", "search_web"]
                                       # tools this room never needs; agy cannot remove them (F28), so the
                                       # prompt names them and any use is a warning
+context_files    = ["AGENTS.md", "GEMINI.md"]
+                                      # repo-relative instruction files added to the prompt (8000 chars max)
 
 [verify]
 default_commands = []                 # e.g. ["npm test"] or [".\gradlew.bat test"]

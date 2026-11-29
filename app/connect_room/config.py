@@ -26,6 +26,7 @@ DEFAULT_ENV_SCRUB = ["*TOKEN*", "*SECRET*", "*PASSWORD*", "*API_KEY*", "*ACCESS_
                      "GH_*", "ANTHROPIC_*", "OPENAI_*", "AWS_*", "AZURE_*", "NPM_TOKEN"]
 DEFAULT_DENIED_TOOLS = ["*browser*", "run_workflow", "*subagent*", "schedule", "manage_inbox", "send_message",
                         "generate_image", "search_marketplace", "search_web"]
+DEFAULT_CONTEXT_FILES = ["AGENTS.md", "GEMINI.md"]
 DEFAULT_SENSITIVE = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*.ppk", "*.keystore",
                      "*.jks", "id_rsa*", "id_ed25519*", "credentials.json"]
 
@@ -54,6 +55,7 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "slash_commands": (bool, False),
         "fan_out": (bool, False),
         "denied_tools": (list, DEFAULT_DENIED_TOOLS),
+        "context_files": (list, DEFAULT_CONTEXT_FILES),
     },
     "verify": {
         "default_commands": (list, []),
@@ -180,6 +182,12 @@ def _check_values(cfg: dict, where: str) -> None:
     clash = tools.essential_conflicts(cfg["agent"]["denied_tools"])
     if clash:
         raise ConfigError(f"{where}: agent.denied_tools would deny tools the executor needs: {', '.join(clash)}")
+    for item in cfg["agent"]["context_files"]:
+        raw_item = item.strip()
+        norm = _norm_path(raw_item)
+        parts = re.split(r"[\\/]", raw_item)
+        if not norm or re.match(r"^([A-Za-z]:|[\\/])", raw_item) or ".." in parts:
+            raise ConfigError(f"{where}: agent.context_files entries must be repo-relative paths without '..'")
     if cfg["verify"]["rerun_failed"] < 0 or cfg["verify"]["rerun_failed"] > 3:
         raise ConfigError(f"{where}: verify.rerun_failed must be between 0 and 3")
     for item in cfg["policy"]["shadow"]:

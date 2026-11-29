@@ -12,7 +12,7 @@ import traceback
 import urllib.parse
 from pathlib import Path
 
-from . import __version__, agent, config, container, dispatch, gitops, lessons, lifecycle, lock, proc, queue, render, store
+from . import __version__, agent, config, container, dispatch, gitops, lessons, lifecycle, lock, proc, queue, receipt, render, store
 from .errors import RoomError, UsageError, Refused
 from .state import Room, new_room_state, resolve_room_dir
 
@@ -57,6 +57,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--round", type=int)
     s.add_argument("--diff", action="store_true", help="append the task's diff stat")
     s.add_argument("--json", action="store_true", help="round evidence and report as JSON")
+    s = sub.add_parser("receipt", help="print a Markdown PR receipt for a task")
+    s.add_argument("task")
     s = sub.add_parser("verify", help="re-run the verify commands on the current tree")
     s.add_argument("task")
     s = sub.add_parser("rework", help="open the next round and its feedback.md")
@@ -751,6 +753,7 @@ def _queue(room: Room, args: argparse.Namespace) -> list[str]:
 COMMANDS = {
     "status": cmd_status,
     "show": cmd_show,
+    "receipt": lambda room, a: receipt.build(room, a.task).rstrip("\n").splitlines(),
     "new": _new,
     "dispatch": lambda room, a: dispatch.dispatch(room, a.task),
     "verify": lambda room, a: lifecycle.manual_verify(room, a.task),
