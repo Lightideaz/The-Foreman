@@ -57,6 +57,7 @@ PROJECT_SETTING_KEYS = (
     "verify.review_pass",
     "policy.shadow",
     "policy.protected_paths",
+    "policy.auto_accept",
 )
 
 
@@ -111,7 +112,27 @@ def _validate_project_settings(raw: object) -> dict[str, object]:
             out[key] = cleaned
         elif key == "policy.protected_paths":
             out[key] = repo_paths(val)
+        elif key == "policy.auto_accept":
+            if not isinstance(val, bool):
+                raise InvalidInput("policy.auto_accept must be true or false")
+            out[key] = val
     return out
+
+
+def _read_json_dict(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _task_accepted_by(room_dir: Path, tid: str) -> str | None:
+    if not isinstance(tid, str) or not tid:
+        return None
+    data = _read_json_dict(room_dir / "tasks" / tid / "task-state.json")
+    ab = data.get("accepted_by") if data else None
+    return ab if isinstance(ab, str) and ab else None
 
 
 def load_prefs(path: Path | None = None) -> dict:
@@ -602,13 +623,39 @@ class Handler(BaseHTTPRequestHandler):
     def api_rooms(self, query: dict, body: dict) -> dict:
         res = self._room_json(self.server.commands.list())
         if isinstance(res["data"], list):
+            for row in res["data"]:
+                if not isinstance(row, dict) or row.get("error") or not row.get("name"):
+                    continue
+                try:
+                    room_dir = self.server.commands.room_dir(str(row["name"]))
+                except InvalidInput:
+                    continue
+                latest = row.get("latest")
+                if isinstance(latest, dict) and latest.get("task"):
+                    ab = _task_accepted_by(room_dir, str(latest["task"]))
+                    if ab:
+                        latest["accepted_by"] = ab
+                for ev in row.get("recent") or []:
+                    if isinstance(ev, dict) and ev.get("event") == "task_accepted" and ev.get("task"):
+                        ab = _task_accepted_by(room_dir, str(ev["task"]))
+                        if ab:
+                            ev["accepted_by"] = ab
             self.server.refresh_checks_soon()
             res["attention"] = attention.collect(res["data"], self.server.checks)
         return res
 
     def api_show(self, query: dict, body: dict) -> dict:
         room, tid = (query.get("room") or [""])[0], (query.get("task") or [""])[0]
-        return self._room_json(self.server.commands.show(room, tid))
+        res = self._room_json(self.server.commands.show(room, tid))
+        if isinstance(res.get("data"), dict) and res["data"].get("task"):
+            try:
+                room_dir = self.server.commands.room_dir(room)
+            except InvalidInput:
+                return res
+            ab = _task_accepted_by(room_dir, str(res["data"]["task"]))
+            if ab:
+                res["data"]["accepted_by"] = ab
+        return res
 
     def api_doctor(self, query: dict, body: dict) -> dict:
         return self._room_json(self.server.commands.doctor(str(body.get("room", ""))))
@@ -702,6 +749,16 @@ class Handler(BaseHTTPRequestHandler):
             raise InvalidInput("project not found")
         try:
             report = reports.build_report(room_dir, (query.get("range") or ["all"])[0])
+            for t in report.get("tasks") or []:
+                if isinstance(t, dict) and t.get("id"):
+                    ab = _task_accepted_by(room_dir, str(t["id"]))
+                    if ab:
+                        t["accepted_by"] = ab
+            if isinstance(report.get("counts"), dict):
+                report["counts"]["auto_accepted"] = sum(
+                    1 for t in (report.get("tasks") or [])
+                    if isinstance(t, dict) and t.get("accepted_by") == "autoaccept"
+                )
             prefs = load_prefs()
             report["baseline"] = prefs["baselines"].get(room_dir.name)
             report["start"] = prefs["starts"].get(room_dir.name)
@@ -970,6 +1027,13 @@ class Handler(BaseHTTPRequestHandler):
             raise InvalidInput(str(exc)) from None
         code, out, _ = run(self.server.commands.receipt(room_dir.name, tid))
         data["receipt_md"] = out if code == 0 else ""
+        ab = _task_accepted_by(room_dir, tid)
+        if ab:
+            data["accepted_by"] = ab
+        if data.get("round"):
+            r_data = _read_json_dict(room_dir / "tasks" / tid / "rounds" / str(data["round"]) / "run.json")
+            if r_data and isinstance(r_data.get("auto_accept"), dict):
+                data["auto_accept"] = r_data["auto_accept"]
         return data
 
     def api_review_receipt(self, query: dict, body: dict) -> dict:

@@ -54,6 +54,9 @@ sensitive_patterns   = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*
 sensitive_exceptions = [".env.example"]
 shadow               = []             # mechanisms running in shadow mode (compute and record, but not act):
                                       # "inner_loop", "lessons_auto", "review_pass"
+auto_accept          = false          # RISK: true automatically squash-merges clean rounds (READY_FOR_REVIEW,
+                                      # zero warnings/guards/canary/red-check, room verify PASSED) into base_branch
+                                      # without your review; you are responsible for what gets merged
 
 [container]                           # used only when verify.inner_loop > 0 (DESIGN.md section 15)
 engine      = "docker"

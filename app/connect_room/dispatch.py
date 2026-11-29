@@ -10,8 +10,8 @@ import time
 import traceback
 from pathlib import Path
 
-from . import (__version__, agent, canary, gitops, guards, history, innerloop, lessons, lifecycle, proc, render,
-               reqmap, review, rounds, selfreview, store, tools, verify)
+from . import (__version__, agent, autoaccept, canary, gitops, guards, history, innerloop, lessons, lifecycle, proc,
+               render, reqmap, review, rounds, selfreview, store, tools, verify)
 from .errors import ConfigError, Refused
 from .state import Room, transition
 
@@ -22,7 +22,8 @@ PREAMBLE_PATH = store.TOOL_HOME / "prompts" / "gemini-preamble.md"
 def dispatch(room: Room, tid: str) -> list[str]:
     with lifecycle.locked(room, f"dispatch {tid}"):
         ctx = _prepare(room, tid)
-        return _run_round(room, ctx)
+        lines = _run_round(room, ctx)
+    return lines + autoaccept.after_round(room, tid, ctx["n"])
 
 
 def _prepare(room: Room, tid: str) -> dict:

@@ -38,6 +38,7 @@ const state = {
   psRoom: null,
   projectSettings: null,
   psSaved: false,
+  psAutoAcceptConfirmed: false,
   live: null,
   liveTimer: null,
   liveTick: null,
@@ -549,7 +550,12 @@ function roomDetails(row) {
     }
   } else if (latest) {
     const parts = [`${latest.task}${latest.title ? ` • ${latest.title}` : ""}`, taskStatus(latest.status), ago(latest.updated_at)];
-    nodes.push(el("div", { class: "note", text: t("room.last_task", { task: parts.filter(Boolean).join(" • ") }) }));
+    const note = el("div", { class: "note row-inline" },
+      el("span", { text: t("room.last_task", { task: parts.filter(Boolean).join(" • ") }) }));
+    if (latest.status === "ACCEPTED" && latest.accepted_by === "autoaccept") {
+      note.append(chip(t("badge.autoaccept"), "info"));
+    }
+    nodes.push(note);
   } else {
     nodes.push(el("div", { class: "note", text: t("room.no_tasks") }));
   }
@@ -703,7 +709,8 @@ function renderActivityInto(items, target, withRoom) {
     const meta = [withRoom ? e.room : null, ago(e.ts), e.reason].filter(Boolean).join(" · ");
     return el("div", { class: "act" }, tile(iconName),
       el("div", { class: "act-body" }, el("div", { class: "act-title", text: eventTitle(e) }), el("div", { class: "act-meta", text: meta })),
-      badge ? chip(t(badge[0]), badge[1]) : null);
+      badge ? chip(t(badge[0]), badge[1]) : null,
+      e.event === "task_accepted" && e.accepted_by === "autoaccept" ? chip(t("badge.autoaccept"), "info") : null);
   }));
 }
 
@@ -1793,8 +1800,15 @@ function renderTaskTable(r) {
       state.rpSort = { key: k, dir: k === key ? -dir : 1 };
       renderTaskTable(r);
     } }))));
-  const outcome = (s) => (s === "ACCEPTED" ? chip(taskStatus(s), "good") : s === "REJECTED" ? chip(taskStatus(s), "crit")
-    : chip(taskStatus(s), "warn"));
+  const outcome = (task) => {
+    const s = task.status;
+    const mainChip = s === "ACCEPTED" ? chip(taskStatus(s), "good") : s === "REJECTED" ? chip(taskStatus(s), "crit")
+      : chip(taskStatus(s), "warn");
+    if (s === "ACCEPTED" && task.accepted_by === "autoaccept") {
+      return el("span", { class: "wchips" }, mainChip, chip(t("badge.autoaccept"), "info"));
+    }
+    return mainChip;
+  };
   const body = rows.map((task) => {
     const open = () => task.report_round && openReport({ room: r.room, task: task.id });
     const warn = el("span", { class: "wchips" }, task.warnings.map((w) => chip(w.replace(/_/g, " ").toLowerCase(), "warn")),
@@ -1807,7 +1821,7 @@ function renderTaskTable(r) {
       el("td", { class: "num", text: task.duration_s ? `${minutes(task.duration_s)} ${t("rp.min")}` : "—" }),
       el("td", { class: "num ltr", title: mgrTooltip(task.manager_usage), text: fmtManagerTokens(task.manager_usage) }),
       el("td", { class: "num ltr", title: execTooltip(task.executor_usage), text: fmtExecutorTokens(task.executor_usage) }),
-      el("td", {}, warn), el("td", {}, outcome(task.status)), el("td", { class: "mono", text: task.accepted_commit || "—" }));
+      el("td", {}, warn), el("td", {}, outcome(task)), el("td", { class: "mono", text: task.accepted_commit || "—" }));
   });
   $("rp-tasks").replaceChildren(el("thead", {}, head),
     el("tbody", {}, body.length ? body : [el("tr", {}, el("td", { colspan: RP_COLUMNS.length, class: "muted", text: t("rp.empty_tasks") }))]));
@@ -2135,9 +2149,12 @@ function ask(title, text, okLabel, opts = {}) {
   return new Promise((resolve) => {
     const dialog = $("ask");
     const input = $("ask-reason");
+    const field = $("ask-field");
+    const confirmOnly = Boolean(opts.confirmOnly);
     $("ask-title").textContent = title;
     $("ask-text").textContent = text;
     $("ask-ok").textContent = okLabel;
+    if (field) field.hidden = confirmOnly;
     $("ask-label").textContent = t(opts.labelKey || "dlg.reason");
     $("ask-note").textContent = t(opts.noteKey || "dlg.reason_note");
     input.maxLength = opts.maxlength || 300;
@@ -2151,7 +2168,7 @@ function ask(title, text, okLabel, opts = {}) {
     };
     const onClose = () => done(null);
     ask.resolve = done;
-    ask.submit = () => {
+    ask.submit = confirmOnly ? () => done(true) : () => {
       const val = input.value.trim();
       if (opts.required && !val) {
         toast(t(opts.requiredKey || "rv.commit_required"), 4000);
@@ -2162,7 +2179,8 @@ function ask(title, text, okLabel, opts = {}) {
     };
     dialog.addEventListener("close", onClose);
     dialog.showModal();
-    input.focus();
+    if (confirmOnly) $("ask-ok").focus();
+    else input.focus();
   });
 }
 
@@ -2240,6 +2258,7 @@ async function openReport({ room, task }) {
     if (!d) throw new Error(res.error || "show failed");
     const facts = el("div", { class: "kv-list mono-values" },
       kv(t("dlg.k_status"), t("dlg.v_status", { status: taskStatus(d.status), n: d.round, total: d.rounds })),
+      d.status === "ACCEPTED" && d.accepted_by === "autoaccept" ? kv(t("dlg.k_accepted_by"), t("badge.autoaccept")) : null,
       kv(t("dlg.k_branch"), d.branch || "-"), kv(t("dlg.k_folder"), d.round_dir || "-"));
     const note = el("p", { class: "muted small", text: t("dlg.claims") });
     const report = d.report ? el("pre", { class: "report ltr", text: d.report })
@@ -3208,7 +3227,10 @@ function renderReview() {
 
   const statusTone = r.status === "ACCEPTED" ? "good" : r.status === "REJECTED" ? "crit"
     : r.status === "AWAITING_REVIEW" ? "warn" : "neutral";
-  $("rv-status-chip").replaceChildren(chip(taskStatus(r.status || ""), statusTone));
+  $("rv-status-chip").replaceChildren(
+    chip(taskStatus(r.status || ""), statusTone),
+    r.status === "ACCEPTED" && r.accepted_by === "autoaccept" ? chip(t("badge.autoaccept"), "info") : null,
+  );
   const receiptBtn = $("rv-receipt-btn");
   if (receiptBtn) {
     receiptBtn.hidden = false;
@@ -3759,6 +3781,9 @@ function renderProjectSettings() {
   $("ps-max-rounds").value = s["policy.max_rounds"] ?? 3;
   $("ps-inner-loop").value = s["verify.inner_loop"] ?? 0;
   $("ps-review-pass").checked = Boolean(s["verify.review_pass"]);
+  const autoAccept = Boolean(s["policy.auto_accept"]);
+  $("ps-auto-accept").checked = autoAccept;
+  state.psAutoAcceptConfirmed = autoAccept;
 
   const shadow = new Set(Array.isArray(s["policy.shadow"]) ? s["policy.shadow"] : []);
   for (const m of SHADOW_MODES) $(`ps-shadow-${m}`).checked = shadow.has(m);
@@ -3800,6 +3825,29 @@ async function loadProjectSettings(keepSaved = false) {
   renderProjectSettings();
 }
 
+async function onAutoAcceptToggle() {
+  const box = $("ps-auto-accept");
+  if (!box) return;
+  if (!box.checked) {
+    state.psAutoAcceptConfirmed = false;
+    clearPsSaved();
+    return;
+  }
+  const ok = await ask(
+    t("ps.auto_accept_confirm_title"),
+    t("ps.auto_accept_confirm_text"),
+    t("ps.auto_accept_confirm_ok"),
+    { confirmOnly: true },
+  );
+  if (ok === true) {
+    state.psAutoAcceptConfirmed = true;
+    clearPsSaved();
+  } else {
+    box.checked = false;
+    state.psAutoAcceptConfirmed = false;
+  }
+}
+
 async function saveProjectSettings() {
   const project = state.psRoom;
   if (!project) return;
@@ -3824,6 +3872,23 @@ async function saveProjectSettings() {
     $("ps-inner-loop").focus();
     return;
   }
+  const wantAutoAccept = $("ps-auto-accept").checked;
+  const wasAutoAccept = Boolean(
+    state.projectSettings && state.projectSettings.settings && state.projectSettings.settings["policy.auto_accept"],
+  );
+  if (wantAutoAccept && !wasAutoAccept && !state.psAutoAcceptConfirmed) {
+    const ok = await ask(
+      t("ps.auto_accept_confirm_title"),
+      t("ps.auto_accept_confirm_text"),
+      t("ps.auto_accept_confirm_ok"),
+      { confirmOnly: true },
+    );
+    if (ok !== true) {
+      $("ps-auto-accept").checked = false;
+      return;
+    }
+    state.psAutoAcceptConfirmed = true;
+  }
   const payload = {
     "agent.model": ($("ps-model") ? $("ps-model").value : "").trim(),
     "agent.fallback_model": ($("ps-fallback-model") ? $("ps-fallback-model").value : "").trim(),
@@ -3833,6 +3898,7 @@ async function saveProjectSettings() {
     "verify.room_run": $("ps-room-run").value,
     "verify.inner_loop": innerLoop,
     "verify.review_pass": $("ps-review-pass").checked,
+    "policy.auto_accept": wantAutoAccept,
     "policy.shadow": SHADOW_MODES.filter((m) => $(`ps-shadow-${m}`).checked),
     "policy.protected_paths": $("ps-protected-paths").value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
   };
@@ -4024,6 +4090,7 @@ for (const id of ["settings-mode-auto", "settings-mode-manual", "settings-check-
   $(id).addEventListener("input", markSettingsDirty);
 }
 $("ps-project").addEventListener("change", (event) => { state.psRoom = event.target.value; loadProjectSettings(); });
+$("ps-auto-accept").addEventListener("change", onAutoAcceptToggle);
 for (const id of ["ps-effort", "ps-room-run", "ps-timeout", "ps-max-rounds", "ps-inner-loop", "ps-review-pass",
                   "ps-shadow-inner_loop", "ps-shadow-lessons_auto", "ps-shadow-review_pass", "ps-protected-paths"]) {
   $(id).addEventListener("input", clearPsSaved);

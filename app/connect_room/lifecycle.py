@@ -193,7 +193,8 @@ def passing_verification(room: Room, task: dict, head: str) -> str | None:
     return None
 
 
-def accept(room: Room, tid: str, message: str, skip_gate_reason: str | None = None) -> list[str]:
+def accept(room: Room, tid: str, message: str, skip_gate_reason: str | None = None,
+           accepted_by: str | None = None, auto_accept_reasons: list[str] | None = None) -> list[str]:
     if not message.strip():
         raise UsageError("accept needs -m \"<commit message>\"")
     with locked(room, f"accept {tid}"):
@@ -235,12 +236,21 @@ def accept(room: Room, tid: str, message: str, skip_gate_reason: str | None = No
             gitops.switch(repo, base)
             commit, note = None, "no changes to merge"
         task["accepted_commit"] = commit
+        if accepted_by:
+            task["accepted_by"] = accepted_by
+        if auto_accept_reasons:
+            task["auto_accept_reasons"] = list(auto_accept_reasons)
         transition(task, "ACCEPTED", note)
         room.save_task(task)
         st = room.load_state()
         st["open_task"] = None
         room.save_state(st)
-        room.event("task_accepted", tid, task["rounds"], commit=commit)
+        event_data: dict = {"commit": commit}
+        if accepted_by:
+            event_data["accepted_by"] = accepted_by
+        if auto_accept_reasons:
+            event_data["reasons"] = list(auto_accept_reasons)
+        room.event("task_accepted", tid, task["rounds"], **event_data)
     lines.append(f"{tid} accepted: {note} on {base}; branch {branch} kept. Nothing was pushed.")
     lines += queue.auto_dispatch(room)
     return lines

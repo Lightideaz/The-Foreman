@@ -757,7 +757,7 @@ table.tasks td.num { text-align: end; font-variant-numeric: tabular-nums; white-
 .ps-form { display: flex; flex-direction: column; gap: 16px; }
 .ps-grid .input, .ps-grid select { width: 100%; }
 .ps-checks { display: flex; flex-wrap: wrap; gap: 12px 18px; padding: 6px 0; }
-.ps-review-pass { align-self: flex-start; }
+.ps-review-pass, .ps-auto-accept { align-self: flex-start; }
 
 .usage-banner { margin-bottom: 18px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 10px 16px; border: 1px solid color-mix(in srgb, currentColor 22%, transparent); }

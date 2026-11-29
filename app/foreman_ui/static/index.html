@@ -479,6 +479,14 @@
         <span data-t="ps.review_pass"></span>
       </label>
 
+      <div class="field ps-auto-accept-wrap">
+        <label class="tick ps-auto-accept">
+          <input type="checkbox" id="ps-auto-accept">
+          <span data-t="ps.auto_accept"></span>
+        </label>
+        <small class="muted" data-t="ps.auto_accept_hint"></small>
+      </div>
+
       <label class="field" for="ps-protected-paths">
         <span data-t="ps.protected_paths"></span>
         <textarea id="ps-protected-paths" class="input mono ltr ps-textarea" rows="4" spellcheck="false"></textarea>
@@ -946,7 +954,7 @@
   <div class="ask-form">
     <h2 id="ask-title"></h2>
     <p id="ask-text" class="muted small"></p>
-    <label class="field"><span><span id="ask-label" data-t="dlg.reason"></span> <span id="ask-note" class="muted small" data-t="dlg.reason_note"></span></span><input id="ask-reason" class="input" type="text" maxlength="500" autocomplete="off"></label>
+    <label class="field" id="ask-field"><span><span id="ask-label" data-t="dlg.reason"></span> <span id="ask-note" class="muted small" data-t="dlg.reason_note"></span></span><input id="ask-reason" class="input" type="text" maxlength="500" autocomplete="off"></label>
     <div class="wizard-nav"><button type="button" class="btn ghost" data-action="ask-cancel" data-t="dlg.cancel"></button><button type="button" class="btn primary" id="ask-ok" data-action="ask-ok" data-t="dlg.ok"></button></div>
   </div>
 </dialog>

@@ -88,6 +88,7 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "sensitive_patterns": (list, DEFAULT_SENSITIVE),
         "sensitive_exceptions": (list, [".env.example"]),
         "shadow": (list, []),
+        "auto_accept": (bool, False),
     },
 }
 
@@ -100,6 +101,7 @@ TASK_SCHEMA = {
     "max_rounds": int,
     "model": str,
     "effort": str,
+    "auto_accept": bool,
 }
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")

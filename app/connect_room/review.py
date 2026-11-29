@@ -252,6 +252,25 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
             lines.append(f"- **{g.get('guard', '')}** ({loc}): {g.get('detail', '')}")
         lines.append("")
 
+    auto = run.get("auto_accept")
+    if isinstance(auto, dict):
+        lines += ["## Auto-accept", ""]
+        if auto.get("accepted"):
+            who = auto.get("accepted_by") or "autoaccept"
+            msg = f" (`{auto['message']}`)" if auto.get("message") else ""
+            lines.append(f"- Accepted automatically by **{who}**{msg}")
+            for reason in auto.get("reasons") or []:
+                lines.append(f"  - {reason}")
+        else:
+            blocked = auto.get("blocked_by") or []
+            if blocked:
+                lines.append("- Stopped before auto-accept:")
+                for reason in blocked:
+                    lines.append(f"  - {reason}")
+            else:
+                lines.append("- Not auto-accepted")
+        lines.append("")
+
     base, head = git.get("base_sha"), (manual or {}).get("head") or git.get("snapshot_sha") or git.get("head_after_agent")
     files: list[dict] = []
     hunks: list[dict] = []

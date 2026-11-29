@@ -263,6 +263,12 @@ def main(argv):
             f'KEY_DEMO = "{demo_key}"\n',
         )
         em.result(answer(summary="added stub module", commands=run_verify(em, cmds)))
+    elif scenario == "orphan_only":
+        em.write("src/orphan.js", "export function orphanHelper() { return 1; }\n")
+        em.result(answer(summary="added orphan helper", commands=run_verify(em, cmds)))
+    elif scenario == "adds_test_file":
+        em.write("src/greet.test.js", "// test added without breaking base\n")
+        em.result(answer(summary="added test file", commands=run_verify(em, cmds)))
     elif scenario == "spawn_tree":
         em.write("src/partial.txt", "partial work\n")
         pids = [os.getpid()]
