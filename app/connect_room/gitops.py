@@ -191,3 +191,43 @@ def rebase(repo: Path, onto: str, timeout: float = 300) -> dict:
 
 def stash_leftovers(repo: Path, message: str) -> None:
     run(repo, "stash", "push", "-u", "-m", message)
+
+
+def ref_exists(repo: Path, ref: str) -> bool:
+    return run(repo, "show-ref", "--verify", "--quiet", ref, check=False).returncode == 0
+
+
+def save_ref(repo: Path, ref: str, sha: str) -> None:
+    run(repo, "update-ref", ref, sha)
+
+
+def move_branch(repo: Path, branch: str, target_sha: str) -> None:
+    """Move `branch` to `target_sha` and check it out on a clean working tree."""
+    run(repo, "switch", "--detach", target_sha)
+    run(repo, "update-ref", f"refs/heads/{branch}", target_sha)
+    run(repo, "switch", branch)
+    settle_stat_dirty(repo)
+
+
+def commit_files(repo: Path, sha: str) -> list[str]:
+    """Repo-relative forward-slash paths touched by commit `sha`."""
+    out = run(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-z", sha).stdout
+    return [p.replace("\\", "/") for p in out.split("\0") if p]
+
+
+def commit_owner_edit(repo: Path, message: str, timeout: float = 300) -> dict:
+    """Stage uncommitted changes and commit with git config identity (hooks run normally)."""
+    run(repo, "add", "-A")
+    if run(repo, "diff", "--cached", "--quiet", check=False).returncode == 0:
+        return {"ok": True, "sha": None, "files": [], "output": ""}
+    try:
+        r = run(repo, "commit", "-m", message, timeout=timeout, check=False)
+        ok, output = r.returncode == 0, (r.stdout + r.stderr)[-4000:]
+    except GitError as exc:
+        ok, output = False, str(exc)
+    if not ok:
+        run(repo, "reset", "-q", check=False)
+        return {"ok": False, "sha": None, "files": [], "output": output}
+    settle_stat_dirty(repo)
+    sha = rev(repo)
+    return {"ok": True, "sha": sha, "files": commit_files(repo, sha), "output": ""}

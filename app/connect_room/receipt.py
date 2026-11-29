@@ -249,6 +249,17 @@ def build(room: Room, tid: str) -> str:
     if len(files) > 50:
         lines.append(f"- ... and {len(files) - 50} more file(s)")
 
+    owner_edits = [e for e in (task.get("owner_edits") or []) if isinstance(e, dict)]
+    if owner_edits:
+        lines += ["", "### Owner edits", ""]
+        for edit in owner_edits:
+            sha = str(edit.get("commit") or "").strip()
+            files_str = ", ".join(
+                f"`{str(p).replace(chr(92), '/')}`" for p in (edit.get("files") or []) if p
+            ) or "no files"
+            why = str(edit.get("why") or "").strip()
+            lines.append(f"- `{sha}` ({files_str}): {why}")
+
     lines += [
         "",
         "### Verification",

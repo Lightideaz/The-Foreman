@@ -355,7 +355,12 @@ def unpause(room: Room) -> list[str]:
     return ["room unpaused"]
 
 
-def manual_verify(room: Room, tid: str) -> list[str]:
+def manual_verify(room: Room, tid: str, owner_edit: str | None = None) -> list[str]:
+    why = ""
+    if owner_edit is not None:
+        why = owner_edit.strip()
+        if not why or "\n" in why or "\r" in why:
+            raise UsageError("--owner-edit needs a non-empty, single-line reason")
     with locked(room, f"verify {tid}"):
         task = room.load_task(tid)
         if task["rounds"] == 0:
@@ -363,7 +368,35 @@ def manual_verify(room: Room, tid: str) -> list[str]:
         cmds = _verify_cmds(room, tid)
         if not cmds:
             raise Refused(f"{tid} has no verify commands")
+        owner_line: str | None = None
+        if owner_edit is not None:
+            repo, branch = room.repo, task.get("branch")
+            if not branch or not gitops.branch_exists(repo, branch):
+                raise Refused(f"{tid} has no task branch")
+            current = gitops.current_branch(repo)
+            if current != branch:
+                raise Refused(f"HEAD must be on {branch} to record an owner edit "
+                              f"(it is on {current or 'a detached HEAD'})")
+            operation = gitops.operation_in_progress(repo)
+            if operation:
+                raise Refused(f"a git {operation} is in progress in the repo")
+            gitops.settle_stat_dirty(repo)
+            if gitops.dirty_entries(repo):
+                res = gitops.commit_owner_edit(repo, f"owner edit: {why}")
+                if not res["ok"]:
+                    raise Refused("owner edit commit failed:\n" + res["output"].strip())
+                if res["sha"]:
+                    task.setdefault("owner_edits", []).append({
+                        "commit": res["sha"],
+                        "files": res["files"],
+                        "why": why,
+                    })
+                    room.save_task(task)
+                    room.event("owner_edit", tid, task["rounds"], commit=res["sha"], files=res["files"], why=why)
+                    owner_line = f"owner edit committed {res['sha'][:7]} ({len(res['files'])} file(s)): {why}"
         status, lines = _verify_head(room, task, cmds)
+        if owner_line:
+            lines.insert(0, owner_line)
     if lines[-1] == "ok-clean":
         lines[-1] = f"next: accept {tid} -m \"<message>\""
     else:

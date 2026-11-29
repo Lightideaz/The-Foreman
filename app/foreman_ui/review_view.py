@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from connect_room import gitops, lifecycle, proc, store
-from connect_room.errors import RoomError
+from connect_room.errors import RoomError, UsageError
 from connect_room.state import Room, resolve_room_dir
 
 MAX_DIFF_BYTES = 400 * 1024
@@ -456,7 +456,12 @@ def _stream_git_diff(
     return rc, acc.finish()
 
 
-def diff(project: Path | str | Room, task: str | dict, max_bytes: int = MAX_DIFF_BYTES) -> dict[str, Any]:
+def diff(
+    project: Path | str | Room,
+    task: str | dict,
+    max_bytes: int = MAX_DIFF_BYTES,
+    target_sha: str | None = None,
+) -> dict[str, Any]:
     """Return structured diff `{files[], truncated, base, branch, total_added, total_removed}` for `<base>...<branch>`."""
     room = _resolve_room(project)
     task_data = _resolve_task(room, task)
@@ -465,7 +470,7 @@ def diff(project: Path | str | Room, task: str | dict, max_bytes: int = MAX_DIFF
     branch = task_data.get("branch")
     base_sha = task_data.get("base_sha")
 
-    if not branch or not repo.is_dir() or not gitops.is_repo(repo) or not gitops.branch_exists(repo, branch):
+    if not repo.is_dir() or not gitops.is_repo(repo) or (not target_sha and (not branch or not gitops.branch_exists(repo, branch))):
         return {
             "files": [],
             "truncated": False,
@@ -476,10 +481,16 @@ def diff(project: Path | str | Room, task: str | dict, max_bytes: int = MAX_DIFF
         }
 
     candidates: list[tuple[str, str]] = []
-    if gitops.branch_exists(repo, base_branch):
-        candidates.append((f"{base_branch}...{branch}", base_branch))
-    if base_sha:
-        candidates.append((f"{base_sha}..{branch}", base_sha))
+    if target_sha:
+        if base_sha:
+            candidates.append((f"{base_sha}..{target_sha}", base_sha))
+        elif gitops.branch_exists(repo, base_branch):
+            candidates.append((f"{base_branch}...{target_sha}", base_branch))
+    else:
+        if gitops.branch_exists(repo, base_branch):
+            candidates.append((f"{base_branch}...{branch}", base_branch))
+        if base_sha:
+            candidates.append((f"{base_sha}..{branch}", base_sha))
 
     for revspec, base_label in candidates:
         ns_res = gitops.run(repo, "diff", "--name-status", "-z", "-M", revspec, check=False)
@@ -488,7 +499,7 @@ def diff(project: Path | str | Room, task: str | dict, max_bytes: int = MAX_DIFF
         nst_res = gitops.run(repo, "diff", "--numstat", "-z", "-M", revspec, check=False)
         ns = parse_name_status_z(ns_res.stdout)
         nst = parse_numstat_z(nst_res.stdout) if nst_res.returncode == 0 else {}
-        rc, parsed = _stream_git_diff(repo, revspec, ns, nst, max_bytes, base_label, branch)
+        rc, parsed = _stream_git_diff(repo, revspec, ns, nst, max_bytes, base_label, branch or "")
         if rc == 0:
             return parsed
 
@@ -527,7 +538,7 @@ def _latest_manual_verify(round_dir: Path) -> dict | None:
     return None
 
 
-def review_data(project: Path | str | Room, task: str | dict) -> dict[str, Any]:
+def review_data(project: Path | str | Room, task: str | dict, round_no: int | None = None) -> dict[str, Any]:
     """Assemble full review payload for GET /api/review."""
     room = _resolve_room(project)
     task_data = _resolve_task(room, task)
@@ -540,7 +551,28 @@ def review_data(project: Path | str | Room, task: str | dict) -> dict[str, Any]:
         meta = {}
         title = str(task_data.get("title") or "")
 
-    n = int(task_data.get("rounds") or 0)
+    total_rounds = int(task_data.get("rounds") or 0)
+    if round_no is not None:
+        if not isinstance(round_no, int) or isinstance(round_no, bool) or round_no < 1 or round_no > total_rounds:
+            raise UsageError(f"round {round_no} not found (task has {total_rounds} round(s))")
+        n = round_no
+    else:
+        n = total_rounds
+
+    rounds_list: list[dict[str, Any]] = []
+    for r_no in range(1, total_rounds + 1):
+        r_run = _read_json_dict(room.round_dir(tid, r_no) / "run.json")
+        r_git = r_run.get("git") if isinstance(r_run, dict) and isinstance(r_run.get("git"), dict) else {}
+        r_sha = r_git.get("snapshot_sha") or r_git.get("head_before")
+        rounds_list.append({
+            "round": r_no,
+            "run_status": r_run.get("run_status") if isinstance(r_run, dict) else None,
+            "verdict": r_run.get("verdict_hint") if isinstance(r_run, dict) else None,
+            "snapshot": r_git.get("snapshot"),
+            "snapshot_sha": str(r_sha) if r_sha else None,
+            "can_rewind": bool(isinstance(r_run, dict) and r_run.get("run_status") != "ROOM_ERROR" and r_sha),
+        })
+
     review_md = ""
     run_data: dict | None = None
     manual_data: dict | None = None
@@ -600,12 +632,37 @@ def review_data(project: Path | str | Room, task: str | dict) -> dict[str, Any]:
 
     verify_required = bool(verify_cmds and has_diff)
     verify_passed_on_head = bool(
-        n > 0 and current_head and lifecycle.passing_verification(room, task_data, current_head) is not None
+        total_rounds > 0 and current_head and lifecycle.passing_verification(room, task_data, current_head) is not None
     )
     can_decide = task_data.get("status") == "AWAITING_REVIEW"
     can_accept = bool(
         can_decide and current_head and task_data.get("base_sha") and (not verify_required or verify_passed_on_head)
     )
+    room_state = room.load_state()
+    can_rewind_task = bool(
+        not room_state.get("running")
+        and total_rounds > 0
+        and task_data.get("status") in ("AWAITING_REVIEW", "REWORK_READY")
+        and room_state.get("open_task") in (None, tid)
+    )
+
+    if 0 < n < total_rounds and isinstance(run_data, dict):
+        r_git = run_data.get("git") if isinstance(run_data.get("git"), dict) else {}
+        target_sha = r_git.get("snapshot_sha") or r_git.get("head_before")
+        diff_payload = (
+            diff(room, task_data, target_sha=str(target_sha))
+            if target_sha
+            else {
+                "files": [],
+                "truncated": False,
+                "base": base_branch,
+                "branch": branch,
+                "total_added": 0,
+                "total_removed": 0,
+            }
+        )
+    else:
+        diff_payload = diff(room, task_data)
 
     return {
         "project": room.dir.name,
@@ -613,6 +670,8 @@ def review_data(project: Path | str | Room, task: str | dict) -> dict[str, Any]:
         "title": title,
         "status": task_data.get("status"),
         "round": n,
+        "total_rounds": total_rounds,
+        "rounds": rounds_list,
         "branch": branch,
         "base_branch": base_branch,
         "head": current_head,
@@ -623,9 +682,11 @@ def review_data(project: Path | str | Room, task: str | dict) -> dict[str, Any]:
         "warnings": warnings,
         "verify": verify_info,
         "checks": checks,
+        "owner_edits": list(task_data.get("owner_edits") or []),
         "verify_required": verify_required,
         "verify_passed_on_head": verify_passed_on_head,
         "can_decide": can_decide,
         "can_accept": can_accept,
-        "diff": diff(room, task_data),
+        "can_rewind_task": can_rewind_task,
+        "diff": diff_payload,
     }

@@ -150,7 +150,7 @@ def risky_hunks(diff_text: str, protected: list[str], out_of_scope: list[str]) -
 
 
 def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protected: list[str],
-          manual: dict | None = None) -> str:
+          manual: dict | None = None, owner_edits: list[dict] | None = None) -> str:
     git, verify, agent = run.get("git") or {}, run.get("verify") or {}, run.get("agent") or {}
     checks = run.get("checks") or {}
     lines = [f"# Review brief - {tid} round {n}", "", f"**{title}**", "",
@@ -252,7 +252,7 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
             lines.append(f"- **{g.get('guard', '')}** ({loc}): {g.get('detail', '')}")
         lines.append("")
 
-    base, head = git.get("base_sha"), git.get("snapshot_sha") or git.get("head_after_agent")
+    base, head = git.get("base_sha"), (manual or {}).get("head") or git.get("snapshot_sha") or git.get("head_after_agent")
     files: list[dict] = []
     hunks: list[dict] = []
     if base and head:
@@ -286,6 +286,18 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
                      "swallowed errors, removed assertions, big deletions, protected or out-of-scope paths)")
     lines.append("")
 
+    edits = [e for e in (owner_edits or []) if isinstance(e, dict)]
+    if edits:
+        lines += ["## Owner edits", ""]
+        for edit in edits:
+            sha = str(edit.get("commit") or "").strip()
+            files_list = ", ".join(
+                f"`{str(p).replace(chr(92), '/')}`" for p in (edit.get("files") or []) if p
+            ) or "no files"
+            why = str(edit.get("why") or "").strip()
+            lines.append(f"- `{sha}` ({files_list}): {why}")
+        lines.append("")
+
     summary = str(run.get("result_summary") or "").strip()
     if summary:
         lines += ["## Executor's summary (claim)", "", " ".join(summary.split())[:1200], ""]
@@ -305,8 +317,12 @@ def write(room, tid: str, n: int, run: dict, manual: dict | None = None) -> str 
     except Exception:  # an unreadable task.md still gets a brief, without the requirements
         meta, body = {"title": run.get("title") or tid}, ""
     try:
+        owner_edits = room.load_task(tid).get("owner_edits") or []
+    except Exception:
+        owner_edits = []
+    try:
         text = build(tid, n, str(meta.get("title") or tid), body, run, room.repo,
-                     room.config["policy"]["protected_paths"], manual)
+                     room.config["policy"]["protected_paths"], manual, owner_edits=owner_edits)
         store.atomic_write_text(room.round_dir(tid, n) / "review.md", text)
         return None
     except Exception as exc:  # noqa: BLE001 - reported as a notice by the caller

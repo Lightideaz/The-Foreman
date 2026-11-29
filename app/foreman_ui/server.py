@@ -953,10 +953,19 @@ class Handler(BaseHTTPRequestHandler):
     def api_review(self, query: dict, body: dict) -> dict:
         name = (query.get("project") or [""])[0]
         raw_tid = (query.get("task") or [""])[0]
+        raw_round = (query.get("round") or [""])[0].strip()
+        round_no: int | None = None
+        if raw_round:
+            try:
+                round_no = int(raw_round)
+            except ValueError:
+                raise InvalidInput("round must be a positive integer") from None
+            if round_no < 1:
+                raise InvalidInput("round must be a positive integer")
         room_dir = self._project_dir_checked(name)
         tid, _, _ = self._task_dir_checked(room_dir, raw_tid)
         try:
-            data = review_view.review_data(room_dir, tid)
+            data = review_view.review_data(room_dir, tid, round_no=round_no)
         except RoomError as exc:
             raise InvalidInput(str(exc)) from None
         code, out, _ = run(self.server.commands.receipt(room_dir.name, tid))
@@ -1030,6 +1039,16 @@ class Handler(BaseHTTPRequestHandler):
         if raw_reason is None:
             raw_reason = ""
         argv = self.server.commands.reject(room_dir.name, tid, raw_reason)
+        return self._simple(argv)
+
+    def api_review_rewind(self, query: dict, body: dict) -> dict:
+        name = body.get("project") if "project" in body else body.get("room", "")
+        room_dir = self._project_dir_checked(name)
+        tid, _, _ = self._task_dir_checked(room_dir, body.get("task"))
+        round_no = body.get("round")
+        if not isinstance(round_no, int) or isinstance(round_no, bool) or round_no < 1:
+            raise InvalidInput("round must be a positive integer")
+        argv = self.server.commands.rewind(room_dir.name, tid, round_no)
         return self._simple(argv)
 
     def api_queue_get(self, query: dict, body: dict) -> dict:
@@ -1193,6 +1212,7 @@ ROUTES = {
     ("POST", "/api/review/verify"): Handler.api_review_verify,
     ("POST", "/api/review/accept"): Handler.api_review_accept,
     ("POST", "/api/review/rework"): Handler.api_review_rework,
+    ("POST", "/api/review/rewind"): Handler.api_review_rewind,
     ("POST", "/api/review/reject"): Handler.api_review_reject,
     ("GET", "/api/queue"): Handler.api_queue_get,
     ("POST", "/api/queue"): Handler.api_queue_post,

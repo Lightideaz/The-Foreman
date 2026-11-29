@@ -21,7 +21,7 @@ ROOM_PY = TOOL_HOME / "room.py"
 DEFAULT_ROOMS_DIR = TOOL_HOME.parent / "rooms"
 
 ALLOWED = frozenset({"check", "list", "status", "show", "receipt", "doctor", "init", "new", "pause", "unpause", "stop",
-                     "verify", "accept", "rework", "reject", "queue"})
+                     "verify", "accept", "rework", "rewind", "reject", "queue"})
 ROOM_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 TASK_ID = re.compile(r"^T-\d{4,}$")
 BRANCH = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)[A-Za-z0-9._/-]{1,100}(?<![./])$")
@@ -171,6 +171,11 @@ class Commands:
 
     def rework(self, name: str, tid: str) -> list[str]:
         return self._room(name, "rework") + [task_id(tid)]
+
+    def rewind(self, name: str, tid: str, round_no: int) -> list[str]:
+        if not isinstance(round_no, int) or isinstance(round_no, bool) or round_no < 1:
+            raise InvalidInput("round must be a positive integer")
+        return self._room(name, "rewind") + [task_id(tid), "--round", str(round_no)]
 
     def reject(self, name: str, tid: str, reason: str = "") -> list[str]:
         return self._room(name, "reject") + [task_id(tid), f"--reason={line(reason, 'reason', allow_empty=True)}"]

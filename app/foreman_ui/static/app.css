@@ -849,6 +849,10 @@ table.tasks td.num { text-align: end; font-variant-numeric: tabular-nums; white-
 .rv-line.rv-meta { color: var(--muted); font-style: italic; }
 .rv-diff-empty { padding: 16px; }
 .rv-actions { gap: 8px; }
+.rv-rewind-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding: 10px 12px;
+  border-radius: 10px; background: var(--sunken); border: 1px solid var(--line); }
+.rv-round-field { min-width: 220px; flex: 1 1 220px; max-width: 340px; }
+.rv-round-field select { width: 100%; }
 .rv-receipt-box { width: 100%; min-height: 260px; font-size: 12px; }
 
 @media (max-width: 900px) {

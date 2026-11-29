@@ -12,7 +12,7 @@ import traceback
 import urllib.parse
 from pathlib import Path
 
-from . import __version__, agent, config, container, dispatch, gitops, lessons, lifecycle, lock, proc, queue, receipt, render, store
+from . import __version__, agent, config, container, dispatch, gitops, lessons, lifecycle, lock, proc, queue, receipt, render, rewind, store
 from .errors import RoomError, UsageError, Refused
 from .state import Room, new_room_state, resolve_room_dir
 
@@ -61,11 +61,17 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("task")
     s = sub.add_parser("verify", help="re-run the verify commands on the current tree")
     s.add_argument("task")
+    s.add_argument("--owner-edit", metavar="REASON",
+                   help="commit uncommitted changes on the task branch as an owner edit before running verify")
     s = sub.add_parser("rework", help="open the next round and its feedback.md")
     s.add_argument("task")
     s.add_argument("--override-cap", metavar="REASON")
     s.add_argument("--continue", dest="cont", action="store_true",
                    help="resume the executor conversation of a TIMED_OUT or INTERRUPTED round")
+    s = sub.add_parser("rewind", help="move the task branch back to an earlier round's snapshot")
+    s.add_argument("task")
+    s.add_argument("--round", type=int, required=True, help="round number to return to")
+    s.add_argument("--override-cap", metavar="REASON")
     s = sub.add_parser("accept", help="squash-merge the task branch into the base branch")
     s.add_argument("task")
     s.add_argument("-m", "--message", required=True)
@@ -756,8 +762,9 @@ COMMANDS = {
     "receipt": lambda room, a: receipt.build(room, a.task).rstrip("\n").splitlines(),
     "new": _new,
     "dispatch": lambda room, a: dispatch.dispatch(room, a.task),
-    "verify": lambda room, a: lifecycle.manual_verify(room, a.task),
+    "verify": lambda room, a: lifecycle.manual_verify(room, a.task, a.owner_edit),
     "rework": _rework,
+    "rewind": lambda room, a: rewind.rewind(room, a.task, a.round, a.override_cap),
     "accept": lambda room, a: lifecycle.accept(room, a.task, a.message, a.skip_verify_gate),
     "reject": lambda room, a: lifecycle.reject(room, a.task, a.reason, a.stash_leftovers),
     "stop": lambda room, a: lifecycle.stop(room, a.reason),

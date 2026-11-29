@@ -52,6 +52,7 @@ const state = {
   review: null,
   reviewProject: null,
   reviewTask: null,
+  reviewRound: null,
   reviewFileIdx: 0,
   reviewBusy: false,
   reviewCmdResult: null,
@@ -266,6 +267,7 @@ function route() {
   if (!VIEWS.includes(view)) view = "rooms";
   const changed = state.view !== view;
   const nextReviewKey = `${state.reviewProject || ""}/${state.reviewTask || ""}`;
+  if (prevReviewKey !== nextReviewKey) state.reviewRound = null;
   state.view = view;
   if (view !== "room") stopLivePolling(true);
   for (const v of VIEWS) $(`view-${v}`).hidden = v !== view;
@@ -660,6 +662,8 @@ const EVENTS = {
   task_accepted: ["check", ["badge.accepted", "good"]],
   task_rejected: ["cross", ["badge.rejected", "crit"]],
   rework_ready: ["loop", ["badge.rework", "warn"]],
+  rewound: ["loop", ["badge.rewound", "warn"]],
+  owner_edit: ["check", null],
   paused: ["pause", ["badge.paused", "warn"]],
   unpaused: ["play", null],
   stop_requested: ["stop", ["badge.stopped", "warn"]],
@@ -2965,6 +2969,7 @@ function reviewHref(room, task) {
 function openReview({ room, task }) {
   state.reviewCmdResult = null;
   state.reviewFileIdx = 0;
+  state.reviewRound = null;
   location.hash = reviewHref(room, task);
 }
 
@@ -3007,9 +3012,11 @@ async function loadReview() {
   $("rv-content").hidden = true;
   $("rv-empty-text").textContent = t("rv.loading");
   try {
-    const data = await api(`/api/review?project=${encodeURIComponent(project)}&task=${encodeURIComponent(task)}`);
+    const roundParam = state.reviewRound ? `&round=${encodeURIComponent(state.reviewRound)}` : "";
+    const data = await api(`/api/review?project=${encodeURIComponent(project)}&task=${encodeURIComponent(task)}${roundParam}`);
     if (state.view !== "review" || state.reviewProject !== project || state.reviewTask !== task) return;
     state.review = data;
+    state.reviewRound = data.round || null;
     const files = (data.diff && data.diff.files) || [];
     if (state.reviewFileIdx >= files.length) state.reviewFileIdx = 0;
     renderReview();
@@ -3225,6 +3232,28 @@ function renderReview() {
     ? [el("div", { class: "banner warn", text: t("rv.warnings_label", { list: warnings.join(", ") }) })]
     : []));
 
+  const rounds = Array.isArray(r.rounds) ? r.rounds : [];
+  const rewindBar = $("rv-rewind-bar");
+  const roundSelect = $("rv-round-select");
+  const rewindBtn = $("rv-rewind-btn");
+  if (rewindBar && roundSelect && rewindBtn) {
+    if (rounds.length) {
+      roundSelect.replaceChildren(...rounds.map((item) => el("option", {
+        value: String(item.round),
+        text: t("rv.round_option", { round: item.round, status: item.run_status || "-" }),
+      })));
+      roundSelect.value = String(r.round || rounds[rounds.length - 1].round);
+      roundSelect.disabled = Boolean(state.reviewBusy);
+      const selInfo = rounds.find((item) => item.round === Number(roundSelect.value));
+      rewindBtn.disabled = Boolean(state.reviewBusy || !r.can_rewind_task || !selInfo || !selInfo.can_rewind);
+      rewindBar.hidden = false;
+    } else {
+      roundSelect.replaceChildren();
+      rewindBtn.disabled = true;
+      rewindBar.hidden = true;
+    }
+  }
+
   const cmds = verify.commands || [];
   $("rv-verify-box").replaceChildren(el("div", { class: "ev-cmds ltr" }, cmds.length ? cmds.map((c) => {
     const [text, tone] = exitText(c);
@@ -3306,6 +3335,24 @@ async function reviewReject() {
   );
   if (reason === null) return;
   await runReviewAction("reject", "/api/review/reject", { project: r.project, task: r.task, reason });
+}
+
+async function reviewRewind() {
+  const r = state.review;
+  if (!r) return;
+  const sel = $("rv-round-select");
+  const targetRound = sel ? Number(sel.value) : Number(r.round);
+  const rounds = Array.isArray(r.rounds) ? r.rounds : [];
+  const info = rounds.find((item) => item.round === targetRound);
+  if (!r.can_rewind_task || !info || !info.can_rewind) return;
+  if (!window.confirm(t("rv.rewind_confirm", { task: r.task, round: targetRound }))) return;
+  await runReviewAction("rewind", "/api/review/rewind", {
+    project: r.project,
+    task: r.task,
+    round: targetRound,
+  }, () => {
+    state.reviewRound = null;
+  });
 }
 
 async function copyReviewReceipt() {
@@ -3900,6 +3947,7 @@ const ACTIONS = {
   "rv-verify": () => reviewVerify(),
   "rv-accept": () => reviewAccept(),
   "rv-rework": () => reviewRework(),
+  "rv-rewind": () => reviewRewind(),
   "rv-reject": () => reviewReject(),
   "rv-receipt": () => copyReviewReceipt(),
   browse,
@@ -3933,6 +3981,12 @@ document.addEventListener("click", (event) => {
 });
 
 $("folder").addEventListener("keydown", (event) => { if (event.key === "Enter") detect(); });
+$("rv-round-select").addEventListener("change", (event) => {
+  const val = Number(event.target.value);
+  state.reviewRound = Number.isInteger(val) && val > 0 ? val : null;
+  state.reviewFileIdx = 0;
+  loadReview();
+});
 $("tw-project").addEventListener("change", (event) => {
   const project = event.target.value;
   if (project) location.hash = taskWizardHref(project);

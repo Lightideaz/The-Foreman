@@ -565,8 +565,9 @@ This produces one commit per task. Each project's commit-message convention for 
 | `new "<title>"` | Allocate `T-NNNN`, create `task.md` from the template, print its path | yes | 0, 3 |
 | `dispatch T` | Run one round (blocking; Claude runs it as a background command) | yes (whole run) | 0, 1, 2, 3, 4 |
 | `show T [--round N] [--diff]` | Print the review packet: summary, warnings, verification, report, diff stat | no | 0, 4 |
-| `verify T` | Re-run verification on the current tree; output saved as `rounds/<n>/verify-manual-*.log` | yes | 0, 3, 4 |
+| `verify T [--owner-edit "<why>"]` | Re-run verification on the current tree (optionally committing uncommitted changes as `owner edit: <why>`); output saved as `rounds/<n>/verify-manual-*.log` | yes | 0, 2, 3, 4 |
 | `rework T` | Open the next round | yes | 0, 3, 4 |
+| `rewind T --round N [--override-cap "<reason>"]` | Save the current branch tip to `refs/foreman/rewind/<T>/<time>`, move the task branch back to round N's snapshot (or `head_before` on `NO_CHANGES`), and open the next round as `REWORK_READY` | yes | 0, 2, 3, 4 |
 | `accept T -m ".."` | Squash-merge into the base branch | yes | 0, 3, 4 |
 | `reject T` | Close without merging | yes | 0, 3, 4 |
 | `stop` | Kill the running round | no | 0, 3 |
@@ -1000,9 +1001,9 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 
 **`verify-manual-<k>.json`:** `failure_class`, `failure_classes`, commands as above, `rebased_from` (the reviewed head, when accept verified a rebased head), `red_check` (`{status, passed_commands, duration_s, reason}` when `verify.red_check` is true and verify passed), `warnings[]`, `notices[]`.
 
-**`task-state.json`:** `continuation` (pending continuation), `rebases[] {ts, from_base, to_base, old_head, new_head, backup}`.
+**`task-state.json`:** `continuation` (pending continuation), `rebases[] {ts, from_base, to_base, old_head, new_head, backup}`, `owner_edits[] {commit, files, why}`, `rewinds[] {ts, from_round, to_round, from_sha, to_sha, backup_ref}`.
 
-**`events.jsonl`** new events: `model_fallback {from, to, reason}`, `inner_loop_verify {k, status, failure_class}`, `inner_loop_fix {k, run_status, snapshot}`, `lesson_added {text}`, `round_likely_stuck {at, elapsed_s, median_s, threshold_s, samples}`, `rebased {from_base, to_base, old_head, new_head, backup}`, `rebase_refused {conflicts, backup}`; `rework_ready` may carry `continuation`; `manual_verify` may carry `rebased_from`, `red_check`; `verify_gate_skipped` may carry `after: "rebase"`.
+**`events.jsonl`** new events: `model_fallback {from, to, reason}`, `inner_loop_verify {k, status, failure_class}`, `inner_loop_fix {k, run_status, snapshot}`, `lesson_added {text}`, `round_likely_stuck {at, elapsed_s, median_s, threshold_s, samples}`, `rebased {from_base, to_base, old_head, new_head, backup}`, `rebase_refused {conflicts, backup}`, `rewound {to_round, from_round, to_sha, from_sha, backup_ref, next_round, reason}`, `owner_edit {commit, files, why}`; `rework_ready` may carry `continuation`; `manual_verify` may carry `rebased_from`, `red_check`; `verify_gate_skipped` may carry `after: "rebase"`.
 
 **`show --json`:** `review` (the brief's text).
 

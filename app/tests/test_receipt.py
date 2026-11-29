@@ -278,6 +278,26 @@ class ReceiptTests(RoomCase):
         with self.assertRaises(NotFound):
             receipt.build(room, "T-9999")
 
+    def test_receipt_lists_owner_edits_without_abs_paths(self):
+        rounds_data = [{
+            "schema": 1, "task_id": "T-0003", "round": 1, "duration_s": 12.0,
+            "agent": {"command": str(Path(PY)), "sandbox": True, "permission_model": "sandbox"},
+            "warnings": [],
+            "verify": {"status": "PASSED", "source": "room", "commands": [{"command": "pytest -q", "room_exit_code": 0}]},
+        }]
+        _, head_sha = self._seed_task("T-0003", "Owner edit receipt", rounds_data)
+        room = Room.open(self.room)
+        task = room.load_task("T-0003")
+        task["owner_edits"] = [{"commit": head_sha, "files": ["src/feature.py"], "why": "fix edge case"}]
+        room.save_task(task)
+
+        md = receipt.build(room, "T-0003")
+        self.assertIn("### Owner edits", md)
+        self.assertIn(head_sha, md)
+        self.assertIn("src/feature.py", md)
+        self.assertIn("fix edge case", md)
+        _assert_no_abs_paths(self, md, self.root, self.repo, self.room, PY)
+
 
 class ReviewReceiptUiTests(unittest.TestCase):
     STATIC = Path(__file__).resolve().parent.parent / "foreman_ui" / "static"
