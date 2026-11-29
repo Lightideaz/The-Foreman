@@ -193,7 +193,7 @@ def build(room: Room, tid: str) -> str:
     run_verify = (latest_run.get("verify") if latest_run and isinstance(latest_run.get("verify"), dict) else None)
     if latest_manual is not None:
         verify_status = str(latest_manual.get("status") or "UNKNOWN")
-        verify_source = "host"
+        verify_source = "manual room run"
         verify_head = str(latest_manual.get("head") or "")
         verify_cmds = [c for c in (latest_manual.get("commands") or []) if isinstance(c, dict)]
     elif run_verify is not None:
