@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import proc, reqmap, tools
+from . import gitops, proc, reqmap, tools
 from .errors import ConfigError
 
 STREAM_FORMAT = "stream-json"
@@ -119,8 +119,11 @@ def _norm_rel_path(raw: str) -> str:
     return p
 
 
-def read_context_files(repo: Path, paths: list[str] | None) -> list[tuple[str, str]]:
-    """Read existing repo-relative project instruction files; missing or unsafe paths are skipped silently."""
+def read_context_files(repo: Path, paths: list[str] | None, ref: str | None = None) -> list[tuple[str, str]]:
+    """Read existing repo-relative project instruction files; missing or unsafe paths are skipped silently.
+
+    When `ref` is given, read each file from that git commit (`git show <ref>:<path>`) instead of the working tree.
+    """
     if not paths or not repo.is_dir():
         return []
     repo_root = repo.resolve()
@@ -139,13 +142,26 @@ def read_context_files(repo: Path, paths: list[str] | None) -> list[tuple[str, s
             candidate.relative_to(repo_root)
         except (OSError, ValueError):
             continue
-        if not candidate.is_file():
-            continue
-        try:
-            text = (candidate.read_bytes().decode("utf-8", "replace")
-                    .replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff").strip())
-        except OSError:
-            continue
+        if ref:
+            try:
+                r = gitops.run(repo, "show", f"{ref}:{rel}", check=False)
+            except gitops.GitError:
+                continue
+            if r.returncode != 0:
+                continue
+            if r.stdout.startswith(f"tree {ref}:{rel}"):
+                kind = gitops.run(repo, "cat-file", "-t", f"{ref}:{rel}", check=False)
+                if kind.returncode != 0 or kind.stdout.strip() != "blob":
+                    continue
+            text = r.stdout.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff").strip()
+        else:
+            if not candidate.is_file():
+                continue
+            try:
+                text = (candidate.read_bytes().decode("utf-8", "replace")
+                        .replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff").strip())
+            except OSError:
+                continue
         if text:
             items.append((rel, text))
     return items

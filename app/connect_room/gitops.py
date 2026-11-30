@@ -189,8 +189,13 @@ def rebase(repo: Path, onto: str, timeout: float = 300) -> dict:
     return {"ok": False, "conflicts": conflicts, "output": output[-4000:]}
 
 
-def stash_leftovers(repo: Path, message: str) -> None:
-    run(repo, "stash", "push", "-u", "-m", message)
+def stash_leftovers(repo: Path, message: str) -> str | None:
+    """Stash tracked and untracked changes (excluding ignored files) and return the stash commit SHA."""
+    r = run(repo, "stash", "push", "-u", "-m", message)
+    if "No local changes to save" in r.stdout:
+        return None
+    sha = run(repo, "rev-parse", "--verify", "-q", "refs/stash", check=False).stdout.strip()
+    return sha or None
 
 
 def ref_exists(repo: Path, ref: str) -> bool:

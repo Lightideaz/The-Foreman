@@ -465,6 +465,98 @@ class ElidedCodeTests(unittest.TestCase):
         )
         self.assertEqual(review.elided_lines(diff_prose), [])
 
+    def test_elided_lines_ignores_quoted_dots_and_catches_comment_elisions(self):
+        diff = (
+            "diff --git a/src/app.py b/src/app.py\n"
+            "--- a/src/app.py\n"
+            "+++ b/src/app.py\n"
+            "@@ -1 +1,11 @@\n"
+            "+single_q = '...'\n"
+            '+double_q = "..."\n'
+            '+triple_q_inline = """..."""\n'
+            '+multi_triple = """\n'
+            "+...\n"
+            '+"""\n'
+            "+# ... rest unchanged\n"
+            "+...\n"
+            "diff --git a/src/ui.ts b/src/ui.ts\n"
+            "--- a/src/ui.ts\n"
+            "+++ b/src/ui.ts\n"
+            "@@ -1 +1,7 @@\n"
+            "+const tplInline = `...`;\n"
+            "+const tplMulti = `\n"
+            "+...\n"
+            "+`;\n"
+            "+// ...\n"
+            "+/* ... */\n"
+        )
+        hits = review.elided_lines(diff)
+        self.assertEqual(
+            hits,
+            [
+                ("src/app.py", 7, "# ... rest unchanged"),
+                ("src/app.py", 8, "..."),
+                ("src/ui.ts", 5, "// ..."),
+                ("src/ui.ts", 6, "/* ... */"),
+            ],
+        )
+
+    def test_elided_lines_stub_and_protocol_ellipsis_require_base_pattern(self):
+        stub_diff = (
+            "diff --git a/src/types.pyi b/src/types.pyi\n"
+            "--- a/src/types.pyi\n"
+            "+++ b/src/types.pyi\n"
+            "@@ -1,2 +1,4 @@\n"
+            " def existing() -> None: ...\n"
+            "+def added() -> int:\n"
+            "+    ...\n"
+        )
+        self.assertEqual(
+            review.elided_lines(stub_diff, base_files={"src/types.pyi": "def existing() -> None: ...\n"}),
+            [],
+        )
+        self.assertEqual(
+            review.elided_lines(stub_diff, base_files={"src/types.pyi": "X = 1\n"}),
+            [("src/types.pyi", 3, "    ...")],
+        )
+
+        proto_diff = (
+            "diff --git a/src/iface.py b/src/iface.py\n"
+            "--- a/src/iface.py\n"
+            "+++ b/src/iface.py\n"
+            "@@ -1,3 +1,8 @@\n"
+            " from typing import Protocol\n"
+            " class Store(Protocol):\n"
+            "     def get(self, k: str) -> str: ...\n"
+            "+    def put(self, k: str, v: str) -> None:\n"
+            "+        ...\n"
+            "+def real_fn() -> None:\n"
+            "+    ...\n"
+        )
+        proto_base = (
+            "from typing import Protocol\n"
+            "class Store(Protocol):\n"
+            "    def get(self, k: str) -> str: ...\n"
+        )
+        self.assertEqual(
+            review.elided_lines(proto_diff, base_files={"src/iface.py": proto_base}),
+            [("src/iface.py", 7, "    ...")],
+        )
+        new_proto_diff = (
+            "diff --git a/src/new_iface.py b/src/new_iface.py\n"
+            "--- /dev/null\n"
+            "+++ b/src/new_iface.py\n"
+            "@@ -0,0 +1,4 @@\n"
+            "+from typing import Protocol\n"
+            "+class Store(Protocol):\n"
+            "+    def put(self, k: str) -> None:\n"
+            "+        ...\n"
+        )
+        self.assertEqual(
+            review.elided_lines(new_proto_diff),
+            [("src/new_iface.py", 4, "        ...")],
+        )
+
     def test_warning_formatting_and_limit(self):
         from pathlib import Path
         from connect_room import render
@@ -561,6 +653,10 @@ class ElidedCodeDesignTests(unittest.TestCase):
         self.assertIn("Appendix D", design_text)
         app_d = design_text[design_text.index("## Appendix D"):]
         self.assertIn("ELIDED_CODE", app_d)
+        self.assertIn("SECRET_IN_TEST_FIXTURE", app_d)
+        self.assertIn("DIRTY_AFTER_ROUND", app_d)
+        self.assertIn("CONTEXT_FILE_CHANGED", app_d)
+        self.assertIn("leftovers", app_d)
 
 
 if __name__ == "__main__":

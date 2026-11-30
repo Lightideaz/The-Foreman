@@ -43,6 +43,9 @@ WARNING_TEXT = {
     "NEW_DEPENDENCY": "new dependencies were added to a package manifest",
     "PHANTOM_IMPORT": "a new import is not stdlib, declared in manifests, or a local repo module",
     "SECRET_IN_DIFF": "a potential secret or private key was found in added diff lines",
+    "SECRET_IN_TEST_FIXTURE": "a fixture-looking secret was found only in test files",
+    "DIRTY_AFTER_ROUND": "the working tree still had uncommitted changes after the snapshot commit, so they were stashed",
+    "CONTEXT_FILE_CHANGED": "a configured project instruction file was changed in the diff",
     "CANARY_TOUCHED": "the executor touched or leaked the round's canary environment variable",
     "AUTH_REQUIRED": "agy needs you to sign in; open Antigravity or run `agy` and sign in",
     "TASK_LOOKS_BIG": "the task looks large for one round based on its size or similar past rounds, so consider splitting it",
@@ -353,13 +356,147 @@ def write(room, tid: str, n: int, run: dict, manual: dict | None = None) -> str 
 _PAT_REST_OF_CODE = re.compile(r"\brest of (?:the )?code\b", re.I)
 _PAT_REMAINS_SAME = re.compile(r"\bremains? (?:the )?same\b", re.I)
 _PAT_EXISTING_CODE = re.compile(r"\bexisting code\b", re.I)
-_PAT_ONLY_DOTS = re.compile(r"^\s*(?:\.\.\.|#\s*\.\.\.|\/\/\s*\.\.\.)\s*$")
+_PAT_ONLY_DOTS = re.compile(r"^\s*(?:\.\.\.|#\s*\.\.\.|//\s*\.\.\.|/\*\s*\.\.\.\s*\*/)\s*$")
+_PAT_BARE_ELLIPSIS = re.compile(r"^\s*\.\.\.\s*$")
 _PAT_TODO_IMPLEMENT = re.compile(r"\bTODO:\s*implement\b", re.I)
+_JS_EXTS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+_ELLIPSIS_STUB_RE = re.compile(r"(?m)(?:^\s*\.\.\.\s*(?:#.*)?$|:\s*\.\.\.\s*(?:#.*)?$)")
+_PROTOCOL_CLASS_RE = re.compile(r"^([ \t]*)class\s+[A-Za-z_]\w*\s*\([^)]*\bProtocol\b[^)]*\)\s*:")
 
 
 def _is_markdown(path: str) -> bool:
     p = path.replace("\\", "/").lower()
     return p.endswith((".md", ".markdown", ".mdown", ".mkdn"))
+
+
+def _is_js_path(path: str) -> bool:
+    return path.replace("\\", "/").lower().endswith(_JS_EXTS)
+
+
+def _strip_strings_for_line(line: str, state: str | None, allow_multiline_backtick: bool) -> tuple[str, str | None]:
+    """Strip string literals from `line`, preserving comments outside strings and tracking multi-line delimiters."""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if state is not None:
+            if line[i] == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if line.startswith(state, i):
+                i += len(state)
+                state = None
+                continue
+            i += 1
+            continue
+        ch = line[i]
+        nxt = line[i + 1] if i + 1 < n else ""
+        if ch == "#":
+            out.append(line[i:])
+            break
+        if ch == "/" and nxt == "/" and (i == 0 or line[i - 1] != ":"):
+            out.append(line[i:])
+            break
+        if ch == "/" and nxt == "*":
+            end = line.find("*/", i + 2)
+            if end == -1:
+                out.append(line[i:])
+                break
+            out.append(line[i:end + 2])
+            i = end + 2
+            continue
+        if line.startswith('"""', i) or line.startswith("'''", i):
+            delim = line[i:i + 3]
+            state = delim
+            i += 3
+            out.append(" ")
+            continue
+        if ch == "`":
+            if allow_multiline_backtick:
+                state = "`"
+                i += 1
+                out.append(" ")
+                continue
+            j = i + 1
+            while j < n:
+                if line[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if line[j] == "`":
+                    j += 1
+                    break
+                j += 1
+            i = j
+            out.append(" ")
+            continue
+        if ch in ('"', "'"):
+            q = ch
+            j = i + 1
+            while j < n:
+                if line[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if line[j] == q:
+                    j += 1
+                    break
+                j += 1
+            i = j
+            out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), state
+
+
+def _compute_line_states(text: str, allow_multiline_backtick: bool) -> list[str | None]:
+    """Return the string-literal state at the start of each 1-based line of `text`."""
+    states: list[str | None] = []
+    state: str | None = None
+    for line in text.splitlines():
+        states.append(state)
+        _, state = _strip_strings_for_line(line, state, allow_multiline_backtick)
+    return states
+
+
+def _blob_text(repo: Path | None, ref: str | None, rel_path: str | None) -> str | None:
+    if not repo or not ref or not rel_path:
+        return None
+    try:
+        r = gitops.run(repo, "cat-file", "blob", f"{ref}:{rel_path}", check=False)
+    except gitops.GitError:
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _base_allows_ellipsis(path: str, base_text: str | None) -> str | None:
+    """Return 'stub' or 'protocol' when `base_text` already uses Python Ellipsis stubs, else None."""
+    if not base_text or not _ELLIPSIS_STUB_RE.search(base_text):
+        return None
+    low = path.replace("\\", "/").lower()
+    if low.endswith(".pyi"):
+        return "stub"
+    if low.endswith(".py") and any(_PROTOCOL_CLASS_RE.match(ln) for ln in base_text.splitlines()):
+        return "protocol"
+    return None
+
+
+def _in_protocol_class(lines_before: list[str], target_line: str) -> bool:
+    """Return True if `target_line` sits inside a `class ...(Protocol):` block based on indentation."""
+    target_indent = len(target_line) - len(target_line.lstrip(" \t"))
+    min_indent = target_indent
+    for raw in reversed(lines_before):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" \t"))
+        if indent >= min_indent:
+            continue
+        if _PROTOCOL_CLASS_RE.match(raw):
+            return True
+        if indent == 0:
+            return False
+        min_indent = indent
+    return False
 
 
 def _is_unchanged_comment(text: str) -> bool:
@@ -382,59 +519,121 @@ def _is_unchanged_comment(text: str) -> bool:
     return False
 
 
-def _is_elided(text: str) -> bool:
+def _is_elided(text: str, code_outside_strings: str | None = None) -> bool:
+    stripped = text if code_outside_strings is None else code_outside_strings
     return bool(
-        _PAT_REST_OF_CODE.search(text)
-        or _PAT_REMAINS_SAME.search(text)
-        or _PAT_EXISTING_CODE.search(text)
-        or _PAT_ONLY_DOTS.match(text)
-        or _PAT_TODO_IMPLEMENT.search(text)
+        _PAT_REST_OF_CODE.search(stripped)
+        or _PAT_REMAINS_SAME.search(stripped)
+        or _PAT_EXISTING_CODE.search(stripped)
+        or _PAT_ONLY_DOTS.match(stripped)
+        or _PAT_TODO_IMPLEMENT.search(stripped)
         or _is_unchanged_comment(text)
     )
 
 
-def elided_lines(diff_text: str) -> list[tuple[str, int, str]]:
+def elided_lines(
+    diff_text: str,
+    repo: Path | None = None,
+    base_sha: str | None = None,
+    head_sha: str | None = None,
+    base_files: dict[str, str] | None = None,
+    head_files: dict[str, str] | None = None,
+) -> list[tuple[str, int, str]]:
     """Scan ONLY added lines of a unified diff for placeholder patterns.
 
     Returns [(file, line, text)]. Markdown files are ignored.
     """
     found: list[tuple[str, int, str]] = []
     path: str | None = None
+    old_path: str | None = None
     current_line: int = 0
     in_hunk: bool = False
+    str_state: str | None = None
+    allow_bt = False
+    ellipsis_mode: str | None = None
+    head_lines: list[str] | None = None
+    head_states: list[str | None] | None = None
+    hunk_new_lines: list[str] = []
+
+    def _norm_diff_path(raw: str, prefix: str) -> str:
+        p = raw[len(prefix):].strip() if raw.startswith(prefix) else raw[4:].strip()
+        if p.startswith('"') and p.endswith('"'):
+            p = p[1:-1]
+        return p.replace("\\", "/")
 
     for raw_line in diff_text.splitlines():
         if raw_line.startswith("diff --git "):
             path = None
+            old_path = None
+            in_hunk = False
+            str_state = None
+            ellipsis_mode = None
+            head_lines = None
+            head_states = None
+            hunk_new_lines = []
+        elif raw_line.startswith("--- "):
+            p = _norm_diff_path(raw_line, "--- a/")
+            old_path = None if p == "/dev/null" else p
             in_hunk = False
         elif raw_line.startswith("+++ "):
-            p = raw_line[6:].strip() if raw_line.startswith("+++ b/") else raw_line[4:].strip()
-            if p.startswith('"') and p.endswith('"'):
-                p = p[1:-1]
-            p = p.replace("\\", "/")
+            p = _norm_diff_path(raw_line, "+++ b/")
             if p == "/dev/null" or _is_markdown(p):
                 path = None
             else:
                 path = p
+                allow_bt = _is_js_path(path)
+                base_txt = (base_files.get(path) if base_files and path in base_files
+                            else (base_files.get(old_path) if base_files and old_path and old_path in base_files
+                                  else _blob_text(repo, base_sha, old_path or path)))
+                ellipsis_mode = _base_allows_ellipsis(path, base_txt)
+                head_txt = (head_files.get(path) if head_files and path in head_files
+                            else _blob_text(repo, head_sha, path))
+                if head_txt is not None:
+                    head_lines = head_txt.splitlines()
+                    head_states = _compute_line_states(head_txt, allow_bt)
+                else:
+                    head_lines = None
+                    head_states = None
             in_hunk = False
-        elif raw_line.startswith("--- "):
-            in_hunk = False
+            str_state = None
+            hunk_new_lines = []
         elif raw_line.startswith("@@"):
             m = _HUNK.match(raw_line)
             if m:
                 current_line = int(m.group(3))
                 in_hunk = True
+                str_state = None
+                hunk_new_lines = []
             else:
                 in_hunk = False
         elif in_hunk and path is not None:
             if raw_line.startswith("+") and not raw_line.startswith("+++"):
                 text = raw_line[1:]
-                if _is_elided(text):
+                enter_state = (head_states[current_line - 1]
+                               if head_states is not None and 1 <= current_line <= len(head_states)
+                               else str_state)
+                outside, str_state = _strip_strings_for_line(text, enter_state, allow_bt)
+                skip_ellipsis = False
+                if ellipsis_mode == "stub" and _PAT_BARE_ELLIPSIS.match(outside):
+                    skip_ellipsis = True
+                elif ellipsis_mode == "protocol" and _PAT_BARE_ELLIPSIS.match(outside):
+                    ctx = (head_lines[:current_line - 1]
+                           if head_lines is not None and current_line - 1 <= len(head_lines)
+                           else hunk_new_lines)
+                    skip_ellipsis = _in_protocol_class(ctx, text)
+                if not skip_ellipsis and _is_elided(text, outside):
                     found.append((path, current_line, text))
+                hunk_new_lines.append(text)
                 current_line += 1
             elif raw_line.startswith("-") and not raw_line.startswith("---"):
                 pass
             elif raw_line.startswith(" ") or raw_line == "":
+                text = raw_line[1:] if raw_line.startswith(" ") else ""
+                enter_state = (head_states[current_line - 1]
+                               if head_states is not None and 1 <= current_line <= len(head_states)
+                               else str_state)
+                _, str_state = _strip_strings_for_line(text, enter_state, allow_bt)
+                hunk_new_lines.append(text)
                 current_line += 1
     return found
 

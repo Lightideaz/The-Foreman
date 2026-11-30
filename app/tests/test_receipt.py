@@ -11,7 +11,7 @@ from unittest import mock
 
 from helpers import PY, RoomCase, git, make_repo, make_room, run_cli, write_task
 
-from connect_room import agent, config, dispatch, lifecycle, receipt, store
+from connect_room import agent, config, dispatch, lifecycle, receipt, review, store
 from connect_room.errors import ConfigError, NotFound
 from connect_room.state import Room
 from foreman_ui import commands, server
@@ -115,6 +115,52 @@ class ContextFilesTests(RoomCase):
             [], [], context_files=items,
         )
         self.assertLessEqual(len(prompt) - len(base_prompt), agent.MAX_CONTEXT_CHARS + 2)
+
+    def test_context_files_read_from_base_commit_even_when_tree_differs(self):
+        (self.repo / "AGENTS.md").write_text("Original base rules.\n", encoding="utf-8")
+        git(self.repo, "add", "AGENTS.md")
+        git(self.repo, "commit", "-q", "-m", "add base AGENTS.md")
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Uncommitted working-tree modification must not affect ref-based reads.
+        (self.repo / "AGENTS.md").write_text("Working tree override.\n", encoding="utf-8")
+        self.assertEqual(
+            agent.read_context_files(self.repo, ["AGENTS.md"], ref=base_sha),
+            [("AGENTS.md", "Original base rules.")],
+        )
+        (self.repo / "AGENTS.md").write_text("Original base rules.\n", encoding="utf-8")
+
+        tid = self.new_task(allowed=("src/", "AGENTS.md"))
+        code, _, err = self.dispatch(tid, "edits_context_file")
+        self.assertEqual(code, 0, err)
+        run1 = json.loads((self.room / "tasks" / tid / "rounds" / "1" / "run.json").read_text(encoding="utf-8"))
+        self.assertIn("CONTEXT_FILE_CHANGED (AGENTS.md)", run1["warnings"])
+        self.assertIn("CONTEXT_FILE_CHANGED", review.WARNING_TEXT)
+        brief1 = (self.room / "tasks" / tid / "rounds" / "1" / "review.md").read_text(encoding="utf-8")
+        self.assertIn("CONTEXT_FILE_CHANGED (AGENTS.md)", brief1)
+
+        code, _, err = self.cli("rework", tid)
+        self.assertEqual(code, 0, err)
+        (self.room / "tasks" / tid / "rounds" / "2" / "feedback.md").write_text(
+            "Keep original AGENTS.md.\n", encoding="utf-8",
+        )
+        state_dir = self.root / "agent-state"
+        code, _, err = self.dispatch(tid, "done_ok", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, err)
+        prompt2 = json.loads((state_dir / "argv.json").read_text(encoding="utf-8"))["prompt"]
+        self.assertIn("Original base rules.", prompt2)
+        self.assertNotIn("Injected round-1 rule.", prompt2)
+
+    def test_context_file_changed_warning_not_emitted_when_untouched(self):
+        (self.repo / "AGENTS.md").write_text("Original base rules.\n", encoding="utf-8")
+        git(self.repo, "add", "AGENTS.md")
+        git(self.repo, "commit", "-q", "-m", "add base AGENTS.md")
+
+        tid = self.new_task()
+        code, _, err = self.dispatch(tid, "done_ok")
+        self.assertEqual(code, 0, err)
+        run = json.loads((self.room / "tasks" / tid / "rounds" / "1" / "run.json").read_text(encoding="utf-8"))
+        self.assertFalse(any(w.startswith("CONTEXT_FILE_CHANGED") for w in run["warnings"]))
 
 
 class ReceiptTests(RoomCase):

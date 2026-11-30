@@ -14,7 +14,13 @@ from typing import Any
 
 from . import gitops, review
 
-WARNING_GUARDS = frozenset({"TESTS_WEAKENED", "PLACEHOLDER_CODE", "NEW_DEPENDENCY", "SECRET_IN_DIFF"})
+WARNING_GUARDS = frozenset({
+    "TESTS_WEAKENED",
+    "PLACEHOLDER_CODE",
+    "NEW_DEPENDENCY",
+    "SECRET_IN_DIFF",
+    "SECRET_IN_TEST_FIXTURE",
+})
 NOTICE_GUARDS = frozenset({"DIFF_BLOAT", "ORPHAN_CODE", "PHANTOM_IMPORT"})
 
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -94,6 +100,8 @@ _SECRET_ASSIGN_RE = re.compile(
 )
 _ENTROPY_MIN_LEN = 32
 _ENTROPY_THRESHOLD = 4.5
+_FIXTURE_UPPER_MARKERS = ("TEST", "FAKE", "DUMMY", "EXAMPLE", "SECRET_")
+_FIXTURE_HOST_MARKERS = ("example.com", "localhost")
 
 MAX_DIFF_ADDED = 400
 MAX_DIFF_ADDED_RATIO = 8
@@ -1074,6 +1082,13 @@ def shannon_entropy(text: str) -> float:
     return -sum((c / n) * math.log2(c / n) for c in counts.values())
 
 
+def _has_fixture_marker(value: str) -> bool:
+    if any(marker in value for marker in _FIXTURE_UPPER_MARKERS):
+        return True
+    low = value.lower()
+    return any(host in low for host in _FIXTURE_HOST_MARKERS)
+
+
 def check_secrets(diff_text: str, path: str | None = None) -> list[dict[str, Any]]:
     """Detect known secret key shapes or high-entropy secret assignments in added diff lines."""
     text = diff_text or ""
@@ -1083,7 +1098,7 @@ def check_secrets(diff_text: str, path: str | None = None) -> list[dict[str, Any
         entries = [{"path": _norm_path(path or "<input>"), "is_deleted": False,
                     "added": list(enumerate(text.splitlines(), 1))}]
 
-    findings: list[dict[str, Any]] = []
+    hits: list[tuple[str, int, str, str]] = []
     for entry in entries:
         if entry.get("is_deleted"):
             continue
@@ -1093,8 +1108,9 @@ def check_secrets(diff_text: str, path: str | None = None) -> list[dict[str, Any
             for label, pat in _KNOWN_SECRET_PATTERNS:
                 m = pat.search(line_text)
                 if m:
-                    prefix = m.group(0)[:4]
-                    findings.append(_finding("SECRET_IN_DIFF", fpath, ln, f"{label} detected ({prefix}...)"))
+                    val = m.group(0)
+                    prefix = val[:4]
+                    hits.append((fpath, ln, f"{label} detected ({prefix}...)", val))
                     matched_known = True
                     break
             if matched_known:
@@ -1104,10 +1120,17 @@ def check_secrets(diff_text: str, path: str | None = None) -> list[dict[str, Any
                 value = m.group(2) or m.group(3) or m.group(4) or ""
                 if len(value) >= _ENTROPY_MIN_LEN and shannon_entropy(value) > _ENTROPY_THRESHOLD:
                     prefix = value[:4]
-                    findings.append(_finding("SECRET_IN_DIFF", fpath, ln,
-                                             f"high-entropy secret assigned to `{var_name}` ({prefix}...)"))
+                    hits.append((fpath, ln, f"high-entropy secret assigned to `{var_name}` ({prefix}...)", value))
                     break
-    return findings
+
+    if not hits:
+        return []
+    guard_name = (
+        "SECRET_IN_TEST_FIXTURE"
+        if all(review.is_test_file(fpath) and _has_fixture_marker(val) for fpath, _, _, val in hits)
+        else "SECRET_IN_DIFF"
+    )
+    return [_finding(guard_name, fpath, ln, detail) for fpath, ln, detail, _ in hits]
 
 
 # ---------------------------------------------------------------- orchestrator

@@ -11,7 +11,7 @@ os.environ.setdefault("GIT_CONFIG_VALUE_0", "*")
 
 from helpers import RoomCase, git, read_run
 
-from connect_room import guards, innerloop, selfreview
+from connect_room import guards, innerloop, review, selfreview
 
 
 def _init_repo(root: Path) -> tuple[Path, str]:
@@ -401,6 +401,70 @@ class SecretInDiffGuardTests(unittest.TestCase):
         }
         self.assertFalse(selfreview.should_run(cfg, round_rec))
 
+    def test_r7_fixture_url_and_markers_in_test_file_report_nonblocking_fixture(self):
+        self.assertNotIn("SECRET_IN_TEST_FIXTURE", innerloop.BLOCKING)
+        self.assertNotIn("SECRET_IN_TEST_FIXTURE", selfreview.BLOCKING)
+        self.assertIn("SECRET_IN_TEST_FIXTURE", guards.WARNING_GUARDS)
+        self.assertIn("SECRET_IN_TEST_FIXTURE", review.WARNING_TEXT)
+
+        aws_example = "AKIA" + "IOSFODNN7EXAMPLE"
+        stripe_test = "sk_live_" + "TEST_12345678"
+        gh_fake = "ghp_" + "FAKE1234567890"
+        slack_dummy = "xoxb-" + "DUMMY-123456"
+        secret_marker = "SECRET_" + "AbCdEfGhIjKlMnOpQrStUvWxYz123456"
+        diff = (
+            "--- a/tests/test_auth.py\n"
+            "+++ b/tests/test_auth.py\n"
+            "@@ -1,0 +1,7 @@\n"
+            '+callback_token = "https://example.com/oauth/callback?token=AbCdEfGhIjKlMnOpQrStUvWxYz123456"\n'
+            '+local_token = "http://localhost:8080/webhook?secret=XyZ9876543210AbCdEfGhIjKlMnOpQrS"\n'
+            f'+AWS_KEY = "{aws_example}"\n'
+            f'+STRIPE_KEY = "{stripe_test}"\n'
+            f'+GH_TOKEN = "{gh_fake}"\n'
+            f'+SLACK_TOKEN = "{slack_dummy}"\n'
+            f'+API_SECRET = "{secret_marker}"\n'
+        )
+        hits = guards.check_secrets(diff)
+        self.assertEqual(len(hits), 7)
+        self.assertTrue(all(h["guard"] == "SECRET_IN_TEST_FIXTURE" for h in hits))
+
+        cfg = {"verify": {"review_pass": True}, "policy": {"shadow": []}}
+        round_rec = {
+            "run_status": "COMPLETED",
+            "agent_status": "DONE",
+            "git": {"snapshot": "COMMITTED", "snapshot_sha": "abc1234"},
+            "warnings": ["SECRET_IN_TEST_FIXTURE"],
+        }
+        self.assertTrue(selfreview.should_run(cfg, round_rec))
+
+    def test_r7_real_looking_key_in_test_file_or_mixed_stays_secret_in_diff(self):
+        real_stripe = "sk_live_" + "51H8abcdef123456"
+        high_val = "".join(chr(33 + (i * 11) % 90) for i in range(40)).replace('"', "x").replace("\\", "y")
+        test_real_diff = (
+            "--- a/tests/test_auth.py\n"
+            "+++ b/tests/test_auth.py\n"
+            "@@ -1,0 +1,2 @@\n"
+            f'+STRIPE_KEY = "{real_stripe}"\n'
+            f'+test_api_key = "{high_val}"\n'
+        )
+        hits = guards.check_secrets(test_real_diff)
+        self.assertEqual(len(hits), 2)
+        self.assertTrue(all(h["guard"] == "SECRET_IN_DIFF" for h in hits))
+
+        mixed_diff = (
+            "--- a/tests/test_auth.py\n"
+            "+++ b/tests/test_auth.py\n"
+            "@@ -1,0 +1,1 @@\n"
+            '+callback_token = "https://example.com/oauth/callback?token=AbCdEfGhIjKlMnOpQrStUvWxYz123456"\n'
+            "--- a/src/prod.py\n"
+            "+++ b/src/prod.py\n"
+            "@@ -1,0 +1,1 @@\n"
+            '+prod_token = "https://example.com/oauth/callback?token=AbCdEfGhIjKlMnOpQrStUvWxYz123456"\n'
+        )
+        mixed_hits = guards.check_secrets(mixed_diff)
+        self.assertEqual(len(mixed_hits), 2)
+        self.assertTrue(all(h["guard"] == "SECRET_IN_DIFF" for h in mixed_hits))
+
 
 class GuardsRepoIntegrationTests(unittest.TestCase):
     def test_r1_check_repo_diff_returns_guard_shape_and_skips_unknown_lang(self):
@@ -485,6 +549,24 @@ class GuardsDispatchTests(RoomCase):
         self.assertIn("PLACEHOLDER_CODE", brief)
         self.assertIn("AKIA...", brief)
         self.assertNotIn("IOSFODNN7EXAMPLE", brief)
+
+    def test_r1_dispatch_fixture_url_in_test_file_runs_review_and_warns_nonblocking(self):
+        toml = self.room / "room.toml"
+        toml.write_text(
+            toml.read_text(encoding="utf-8").replace(
+                'room_run = "after_round"',
+                'room_run = "after_round"\nreview_pass = true',
+            ),
+            encoding="utf-8",
+        )
+        tid = self.new_task(allowed=("tests/", "src/"))
+        code, _, err = self.dispatch(tid, "secret_test_fixture")
+        self.assertEqual(code, 0, err)
+
+        run = read_run(self.room, tid)
+        self.assertIn("SECRET_IN_TEST_FIXTURE", run["warnings"])
+        self.assertNotIn("SECRET_IN_DIFF", run["warnings"])
+        self.assertIsNotNone(run["review_pass"])
 
 
 if __name__ == "__main__":

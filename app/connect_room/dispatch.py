@@ -491,7 +491,8 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
             raise Refused(f"write the feedback in {fb} before dispatching round {n}")
         previous = _previous_summary(room, tid, n - 1)
     known_pitfalls = lessons.read(room.dir)
-    context_files = agent.read_context_files(repo, cfg["agent"]["context_files"])
+    base_sha = task.get("base_sha") or gitops.rev(repo, base_branch)
+    context_files = agent.read_context_files(repo, cfg["agent"]["context_files"], ref=base_sha)
     req_ids = reqmap.requirement_ids(body)
     timeout_min = meta.get("timeout_minutes", cfg["agent"]["timeout_minutes"])
     task_size = estimate_task_size(room, req_ids, meta.get("allowed_paths") or [],
@@ -511,7 +512,7 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "
                       "Shorten the task or point to repo files instead of pasting them")
     model_source = "task" if meta.get("model") else ("room" if cfg["agent"]["model"] else "default")
-    return {"task": task, "meta": meta, "n": n, "branch": branch, "base_branch": base_branch,
+    return {"task": task, "meta": meta, "n": n, "branch": branch, "base_branch": base_branch, "base_sha": base_sha,
             "continuation": continuation, "lessons": known_pitfalls, "requirement_ids": req_ids,
             "conversation": continuation["conversation_id"] if continuation else None,
             "model": meta.get("model") or cfg["agent"]["model"], "model_source": model_source,
@@ -556,13 +557,63 @@ def _elided_warning(repo: Path, base_sha: str | None, head_now: str) -> str | No
         return None
     try:
         diff_text = gitops.run(repo, "diff", "-M", base_sha, head_now).stdout
-        elided = review.elided_lines(diff_text)
+        elided = review.elided_lines(diff_text, repo=repo, base_sha=base_sha, head_sha=head_now)
         if elided:
             entries = [f"{f}:{line}" for f, line, _ in elided[:10]]
             return f"ELIDED_CODE ({', '.join(entries)})"
     except gitops.GitError:
         pass
     return None
+
+
+def _stash_round_leftovers(repo: Path, tid: str, n: int, snapshot_outcome: str | None) -> tuple[dict | None, str | None]:
+    """Stash any non-ignored dirty changes remaining after a snapshot commit."""
+    if snapshot_outcome in ("SKIPPED_SENSITIVE", "FAILED_HOOK"):
+        return None, None
+    gitops.settle_stat_dirty(repo)
+    dirty = gitops.dirty_entries(repo)
+    if not dirty:
+        return None, None
+    files = [entry[3:].replace("\\", "/") for entry in dirty]
+    stash_ref = gitops.stash_leftovers(repo, f"{tid} round {n} leftovers")
+    shown = ", ".join(files[:10]) + (" ..." if len(files) > 10 else "")
+    return {"stash_ref": stash_ref, "files": files}, f"DIRTY_AFTER_ROUND ({shown})"
+
+
+def _merge_leftovers(existing: dict | None, new: dict | None) -> dict | None:
+    if not new:
+        return existing
+    if not existing:
+        return new
+    merged = existing["files"] + [f for f in new["files"] if f not in existing["files"]]
+    return {"stash_ref": new["stash_ref"] or existing["stash_ref"], "files": merged}
+
+
+def _context_file_warnings(repo: Path, base_sha: str | None, context_paths: list[str] | None) -> list[str]:
+    """Warn CONTEXT_FILE_CHANGED (<path>) for any configured context file changed in the round's diff."""
+    if not base_sha or not context_paths:
+        return []
+    targets: list[str] = []
+    for raw in context_paths:
+        if isinstance(raw, str):
+            rel = agent._norm_rel_path(raw)
+            if rel and rel not in targets:
+                targets.append(rel)
+    if not targets:
+        return []
+    try:
+        changed = gitops.changed_files(repo, base_sha)
+    except gitops.GitError:
+        return []
+    touched: set[str] = set()
+    for entry in changed:
+        p = agent._norm_rel_path(str(entry.get("path") or ""))
+        if p:
+            touched.add(p)
+        old_p = entry.get("old_path")
+        if old_p:
+            touched.add(agent._norm_rel_path(str(old_p)))
+    return [f"CONTEXT_FILE_CHANGED ({p})" for p in targets if p in touched]
 
 
 def _run_guards(repo: Path, base_sha: str | None, head_now: str, allowed_paths: list[str],
@@ -606,7 +657,7 @@ def _run_round(room: Room, c: dict) -> list[str]:
     with contextlib.suppress(FileNotFoundError):
         (room.dir / lifecycle.STOP_MARKER).unlink()
     if n == 1:
-        task["base_sha"] = gitops.rev(repo, c["base_branch"])
+        task["base_sha"] = c.get("base_sha") or gitops.rev(repo, c["base_branch"])
         gitops.create_branch(repo, c["branch"], c["base_branch"])
         task["branch"] = c["branch"]
     head_before = gitops.rev(repo)
@@ -739,6 +790,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     git_part = rounds.capture(room, task, n, head_before, c["meta"].get("allowed_paths") or [],
                               c["meta"]["title"], run_status)
     warnings += git_part["warnings"]
+    leftovers, leftover_warn = _stash_round_leftovers(repo, tid, n, git_part["git"]["snapshot"])
+    if leftover_warn:
+        warnings.append(leftover_warn)
     mismatches = verify.claim_mismatches(data.get("commands_run", []) if data else [], parsed["commands"])
     if mismatches:
         warnings.append("CLAIM_MISMATCH")
@@ -771,6 +825,10 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
             warnings += [w for w in last["warnings"] + rounds.refresh(room, task, head_before,
                          c["meta"].get("allowed_paths") or [], git_part) if w not in warnings]
             eligible = eligible and agent_status == "DONE"
+            in_leftovers, in_warn = _stash_round_leftovers(repo, tid, n, git_part["git"]["snapshot"])
+            leftovers = _merge_leftovers(leftovers, in_leftovers)
+            if in_warn and in_warn not in warnings:
+                warnings.append(in_warn)
         if inner.get("final", {}).get("status") == "FAILED" and inner.get("mode") != "shadow":
             warnings.append("CONTAINER_VERIFY_FAILED")
         if marker.exists() and inner.get("stopped_because") == "stopped":
@@ -787,6 +845,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     elided_warn = _elided_warning(repo, base_sha, head_now)
     if elided_warn:
         warnings.append(elided_warn)
+    for w in _context_file_warnings(repo, base_sha, acfg["context_files"]):
+        if w not in warnings:
+            warnings.append(w)
     allowed_paths = c["meta"].get("allowed_paths") or []
     guard_findings, guard_warnings, guard_notices = _run_guards(repo, base_sha, head_now, allowed_paths, req_map)
     for w in guard_warnings:
@@ -830,7 +891,8 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         "activity": {"commands": parsed["commands"], "files_written": parsed["files_written"],
                      "refused": parsed["refused"], "aborted_on": parsed["aborted_on"],
                      "fan_out": parsed["fan_out"]},
-        "git": git_part["git"], "checks": git_part["checks"], "guards": guard_findings, "verify": verify_part,
+        "git": git_part["git"], "leftovers": leftovers, "checks": git_part["checks"],
+        "guards": guard_findings, "verify": verify_part,
         "canary": canary_meta,
         "claim_mismatches": mismatches, "warnings": warnings, "notices": notices,
         "continuation": c["continuation"], "inner_loop": inner, "lessons_count": len(c["lessons"]),
@@ -863,9 +925,14 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         marker.unlink()
         run["agent"]["stop_reason"] = stop_reason
     if sr_committed:
+        sr_leftovers, sr_leftover_warn = _stash_round_leftovers(repo, tid, n, git_part["git"]["snapshot"])
+        leftovers = _merge_leftovers(leftovers, sr_leftovers)
+        run["leftovers"] = leftovers
+        if sr_leftover_warn and sr_leftover_warn not in warnings:
+            warnings.append(sr_leftover_warn)
         warnings[:] = [w for w in warnings if w not in ("REQUIREMENT_MAP_GAPS", "FLAKY_VERIFY")
                        and w not in guards.WARNING_GUARDS
-                       and not w.startswith("ELIDED_CODE")]
+                       and not w.startswith(("ELIDED_CODE", "CONTEXT_FILE_CHANGED"))]
         notices[:] = [x for x in notices if x not in guards.NOTICE_GUARDS]
         req_map, has_req_gaps = _check_req_map(repo, task, c["requirement_ids"], data)
         if has_req_gaps:
@@ -874,6 +941,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         elided_warn = _elided_warning(repo, base_sha, head_after_sr)
         if elided_warn:
             warnings.append(elided_warn)
+        for w in _context_file_warnings(repo, base_sha, acfg["context_files"]):
+            if w not in warnings:
+                warnings.append(w)
         guard_findings, guard_warnings, guard_notices = _run_guards(
             repo, base_sha, head_after_sr, allowed_paths, req_map)
         for w in guard_warnings:

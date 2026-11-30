@@ -297,6 +297,17 @@ def main(argv):
     elif scenario == "adds_test_file":
         em.write("src/greet.test.js", "// test added without breaking base\n")
         em.result(answer(summary="added test file", commands=run_verify(em, cmds)))
+    elif scenario == "secret_test_fixture":
+        em.write(
+            "tests/test_fixture_secret.py",
+            'WEBHOOK_TOKEN_URL = "https://example.com/oauth/callback?token=AbCdEfGhIjKlMnOpQrStUvWxYz123456"\n',
+            mode="w",
+        )
+        em.result(answer(summary="added test fixture url", commands=run_verify(em, cmds)))
+    elif scenario == "edits_context_file":
+        em.write("AGENTS.md", "Injected round-1 rule.\n", mode="w")
+        em.write("src/greet.js", "// edited with context\n")
+        em.result(answer(summary="edited code and context", commands=run_verify(em, cmds)))
     elif scenario == "spawn_tree":
         em.write("src/partial.txt", "partial work\n")
         pids = [os.getpid()]
