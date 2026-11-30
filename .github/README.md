@@ -121,10 +121,10 @@ The Foreman automates the relay and keeps the human-grade checks:
 ## Quick start
 
 ```powershell
-# 1. Get the tool
-git clone <this repository> C:\Tools\the-foreman
+# 1. Get the tool (or download the zip from the Releases page and extract it to C:\Tools\the-foreman)
+git clone https://github.com/Lightideaz/The-Foreman.git C:\Tools\the-foreman
 cd C:\Tools\the-foreman
-python -m unittest discover -s app\tests      # 128 tests, about two minutes
+python -m unittest discover -s app\tests      # optional self-test: about 570 tests, 20-25 minutes
 ```
 
 The folder holds three things:
@@ -177,7 +177,7 @@ Follow these steps from a fresh clone to your first accepted task with any manag
 
 1. **Install from a fresh clone**
    ```powershell
-   git clone <this repository> C:\Tools\the-foreman
+   git clone https://github.com/Lightideaz/The-Foreman.git C:\Tools\the-foreman
    cd C:\Tools\the-foreman
    ```
 2. **Check the machine**
