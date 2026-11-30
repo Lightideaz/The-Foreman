@@ -17,12 +17,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable
 
-from connect_room import config, proc
+from connect_room import config, proc, render
 
 from . import manager_cost
 
 SNAPSHOT_EMAILS = ("foreman@localhost", "connect-room@localhost")
-FINISHED = ("ACCEPTED", "REJECTED")
+FINISHED = ("ACCEPTED", "REJECTED", "MERGED_MANUALLY")
 RANGES = {"7d": 7, "30d": 30, "all": None}
 CHECK_KINDS = (("typecheck", ("typecheck", "tsc", "mypy", "pyright")),
                ("format", ("format", "prettier", "black --check")),
@@ -117,20 +117,75 @@ def _limit_minutes(task_dir: Path, room_limit: int) -> int:
         return room_limit
 
 
+def _round_usage_entries(run: dict) -> list[tuple[str, dict[str, int | None]]]:
+    """Return [(model_label, normalized_usage)] for every execution in a round without double counting."""
+    if not isinstance(run, dict):
+        return []
+    agent_block = run.get("agent") if isinstance(run.get("agent"), dict) else {}
+    default_model = run.get("model") or agent_block.get("model")
+    if not isinstance(default_model, str) or not default_model.strip():
+        default_model = "agy default"
+    else:
+        default_model = default_model.strip()
+
+    entries: list[tuple[str, dict[str, int | None]]] = []
+    attempts = agent_block.get("attempts")
+    att_entries: list[tuple[str, dict[str, int | None]]] = []
+    if isinstance(attempts, list):
+        for att in attempts:
+            if not isinstance(att, dict):
+                continue
+            u = render.normalize_usage(att.get("usage"))
+            if u is not None:
+                m = att.get("model")
+                m_name = m.strip() if isinstance(m, str) and m.strip() else default_model
+                att_entries.append((m_name, u))
+    if att_entries:
+        entries.extend(att_entries)
+    else:
+        main_u = render.normalize_usage(agent_block.get("usage"))
+        if main_u is not None:
+            entries.append((default_model, main_u))
+
+    inner = run.get("inner_loop")
+    if isinstance(inner, dict):
+        inner_entries: list[tuple[str, dict[str, int | None]]] = []
+        for it in inner.get("iterations") or []:
+            if isinstance(it, dict) and isinstance(it.get("agent"), dict):
+                it_ag = it["agent"]
+                u = render.normalize_usage(it_ag.get("usage"))
+                if u is not None:
+                    m = it_ag.get("model")
+                    m_name = m.strip() if isinstance(m, str) and m.strip() else default_model
+                    inner_entries.append((m_name, u))
+        if inner_entries:
+            entries.extend(inner_entries)
+        else:
+            iu = render.normalize_usage(inner.get("usage"))
+            if iu is not None:
+                entries.append((default_model, iu))
+
+    rp = run.get("review_pass")
+    if isinstance(rp, dict):
+        sr_u = render.normalize_usage(rp.get("usage"))
+        if sr_u is not None:
+            m = rp.get("model")
+            m_name = m.strip() if isinstance(m, str) and m.strip() else default_model
+            entries.append((m_name, sr_u))
+
+    if not entries:
+        top_u = render.normalize_usage(run.get("usage"))
+        if top_u is not None:
+            entries.append((default_model, top_u))
+    return entries
+
+
 def _executor_usage(rounds: list[dict]) -> dict[str, int] | None:
     ex_in = ex_out = ex_total = 0
     has_usage = False
     for r in rounds:
-        run = r["run"]
-        agent_block = run.get("agent") if isinstance(run.get("agent"), dict) else {}
-        usages = [agent_block.get("usage") or run.get("usage")]
-        inner = run.get("inner_loop")
-        if isinstance(inner, dict):
-            for it in inner.get("iterations") or []:
-                if isinstance(it, dict) and isinstance(it.get("agent"), dict):
-                    usages.append(it["agent"].get("usage"))
-        for u in usages:
-            if isinstance(u, dict) and any(k in u for k in ("input_tokens", "output_tokens", "total_tokens")):
+        for _, u in _round_usage_entries(r["run"]):
+            if any(u.get(k) is not None for k in ("input_tokens", "output_tokens", "total_tokens")):
                 has_usage = True
                 ui = _pos_int(u.get("input_tokens"))
                 uo = _pos_int(u.get("output_tokens"))
@@ -139,6 +194,44 @@ def _executor_usage(rounds: list[dict]) -> dict[str, int] | None:
                 ex_out += uo
                 ex_total += ut
     return {"input": ex_in, "output": ex_out, "total": ex_total} if has_usage else None
+
+
+def _aggregate_usage_details(details: list[dict]) -> dict[str, object] | None:
+    if not details:
+        return None
+    total = render.sum_usages(details)
+    if total is None:
+        return None
+    by_model_items: dict[str, list[dict]] = {}
+    for d in details:
+        for m_name, m_u in (d.get("by_model") or {}).items():
+            by_model_items.setdefault(m_name, []).append(m_u)
+    return {
+        **total,
+        "by_model": {
+            m_name: summed
+            for m_name in sorted(by_model_items)
+            if (summed := render.sum_usages(by_model_items[m_name])) is not None
+        },
+    }
+
+
+def _executor_usage_detail(rounds: list[dict]) -> dict[str, object] | None:
+    by_model_items: dict[str, list[dict[str, int | None]]] = {}
+    all_items: list[dict[str, int | None]] = []
+    for r in rounds:
+        for model_name, u in _round_usage_entries(r["run"]):
+            all_items.append(u)
+            by_model_items.setdefault(model_name, []).append(u)
+    total = render.sum_usages(all_items)
+    if total is None:
+        return None
+    by_model: dict[str, dict[str, int | None]] = {}
+    for model_name in sorted(by_model_items):
+        summed = render.sum_usages(by_model_items[model_name])
+        if summed is not None:
+            by_model[model_name] = summed
+    return {**total, "by_model": by_model}
 
 
 def _task_window(state: dict, rounds: list[dict], created: datetime | None,
@@ -187,7 +280,8 @@ def task_record(task_dir: Path, room_limit: int, git: GitReader | None,
     record = {"id": state["id"], "title": state.get("title", ""), "status": state.get("status", "?"),
               "rounds": state.get("rounds", len(rounds)), "created": created.isoformat() if created else None,
               "updated": history[-1].get("ts") if history else None,
-              "accepted_commit": (state.get("accepted_commit") or "")[:7] or None,
+              "accepted_commit": (state.get("accepted_commit") or state.get("merged_commit") or "")[:7] or None,
+              "merged_commit": (state.get("merged_commit") or "")[:7] or None,
               "report_round": rounds[-1]["n"] if rounds else None}
     # Manager commits on the branch (read-only git).
     commits = git.branch_commits(state["base_sha"], state["branch"]) if git and state.get("base_sha") and state.get("branch") else None
@@ -219,10 +313,25 @@ def task_record(task_dir: Path, room_limit: int, git: GitReader | None,
     record["warnings"] = sorted({w for r in rounds for w in (r["run"].get("warnings") or []) if isinstance(w, str)})
     record["verify_runs"] = sum(len(r["manual"]) for r in rounds) + sum(
         1 for r in rounds if (r["run"].get("verify") or {}).get("source") == "room")
-    record["models"] = [m for m in (r["run"].get("model") for r in rounds) if isinstance(m, str) and m]
-    record["efforts"] = [e for e in (r["run"].get("effort") for r in rounds) if isinstance(e, str) and e]
+    def _run_model(run: dict) -> str | None:
+        m = run.get("model") or (run.get("agent") if isinstance(run.get("agent"), dict) else {}).get("model")
+        return m.strip() if isinstance(m, str) and m.strip() else None
+
+    def _run_effort(run: dict) -> str | None:
+        e = run.get("effort") or (run.get("agent") if isinstance(run.get("agent"), dict) else {}).get("effort")
+        return e.strip() if isinstance(e, str) and e.strip() else None
+
+    record["models"] = [m for m in (_run_model(r["run"]) for r in rounds) if m]
+    record["efforts"] = [e for e in (_run_effort(r["run"]) for r in rounds) if e]
     record["denied"] = sum(len((r["run"].get("activity") or {}).get("refused") or []) for r in rounds)
     record["executor_usage"] = _executor_usage(rounds)
+    record["executor_usage_detail"] = _executor_usage_detail(rounds)
+    week_dt = created or next((dt for dt in (_parse_ts(r["run"].get("started_at")) for r in rounds) if dt), None)
+    if week_dt is not None:
+        day = week_dt.date()
+        record["_usage_week"] = (day - timedelta(days=day.weekday())).isoformat()
+    else:
+        record["_usage_week"] = None
     record["_window"] = _task_window(state, rounds, created, task_events, now)
     return record
 
@@ -282,7 +391,7 @@ def _read_room_events(room_dir: Path) -> tuple[dict[str, int], dict[str, dict[st
             ts = _parse_ts(e.get("ts"))
             if ts is not None and "created" not in times.setdefault(tid, {}):
                 times[tid]["created"] = ts
-        elif ev in ("task_accepted", "task_rejected"):
+        elif ev in ("task_accepted", "task_rejected", "task_merged_manually"):
             ts = _parse_ts(e.get("ts"))
             if ts is not None:
                 times.setdefault(tid, {})["finished"] = ts
@@ -338,6 +447,29 @@ def build_report(room_dir: Path, range_key: str = "all", now: datetime | None = 
         "total": sum(u["total"] for u in exec_tasks),
         "tasks_with_usage": len(exec_tasks),
     }
+    exec_details = [r["executor_usage_detail"] for r in records if r["executor_usage_detail"] is not None]
+    room_exec_detail = _aggregate_usage_details(exec_details)
+
+    weekly_buckets: dict[str, list[dict]] = {}
+    for r in records:
+        wk = r.get("_usage_week")
+        if wk and r.get("executor_usage_detail") is not None:
+            weekly_buckets.setdefault(wk, []).append(r["executor_usage_detail"])
+    weekly_usage: list[dict] = []
+    for wk in sorted(weekly_buckets):
+        details = weekly_buckets[wk]
+        agg = _aggregate_usage_details(details)
+        if agg is None:
+            continue
+        wk_start = datetime.fromisoformat(wk).date()
+        weekly_usage.append({
+            "week": wk,
+            "from": wk,
+            "to": (wk_start + timedelta(days=6)).isoformat(),
+            "tasks": len(details),
+            **agg,
+        })
+
     finished = [r for r in records if r["status"] in FINISHED]
     n = len(finished)
     durations = [d for r in records for d in r["round_durations"]]
@@ -354,6 +486,8 @@ def build_report(room_dir: Path, range_key: str = "all", now: datetime | None = 
     counts = {
         "tasks": len(records), "finished": n, "open": len(records) - n,
         "accepted": sum(r["status"] == "ACCEPTED" for r in records),
+        "merged_manually": sum(r["status"] == "MERGED_MANUALLY" for r in records),
+        "done": sum(r["status"] in ("ACCEPTED", "MERGED_MANUALLY") for r in records),
         "rejected": sum(r["status"] == "REJECTED" for r in records),
         "first_pass": sum(r["first_pass"] for r in finished), "clean_verify": sum(r["clean_verify"] for r in finished),
         "timeouts": sum(r["timed_out"] for r in finished), "interrupted": sum(r["interrupted"] for r in finished),
@@ -382,9 +516,11 @@ def build_report(room_dir: Path, range_key: str = "all", now: datetime | None = 
         "executor": {"models": models or ({cfg["agent"].get("model") or "default": 0}),
                      "efforts": efforts or ({cfg["agent"].get("effort") or "default": 0}),
                      "source": "rounds" if models else "room"},
-        "tokens": {"executor": room_exec, "manager": room_mgr},
+        "tokens": {"executor": room_exec, "executor_detail": room_exec_detail, "weekly": weekly_usage, "manager": room_mgr},
         "tasks": [{k: r[k] for k in ("id", "title", "status", "rounds", "first_pass", "clean_verify", "duration_s",
                                      "timed_out", "interrupted", "aborted", "warnings", "failed_checks", "failure_class",
-                                     "accepted_commit", "report_round", "created", "executor_usage", "manager_usage")}
-                  | {"manager_commits": len(r["manager_commits"])} for r in records],
+                                     "accepted_commit", "merged_commit", "report_round", "created", "executor_usage",
+                                     "executor_usage_detail", "manager_usage")}
+                  | {"models": list(dict.fromkeys(r["models"])), "manager_commits": len(r["manager_commits"])}
+                  for r in records],
     }

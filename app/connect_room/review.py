@@ -49,6 +49,7 @@ WARNING_TEXT = {
     "CANARY_TOUCHED": "the executor touched or leaked the round's canary environment variable",
     "AUTH_REQUIRED": "agy needs you to sign in; open Antigravity or run `agy` and sign in",
     "TASK_LOOKS_BIG": "the task looks large for one round based on its size or similar past rounds, so consider splitting it",
+    "MERGED_MANUALLY": "the task's work reached the base branch outside accept and was marked merged by hand",
 }
 
 # Generic risk signals in added lines (no project specifics: the tool is project-neutral).
@@ -158,6 +159,7 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
           manual: dict | None = None, owner_edits: list[dict] | None = None) -> str:
     git, verify, agent = run.get("git") or {}, run.get("verify") or {}, run.get("agent") or {}
     checks = run.get("checks") or {}
+    model_label = ", ".join(render.usage_models(run, default="agy default"))
     lines = [f"# Review brief - {tid} round {n}", "", f"**{title}**", "",
              f"- Verdict hint: **{run.get('verdict_hint')}** | run {run.get('run_status')} | executor "
              f"{run.get('agent_status') or '-'} | verify **{verify.get('status')}**"
@@ -165,21 +167,34 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
              f"- Model: {agent.get('model') or 'agy default'}"
              + (f" (fell back from {agent['model_fallback'].get('from')})" if agent.get("model_fallback") else "")
              + (f" | continues round {run['continuation']['of_round']}" if run.get("continuation") else "")
-             + f" | {run.get('duration_s', '-')}s", ""]
+             + f" | {run.get('duration_s', '-')}s",
+             f"- Tokens: {render.format_usage(render.round_usage(run), model=model_label)}", ""]
 
     loop = run.get("inner_loop")
     if loop:
         fixes = [i for i in loop.get("iterations") or [] if i.get("k")]
         final = loop.get("final") or {}
         stopped = innerloop.stopped_because(loop)
+        loop_usage = render.normalize_usage(loop.get("usage")) or render.sum_usages(
+            it["agent"].get("usage") for it in fixes if isinstance(it.get("agent"), dict)
+        )
         lines += [f"- Inner loop: {len(fixes)} fix iteration(s), stopped: **{stopped}**"
                   + (f", container verify {final.get('status')}" if final else "")
-                  + (f" ({final['failure_class']})" if final.get("failure_class") else ""), ""]
+                  + (f" ({final['failure_class']})" if final.get("failure_class") else "")
+                  + (f" | tokens: {render.format_usage(loop_usage, model=agent.get('model') or 'agy default')}"
+                     if loop_usage else ""), ""]
         for it in fixes:
             files = ", ".join(f["path"] for f in it.get("files") or []) or "no files"
             lines.append(f"  - fix {it['k']}: {files}" + (f" - {', '.join(it['warnings'])}" if it.get("warnings") else ""))
         if fixes:
             lines.append("")
+
+    rp = run.get("review_pass")
+    if isinstance(rp, dict):
+        rp_usage = render.normalize_usage(rp.get("usage"))
+        if rp_usage is not None:
+            rp_model = rp.get("model") or agent.get("model") or "agy default"
+            lines += [f"- Self-review ({rp.get('mode') or 'active'}): tokens: {render.format_usage(rp_usage, model=rp_model)}", ""]
 
     reqs = _section(body, ("requirements",))
     crit = _section(body, ("acceptance criteria",))

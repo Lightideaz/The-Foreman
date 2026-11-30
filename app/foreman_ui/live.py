@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from connect_room import config
+from connect_room import config, render
 from connect_room.errors import RoomError, UsageError
 
 WRITE_TOOLS = frozenset({
@@ -322,6 +322,21 @@ def _round_summary(round_no: int, round_dir: Path, repo: Path | None) -> dict[st
                     "room_exit_code": cmd.get("room_exit_code"),
                     "timed_out": bool(cmd.get("timed_out", False)),
                 })
+    agent_block = run_data.get("agent") if isinstance(run_data.get("agent"), dict) else {}
+    raw_model = agent_block.get("model") or run_data.get("model")
+    model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else None
+    models = render.usage_models(run_data, default="agy default")
+    usage = render.round_usage(run_data)
+    inner_block = run_data.get("inner_loop") if isinstance(run_data.get("inner_loop"), dict) else None
+    inner_usage = None
+    if inner_block is not None:
+        inner_usage = render.normalize_usage(inner_block.get("usage")) or render.sum_usages(
+            it["agent"].get("usage")
+            for it in (inner_block.get("iterations") or [])
+            if isinstance(it, dict) and isinstance(it.get("agent"), dict)
+        )
+    rp_block = run_data.get("review_pass") if isinstance(run_data.get("review_pass"), dict) else None
+    sr_usage = render.normalize_usage(rp_block.get("usage")) if rp_block is not None else None
     return {
         "round": round_no,
         "status": run_data.get("run_status") if isinstance(run_data.get("run_status"), str) else None,
@@ -330,6 +345,11 @@ def _round_summary(round_no: int, round_dir: Path, repo: Path | None) -> dict[st
         "duration_s": duration_s,
         "started_at": run_data.get("started_at") if isinstance(run_data.get("started_at"), str) else None,
         "ended_at": run_data.get("ended_at") if isinstance(run_data.get("ended_at"), str) else None,
+        "model": model,
+        "models": models,
+        "usage": usage,
+        "inner_loop_usage": inner_usage,
+        "review_pass_usage": sr_usage,
         "files": _round_files(run_data, repo),
         "warnings": warnings,
         "verify": {

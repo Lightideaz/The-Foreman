@@ -720,9 +720,11 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         attempt_results.append(parsed.get("result"))
         auth_req = bool(auth_out.get("detected")) or agent.auth_required(stderr_text)
         quota = None if auth_req else agent.quota_exhausted(parsed, stderr_text, exit_code)
+        att_usage = render.normalize_usage((parsed.get("result") or {}).get("usage"))
         attempts.append({"model": model or None, "effort": effort or None, "exit_code": exit_code,
                          "timed_out": timed_out, "quota_exhausted": quota,
-                         "conversation_id": parsed["conversation_id"], "files_written": parsed["files_written"]})
+                         "conversation_id": parsed["conversation_id"], "files_written": parsed["files_written"],
+                         "usage": att_usage})
         if auth_req:
             break
         fallback_target = acfg["fallback_model"] or acfg["model"]
@@ -816,6 +818,13 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
                             time.monotonic() + minutes * 60 + min(90.0, 15.0 * minutes))
 
         inner, last = innerloop.run(room, c, launch, last_conv, warnings, eligible, canary_value=canary_value)
+        if isinstance(inner, dict):
+            inner_usages = []
+            for it in inner.get("iterations") or []:
+                if isinstance(it, dict) and isinstance(it.get("agent"), dict):
+                    it["agent"]["usage"] = render.normalize_usage(it["agent"].get("usage"))
+                    inner_usages.append(it["agent"]["usage"])
+            inner["usage"] = render.sum_usages(inner_usages)
         if last:  # the round's answer and evidence are now the last fix iteration's
             parsed, res = last["parsed"], last["res"]
             envelope = parsed["result"] or {}
@@ -869,11 +878,15 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     # Candidate lessons are recorded only. The manager confirms each one with `lesson add`; nothing is
     # written to LESSONS.md automatically (a bad line would reach every later prompt).
     candidates = [cand[:300] for cand in lessons.find_candidates(room, tid, n, {"verify": verify_part, "inner_loop": inner})]
+    main_usage = render.sum_usages(att.get("usage") for att in attempts)
+    inner_usage = inner.get("usage") if isinstance(inner, dict) else None
+    round_usage = render.sum_usages([main_usage, inner_usage])
 
     run = {
         "schema": 1, "task_id": tid, "round": n, "room_version": __version__, "title": c["meta"]["title"],
         "base_branch": c["base_branch"], "started_at": started_at, "ended_at": store.now_iso(),
         "duration_s": duration,
+        "usage": round_usage,
         "agent": {
             "command": acfg["command"], "version": c["version"],
             "version_matches_tested": not acfg["tested_version"] or c["version"] == acfg["tested_version"],
@@ -883,7 +896,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
             "model_fallback": fallback, "attempts": attempts,
             "exit_code": exit_code, "conversation_id": envelope.get("conversation_id") or parsed["conversation_id"],
             "status": envelope.get("status"), "error": envelope.get("error"),
-            "denied_actions": parsed["denied_actions"], "usage": envelope.get("usage"), "stop_reason": stop_reason,
+            "denied_actions": parsed["denied_actions"], "usage": main_usage, "stop_reason": stop_reason,
             "slash_commands": acfg["slash_commands"], "fan_out_allowed": acfg["fan_out"],
         },
         "run_status": run_status, "result_status": res["status"], "result_problems": res["problems"],
@@ -961,19 +974,26 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         run["requirement_map"] = req_map
         run["guards"] = guard_findings
         run["lessons"] = {"candidates": candidates}
-    if review_pass is not None and not any(w.startswith("CANARY_TOUCHED") for w in warnings):
+    sr_usage = None
+    if review_pass is not None:
         sr_out_path = rdir / "self-review" / "agy-stdout.jsonl"
         sr_err_path = rdir / "self-review" / "agy-stderr.log"
         sr_out = sr_out_path.read_bytes().decode("utf-8", "replace") if sr_out_path.exists() else ""
         sr_err = sr_err_path.read_bytes().decode("utf-8", "replace") if sr_err_path.exists() else ""
         sr_parsed = agent.parse_stream(sr_out, repo)
-        sr_canary = canary.scan_round(
-            canary_value, repo, base_sha, gitops.rev(repo), git_part["git"]["snapshot"],
-            [sr_out], [sr_err], [sr_parsed.get("result")],
-        )
-        if sr_canary:
-            warnings.append(sr_canary)
-    if sr_committed or warnings != warnings_before_sr:
+        sr_usage = render.normalize_usage((sr_parsed.get("result") or {}).get("usage"))
+        review_pass["usage"] = sr_usage
+        review_pass["model"] = model or None
+        run["review_pass"] = review_pass
+        run["usage"] = render.sum_usages([main_usage, inner_usage, sr_usage])
+        if not any(w.startswith("CANARY_TOUCHED") for w in warnings):
+            sr_canary = canary.scan_round(
+                canary_value, repo, base_sha, gitops.rev(repo), git_part["git"]["snapshot"],
+                [sr_out], [sr_err], [sr_parsed.get("result")],
+            )
+            if sr_canary:
+                warnings.append(sr_canary)
+    if sr_committed or warnings != warnings_before_sr or review_pass is not None:
         ready = (run_status == "COMPLETED" and res["status"] == "VALID" and agent_status == "DONE"
                  and git_part["git"]["snapshot"] in ("COMMITTED", "NO_CHANGES")
                  and verify_part["status"] in ("PASSED", "AWAITING_ROOM_RUN") and not warnings)

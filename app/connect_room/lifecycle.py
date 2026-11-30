@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import __version__, agent, checks, classify, config, gitops, lock, proc, queue, redcheck, render, review, rounds, store, verify
 from .config import toml_str
-from .errors import Refused, UsageError
+from .errors import ConfigError, Refused, UsageError
 from .state import Room, transition
 
 TASK_TEMPLATE = store.TOOL_HOME / "templates" / "task.md"
@@ -360,6 +360,45 @@ def reject(room: Room, tid: str, reason: str, stash: bool) -> list[str]:
     return lines
 
 
+def mark_merged(room: Room, tid: str, commit: str, reason: str) -> list[str]:
+    sha = commit.strip()
+    if not sha or "\n" in sha or "\r" in sha or "\x00" in sha:
+        raise UsageError("mark-merged needs a valid --commit <sha>")
+    why = reason.strip()
+    if not why or "\n" in why or "\r" in why or "\x00" in why:
+        raise UsageError("mark-merged needs a non-empty single-line --reason \"<why>\"")
+    with locked(room, f"mark-merged {tid}"):
+        task = room.load_task(tid)
+        if task["status"] not in ("REJECTED", "AWAITING_REVIEW"):
+            raise Refused(f"{tid} is {task['status']}; mark-merged needs REJECTED or AWAITING_REVIEW")
+        repo = room.repo
+        if not repo.is_dir() or not gitops.is_repo(repo):
+            raise ConfigError(f"repo is not a git repository: {repo}")
+        base = room.config["project"]["base_branch"]
+        if not gitops.branch_exists(repo, base):
+            raise ConfigError(f"base branch {base} not found")
+        if sha.startswith("-"):
+            raise Refused(f"commit {sha} not found")
+        try:
+            commit_sha = gitops.rev(repo, sha)
+        except gitops.GitError:
+            raise Refused(f"commit {sha} not found") from None
+        anc = gitops.run(repo, "merge-base", "--is-ancestor", commit_sha, f"refs/heads/{base}", check=False)
+        if anc.returncode != 0:
+            raise Refused(f"commit {commit_sha[:7]} is not an ancestor of {base}")
+        task["merged_commit"] = commit_sha
+        task["merged_reason"] = why
+        transition(task, "MERGED_MANUALLY", f"commit {commit_sha[:7]}: {why}",
+                   commit=commit_sha, reason=why)
+        room.save_task(task)
+        st = room.load_state()
+        if st.get("open_task") == tid:
+            st["open_task"] = None
+            room.save_state(st)
+        room.event("task_merged_manually", tid, task["rounds"], commit=commit_sha, reason=why)
+    return [f"{tid} marked MERGED_MANUALLY (commit {commit_sha[:7]} on {base}): {why}"]
+
+
 def stop(room: Room, reason: str) -> list[str]:
     running = room.load_state().get("running")
     if not running:
@@ -571,11 +610,12 @@ def recover(room: Room, holder: dict | None) -> None:
     head_before = running.get("head_before") or gitops.rev(room.repo)
     git_part = rounds.capture(room, task, n, head_before, meta.get("allowed_paths") or [],
                               meta.get("title", tid), "INTERRUPTED")
-    activity, conversation = {}, None
+    activity, conversation, usage = {}, None, None
     stream = rdir / "agy-stdout.jsonl"
     if stream.exists():
         parsed = agent.parse_stream(stream.read_bytes().decode("utf-8", "replace"), room.repo)
         conversation = parsed["conversation_id"]
+        usage = render.normalize_usage((parsed.get("result") or {}).get("usage"))
         activity = {"commands": parsed["commands"], "files_written": parsed["files_written"],
                     "refused": parsed["refused"], "aborted_on": parsed["aborted_on"]}
     run = {
@@ -583,7 +623,8 @@ def recover(room: Room, holder: dict | None) -> None:
         "base_branch": room.config["project"]["base_branch"], "run_status": "INTERRUPTED",
         "recovered": True, "recovered_at": store.now_iso(), "lock_holder": holder,
         "result_status": "MISSING", "agent_status": None,
-        "agent": {"exit_code": None, "conversation_id": conversation},
+        "usage": usage,
+        "agent": {"exit_code": None, "conversation_id": conversation, "usage": usage},
         "activity": activity, "git": git_part["git"], "checks": git_part["checks"],
         "verify": {"status": "NOT_RUN", "source": None, "commands": []},
         "warnings": git_part["warnings"] + ["RECOVERED"], "notices": [], "verdict_hint": "NEEDS_ATTENTION",

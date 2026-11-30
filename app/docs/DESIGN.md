@@ -983,7 +983,9 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `agent.effort` | string \| null | Effort of the final attempt |
 | `agent.model_requested`, `agent.model_source` | string \| null, `task`\|`room`\|`default` | What the task or room asked for |
 | `agent.model_fallback` | `{from, to, reason}` \| null | Set when the task model ran out of quota and the room model took over |
-| `agent.attempts[]` | `{model, effort, exit_code, timed_out, quota_exhausted, conversation_id, files_written}` | One per agy launch of the main round |
+| `agent.attempts[]` | `{model, effort, exit_code, timed_out, quota_exhausted, conversation_id, files_written, usage}` | One per agy launch of the main round; `usage` holds the five normalized counters (`input_tokens`, `output_tokens`, `thinking_tokens`, `cache_read_tokens`, `total_tokens`, missing -> `null`) or `null` when absent |
+| `agent.usage` | `{input_tokens, output_tokens, thinking_tokens, cache_read_tokens, total_tokens}` \| null | Summed usage across `agent.attempts[]` (main round launches only) |
+| `usage` | `{input_tokens, output_tokens, thinking_tokens, cache_read_tokens, total_tokens}` \| null | Summed usage for the entire round (`agent.usage` + `inner_loop.usage` + `review_pass.usage`); missing counters stay `null` |
 | `agent.slash_commands`, `agent.fan_out_allowed` | bool | The room's opt-ins |
 | `activity.fan_out[]` | `{step, tool, state}` | Subagent / workflow steps seen in the stream |
 | `continuation` | `{round, of_round, conversation_id, reason}` \| null | This round continued a stopped one |
@@ -991,11 +993,11 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `verify.failure_classes` | `{class: count}` | |
 | `verify.commands[].failure_class`, `.failure_evidence`, `.reruns[]`, `.first_exit_code` | | Per command; `first_exit_code` only for flaky |
 | `verify.container` | `{status, head, failure_class}` | Last container verify of the inner loop (evidence only; not the gate) |
-| `inner_loop` | object \| null | §15.7 |
+| `inner_loop` | object \| null | §15.7; gains `usage` (sub-total across fix iterations `k >= 1`, five counters or `null`) |
 | `inner_loop.mode` | `"shadow"` \| null | Set to `"shadow"` when running under shadow policy |
 | `inner_loop.would` | string \| null | What the loop would do if active: `"continue"`, `"stop:passed"`, `"stop:stuck"`, `"stop:environment"`, etc. |
 | `review` | `"review.md"` \| null | The round's review brief |
-| `review_pass` | `{mode: "active"\|"shadow", conversation: string\|null, findings: list[str], files_changed: list[str], duration_s: float}` \| null | Second executor conversation that reviews the round's diff when `verify.review_pass` is true (`shadow` denies write tools) |
+| `review_pass` | `{mode: "active"\|"shadow", conversation: string\|null, findings: list[str], files_changed: list[str], duration_s: float, model?: string\|null, usage?: object\|null}` \| null | Second executor conversation that reviews the round's diff when `verify.review_pass` is true (`shadow` denies write tools); `usage` holds the five-counter sub-total for the self-review run |
 | `lessons_count` | int | Lessons injected into the prompt |
 | `lessons.candidates` | list[str] | Candidate lessons proposed when a failure line recurs in 2+ rounds |
 | `stuck_watch` | `{median_s, samples, threshold_s, flagged_at_s}` | §8 likely stuck |
@@ -1015,15 +1017,15 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 
 **`state.json`:** `notified_agent_version` (string | null; remembers the last `agy` version already notified via `AGENT_VERSION_CHANGED` in a round, cleared by `agent-version --accept`).
 
-**`room.py` commands / flags:** `check` reads `room.toml` `agent.tested_version` when `--project`/`--room` is given and the template value only when no project is given; `agent-version [--accept]` prints or writes the installed `agy` version into `room.toml` `agent.tested_version` (preserving comments and formatting).
+**`room.py` commands / flags:** `check` reads `room.toml` `agent.tested_version` when `--project`/`--room` is given and the template value only when no project is given; `agent-version [--accept]` prints or writes the installed `agy` version into `room.toml` `agent.tested_version` (preserving comments and formatting); `mark-merged <task> --commit <sha> --reason "<why>"` marks a `REJECTED` or `AWAITING_REVIEW` task as `MERGED_MANUALLY` after verifying via read-only git that `<sha>` exists and is an ancestor of `project.base_branch` (never writes to git; clears `open_task` if equal to `<task>`).
 
 **`verify-manual-<k>.json`:** `failure_class`, `failure_classes`, commands as above, `rebased_from` (the reviewed head, when accept verified a rebased head), `red_check` (`{status, passed_commands, duration_s, reason}` when `verify.red_check` is true and verify passed), `warnings[]`, `notices[]`.
 
-**`task-state.json`:** `continuation` (pending continuation), `rebases[] {ts, from_base, to_base, old_head, new_head, backup}`, `owner_edits[] {commit, files, why}`, `rewinds[] {ts, from_round, to_round, from_sha, to_sha, backup_ref}`, `accepted_by` (`"autoaccept"` when accepted automatically), `auto_accept_reasons[]`.
+**`task-state.json`:** `continuation` (pending continuation), `rebases[] {ts, from_base, to_base, old_head, new_head, backup}`, `owner_edits[] {commit, files, why}`, `rewinds[] {ts, from_round, to_round, from_sha, to_sha, backup_ref}`, `accepted_by` (`"autoaccept"` when accepted automatically), `auto_accept_reasons[]`, `status: "MERGED_MANUALLY"` (counts as done in reports), `merged_commit` (string), `merged_reason` (string), and `history[]` entries for `MERGED_MANUALLY` carrying `commit` and `reason`.
 
-**`events.jsonl`** new events: `model_fallback {from, to, reason}`, `inner_loop_verify {k, status, failure_class}`, `inner_loop_fix {k, run_status, snapshot}`, `lesson_added {text}`, `round_likely_stuck {at, elapsed_s, median_s, threshold_s, samples}`, `rebased {from_base, to_base, old_head, new_head, backup}`, `rebase_refused {conflicts, backup}`, `rewound {to_round, from_round, to_sha, from_sha, backup_ref, next_round, reason}`, `owner_edit {commit, files, why}`, `mentioned_paths_added {paths, not_addable?}`, `agent_version_accepted {version, previous}`; `rework_ready` may carry `continuation`; `manual_verify` may carry `rebased_from`, `red_check`; `verify_gate_skipped` may carry `after: "rebase"`; `task_accepted` may carry `accepted_by`, `reasons`.
+**`events.jsonl`** new events: `model_fallback {from, to, reason}`, `inner_loop_verify {k, status, failure_class}`, `inner_loop_fix {k, run_status, snapshot}`, `lesson_added {text}`, `round_likely_stuck {at, elapsed_s, median_s, threshold_s, samples}`, `rebased {from_base, to_base, old_head, new_head, backup}`, `rebase_refused {conflicts, backup}`, `rewound {to_round, from_round, to_sha, from_sha, backup_ref, next_round, reason}`, `owner_edit {commit, files, why}`, `mentioned_paths_added {paths, not_addable?}`, `agent_version_accepted {version, previous}`, `task_merged_manually {commit, reason}`; `rework_ready` may carry `continuation`; `manual_verify` may carry `rebased_from`, `red_check`; `verify_gate_skipped` may carry `after: "rebase"`; `task_accepted` may carry `accepted_by`, `reasons`.
 
-**`show --json`:** `review` (the brief's text).
+**`show --json`:** `review` (the brief's text), `run.usage`.
 
 **Files per round:** `review.md`; `agy-stdout.attempt-<k>.jsonl` / `agy-stderr.attempt-<k>.log` (quota fallback); `verify-<i>-rerun-<k>.log`; `inner/<k>/` (prompt.md, agy-stdout.jsonl, agy-stderr.log, container-verify-<i>.log, container-verify-engine.log); `self-review/` (prompt.md, agy-settings.json, agy-stdout.jsonl, agy-stderr.log).
 

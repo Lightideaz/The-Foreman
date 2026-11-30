@@ -86,6 +86,11 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("task")
     s.add_argument("--reason", default="")
     s.add_argument("--stash-leftovers", action="store_true")
+    s = sub.add_parser("mark-merged",
+                       help="mark a REJECTED or AWAITING_REVIEW task as merged manually on the base branch")
+    s.add_argument("task")
+    s.add_argument("--commit", required=True, metavar="SHA", help="commit SHA on the base branch")
+    s.add_argument("--reason", required=True, metavar="REASON", help="why this task is marked merged manually")
     s = sub.add_parser("stop", help="kill the running round (it is recorded as INTERRUPTED)")
     s.add_argument("--reason", default="")
     s = sub.add_parser("pause", help="block new dispatches")
@@ -367,7 +372,7 @@ def recent_events(room_dir: Path, limit: int = 12) -> list[dict]:
 
 
 RUN_KEYS = ("run_status", "result_status", "agent_status", "verdict_hint", "warnings", "notices",
-            "claim_mismatches", "duration_s", "open_issues_count", "questions_count")
+            "claim_mismatches", "duration_s", "open_issues_count", "questions_count", "usage")
 
 
 def show_data(room: Room, tid: str, round_no: int | None) -> dict:
@@ -845,6 +850,7 @@ COMMANDS = {
     "rewind": lambda room, a: rewind.rewind(room, a.task, a.round, a.override_cap),
     "accept": lambda room, a: lifecycle.accept(room, a.task, a.message, a.skip_verify_gate),
     "reject": lambda room, a: lifecycle.reject(room, a.task, a.reason, a.stash_leftovers),
+    "mark-merged": lambda room, a: lifecycle.mark_merged(room, a.task, a.commit, a.reason),
     "stop": lambda room, a: lifecycle.stop(room, a.reason),
     "pause": lambda room, a: lifecycle.pause(room, a.reason),
     "unpause": lambda room, a: lifecycle.unpause(room),

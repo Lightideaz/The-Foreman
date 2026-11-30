@@ -13,8 +13,9 @@ OPEN = ("RUNNING", "AWAITING_REVIEW", "REWORK_READY")
 TRANSITIONS = {
     "DRAFT": {"RUNNING"},
     "RUNNING": {"AWAITING_REVIEW"},
-    "AWAITING_REVIEW": {"RUNNING", "REWORK_READY", "ACCEPTED", "REJECTED"},
+    "AWAITING_REVIEW": {"RUNNING", "REWORK_READY", "ACCEPTED", "REJECTED", "MERGED_MANUALLY"},
     "REWORK_READY": {"RUNNING", "REWORK_READY", "REJECTED"},
+    "REJECTED": {"MERGED_MANUALLY"},
 }
 TASK_ID = re.compile(r"^T-\d{4,}$")
 
@@ -106,8 +107,12 @@ class Room:
 Project = Room
 
 
-def transition(task: dict, status: str, note: str = "") -> None:
+def transition(task: dict, status: str, note: str = "", **extra: Any) -> None:
     if status not in TRANSITIONS.get(task["status"], set()):
         raise Refused(f"{task['id']} is {task['status']}; it cannot move to {status}")
     task["status"] = status
-    task.setdefault("history", []).append({"ts": store.now_iso(), "status": status, "note": note})
+    entry: dict[str, Any] = {"ts": store.now_iso(), "status": status, "note": note}
+    for key, val in extra.items():
+        if val is not None:
+            entry[key] = val
+    task.setdefault("history", []).append(entry)

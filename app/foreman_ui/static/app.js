@@ -768,6 +768,7 @@ const EVENTS = {
   round_failed: ["cross", ["badge.failed", "crit"]],
   manual_verify: ["check", null],
   task_accepted: ["check", ["badge.accepted", "good"]],
+  task_merged_manually: ["check", ["badge.merged_manually", "info"]],
   task_rejected: ["cross", ["badge.rejected", "crit"]],
   rework_ready: ["loop", ["badge.rework", "warn"]],
   rewound: ["loop", ["badge.rewound", "warn"]],
@@ -903,9 +904,14 @@ function renderRoomPage() {
   const tasks = s.tasks || {};
   const total = Object.values(tasks).reduce((n, k) => n + k, 0);
   const open = s.open_task;
+  const roomAccepted = tasks.ACCEPTED || 0;
+  const roomMerged = tasks.MERGED_MANUALLY || 0;
+  const roomRejected = tasks.REJECTED || 0;
+  const roomTasksNote = roomMerged
+    ? t("stat.accepted_rejected_merged", { accepted: roomAccepted, merged: roomMerged, rejected: roomRejected })
+    : t("stat.accepted_rejected", { accepted: roomAccepted, rejected: roomRejected });
   $("room-stats").replaceChildren(
-    stat(t("stat.tasks"), String(total), t(total === 1 ? "unit.task" : "unit.tasks"),
-         t("stat.accepted_rejected", { accepted: tasks.ACCEPTED || 0, rejected: tasks.REJECTED || 0 })),
+    stat(t("stat.tasks"), String(total), t(total === 1 ? "unit.task" : "unit.tasks"), roomTasksNote),
     stat(t("stat.open_task"), open ? open.id : t("stat.none"), "",
          open ? t("stat.round_of", { n: open.rounds, max: row.max_rounds || "?" }) : t("stat.ready_next"), true),
     verifyStat([row], false));
@@ -936,6 +942,7 @@ function fmtRoundDuration(seconds) {
 
 function taskRowTone(status) {
   if (status === "ACCEPTED") return "good";
+  if (status === "MERGED_MANUALLY") return "info";
   if (status === "REJECTED") return "crit";
   if (status === "AWAITING_REVIEW" || status === "REWORK_READY" || status === "RUNNING") return "warn";
   return "neutral";
@@ -993,6 +1000,13 @@ function renderRoundSummaryChips(r) {
   if (warnings.length) warnChip.title = warnings.join(", ");
   chips.push(warnChip);
   chips.push(roundVerifyChip(r.verify));
+  if (r.usage && typeof r.usage === "object") {
+    const modelLabel = (Array.isArray(r.models) && r.models.length ? r.models.join(", ") : r.model) || t("rp.default");
+    const tokChip = chip(t("tl.tokens_model", { tokens: fmtUsageShort(r.usage), model: modelLabel }), "neutral");
+    tokChip.classList.add("ltr");
+    tokChip.title = execDetailTooltip(r.usage);
+    chips.push(tokChip);
+  }
   return el("div", { class: "tl-round" }, chips);
 }
 
@@ -1888,11 +1902,15 @@ function renderStats() {
     .filter(Boolean).join(" · ") || t(rooms.length ? "stat.all_idle" : "stat.add_first");
   const count = (name) => rooms.reduce((n, r) => n + ((r.status.tasks || {})[name] || 0), 0);
   const accepted = count("ACCEPTED");
+  const mergedManually = count("MERGED_MANUALLY");
+  const done = accepted + mergedManually;
   const rejected = count("REJECTED");
+  const doneNote = mergedManually
+    ? t("stat.open_rejected_merged", { open: open.length, merged: mergedManually, rejected })
+    : t("stat.open_rejected", { open: open.length, rejected });
   $("stats").replaceChildren(
     stat(t("stat.rooms"), String(rooms.length), t(rooms.length === 1 ? "unit.room" : "unit.rooms"), noteRooms),
-    stat(t("stat.accepted"), String(accepted), t(accepted === 1 ? "unit.task" : "unit.tasks"),
-         t("stat.open_rejected", { open: open.length, rejected })),
+    stat(t("stat.accepted"), String(done), t(done === 1 ? "unit.task" : "unit.tasks"), doneNote),
     verifyStat(rooms, true));
   $("room-count").textContent = rooms.length ? String(rooms.length) : "";
 }
@@ -2107,8 +2125,14 @@ function renderReport() {
       el("b", { text: t("rp.t_first_after", { pct: Math.round(r.rates.clean_verify * 100) }) }),
       el("span", { text: t("rp.t_first_gap", { n: c.clean_verify, total: n }) })));
   }
+  const doneCount = c.done !== undefined ? c.done : ((c.accepted || 0) + (c.merged_manually || 0));
+  const mergedCount = c.merged_manually || 0;
+  const outcomeUnit = mergedCount ? t("rp.done") : t("rp.accepted");
+  const outcomeNote = mergedCount
+    ? t("rp.t_outcome_note_merged", { merged: mergedCount, rejected: c.rejected, open: c.open })
+    : t("rp.t_outcome_note", { rejected: c.rejected, open: c.open });
   $("rp-tiles").replaceChildren(hero,
-    statCard(t("rp.t_outcome"), String(c.accepted), t("rp.accepted"), t("rp.t_outcome_note", { rejected: c.rejected, open: c.open })),
+    statCard(t("rp.t_outcome"), String(doneCount), outcomeUnit, outcomeNote),
     statCard(t("rp.t_round"), minutes(r.rounds.median_s) === null ? "—" : String(minutes(r.rounds.median_s)), t("rp.min"),
              r.rounds.per_task === null ? none : t("rp.t_round_note", { n: r.rounds.per_task })),
     statCard(t("rp.t_timeouts"), String(c.timeouts), t(c.timeouts === 1 ? "unit.task" : "unit.tasks"),
@@ -2121,13 +2145,29 @@ function renderReport() {
   renderExecutor(r);
   renderTokenTotals(r);
   renderUsageMeter();
+  renderWeeklyUsage(r);
   renderTaskTable(r);
 }
 
 function fmtTokens(n) {
+  if (n === null || n === undefined || Number.isNaN(Number(n))) return "—";
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
   if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
   return String(n);
+}
+
+function fmtUsageTotal(u) {
+  if (!u || typeof u !== "object") return null;
+  if (typeof u.total_tokens === "number") return u.total_tokens;
+  if (typeof u.input_tokens === "number" || typeof u.output_tokens === "number") {
+    return (u.input_tokens || 0) + (u.output_tokens || 0);
+  }
+  return null;
+}
+
+function fmtUsageShort(u) {
+  if (!u || typeof u !== "object") return "—";
+  return `in ${fmtTokens(u.input_tokens)} · out ${fmtTokens(u.output_tokens)} · thinking ${fmtTokens(u.thinking_tokens)} · cache ${fmtTokens(u.cache_read_tokens)}`;
 }
 
 function fmtUsd(usd, partial = false) {
@@ -2155,9 +2195,79 @@ function mgrTooltip(m) {
   });
 }
 
-function execTooltip(ex) {
+function execDetailTooltip(detail) {
+  if (!detail || typeof detail !== "object") return "";
+  return t("rp.tok_exec_tip_full", {
+    input: fmtTokens(detail.input_tokens),
+    output: fmtTokens(detail.output_tokens),
+    thinking: fmtTokens(detail.thinking_tokens),
+    cache: fmtTokens(detail.cache_read_tokens),
+    total: fmtTokens(fmtUsageTotal(detail)),
+  });
+}
+
+function execTooltip(ex, detail) {
+  if (detail) return execDetailTooltip(detail);
   if (!ex) return "";
   return t("rp.tok_exec_tip", { input: fmtTokens(ex.input), output: fmtTokens(ex.output) });
+}
+
+function renderExecutorTokensCell(task) {
+  const detail = task.executor_usage_detail;
+  if (detail && typeof detail === "object") {
+    const byModel = detail.by_model && typeof detail.by_model === "object" ? Object.entries(detail.by_model) : [];
+    const totalNum = fmtUsageTotal(detail);
+    const totalStr = fmtTokens(totalNum);
+    if (byModel.length === 1) {
+      return el("span", { class: "rp-tok-cell" },
+        el("span", { text: totalStr }),
+        el("span", { class: "rp-tok-model mono", text: byModel[0][0] }));
+    }
+    if (byModel.length > 1) {
+      const parts = byModel.map(([m, u]) => `${m}: ${fmtTokens(fmtUsageTotal(u))}`).join(" · ");
+      return el("span", { class: "rp-tok-cell" },
+        el("span", { text: totalStr }),
+        el("span", { class: "rp-tok-model mono", text: parts }));
+    }
+    const fallbackModels = Array.isArray(task.models) && task.models.length ? task.models.join(", ") : "";
+    return fallbackModels
+      ? el("span", { class: "rp-tok-cell" }, el("span", { text: totalStr }), el("span", { class: "rp-tok-model mono", text: fallbackModels }))
+      : totalStr;
+  }
+  const ex = task.executor_usage;
+  if (!ex) return "—";
+  const fallbackModels = Array.isArray(task.models) && task.models.length ? task.models.join(", ") : "";
+  return fallbackModels
+    ? el("span", { class: "rp-tok-cell" }, el("span", { text: fmtTokens(ex.total) }), el("span", { class: "rp-tok-model mono", text: fallbackModels }))
+    : fmtTokens(ex.total);
+}
+
+function renderWeeklyUsage(r) {
+  const wrap = $("rp-usage-weekly");
+  const listEl = $("rp-usage-weekly-list");
+  if (!wrap || !listEl) return;
+  const weekly = (r && r.tokens && Array.isArray(r.tokens.weekly)) ? r.tokens.weekly : [];
+  if (!weekly.length) {
+    listEl.replaceChildren(el("p", { class: "muted small", text: t("rp.usage_weekly_none") }));
+    return;
+  }
+  listEl.replaceChildren(...weekly.map((w) => {
+    const totalNum = fmtUsageTotal(w);
+    const byModel = w.by_model && typeof w.by_model === "object" ? Object.entries(w.by_model) : [];
+    const modelChips = byModel.map(([m, u]) => {
+      const c = chip(`${m}: ${fmtTokens(fmtUsageTotal(u))}`, "neutral");
+      c.classList.add("ltr");
+      c.title = execDetailTooltip(u);
+      return c;
+    });
+    const row = el("div", { class: "rp-week-row" },
+      el("div", { class: "rp-week-head" },
+        el("b", { class: "mono ltr", text: `${formatDate(w.week)}` }),
+        el("span", { class: "muted small", text: t("rp.usage_week_tasks", { n: w.tasks || 0 }) }),
+        el("span", { class: "mono small ltr", title: execDetailTooltip(w), text: `${fmtTokens(totalNum)} (${fmtUsageShort(w)})` })),
+      modelChips.length ? el("div", { class: "rp-week-models" }, ...modelChips) : null);
+    return row;
+  }));
 }
 
 function renderTokenTotals(r) {
@@ -2374,7 +2484,9 @@ function renderTaskTable(r) {
     } }))));
   const outcome = (task) => {
     const s = task.status;
-    const mainChip = s === "ACCEPTED" ? chip(taskStatus(s), "good") : s === "REJECTED" ? chip(taskStatus(s), "crit")
+    const mainChip = s === "ACCEPTED" ? chip(taskStatus(s), "good")
+      : s === "MERGED_MANUALLY" ? chip(taskStatus(s), "info")
+      : s === "REJECTED" ? chip(taskStatus(s), "crit")
       : chip(taskStatus(s), "warn");
     if (s === "ACCEPTED" && task.accepted_by === "autoaccept") {
       return el("span", { class: "wchips" }, mainChip, chip(t("badge.autoaccept"), "info"));
@@ -2388,11 +2500,11 @@ function renderTaskTable(r) {
     return el("tr", { tabindex: 0, onclick: open, onkeydown: (e) => { if (e.key === "Enter") open(); } },
       el("td", { class: "mono", text: task.id }), el("td", { class: "title", dir: "auto", text: task.title }),
       el("td", { class: "num", text: String(task.rounds) }),
-      el("td", {}, task.status === "ACCEPTED" || task.status === "REJECTED"
+      el("td", {}, task.status === "ACCEPTED" || task.status === "REJECTED" || task.status === "MERGED_MANUALLY"
         ? el("span", { class: task.first_pass ? "yes" : "no", text: t(task.first_pass ? "rp.yes" : "rp.no") }) : "—"),
       el("td", { class: "num", text: task.duration_s ? `${minutes(task.duration_s)} ${t("rp.min")}` : "—" }),
       el("td", { class: "num ltr", title: mgrTooltip(task.manager_usage), text: fmtManagerTokens(task.manager_usage) }),
-      el("td", { class: "num ltr", title: execTooltip(task.executor_usage), text: fmtExecutorTokens(task.executor_usage) }),
+      el("td", { class: "num ltr", title: execTooltip(task.executor_usage, task.executor_usage_detail) }, renderExecutorTokensCell(task)),
       el("td", {}, warn), el("td", {}, outcome(task)), el("td", { class: "mono", text: task.accepted_commit || "—" }));
   });
   $("rp-tasks").replaceChildren(el("thead", {}, head),
@@ -3803,8 +3915,8 @@ function renderReview() {
     r.head ? r.head.slice(0, 7) : null].filter(Boolean).join(" · ");
   $("rv-back-room").href = roomHref(r.project);
 
-  const statusTone = r.status === "ACCEPTED" ? "good" : r.status === "REJECTED" ? "crit"
-    : r.status === "AWAITING_REVIEW" ? "warn" : "neutral";
+  const statusTone = r.status === "ACCEPTED" ? "good" : r.status === "MERGED_MANUALLY" ? "info"
+    : r.status === "REJECTED" ? "crit" : r.status === "AWAITING_REVIEW" ? "warn" : "neutral";
   $("rv-status-chip").replaceChildren(
     chip(taskStatus(r.status || ""), statusTone),
     r.status === "ACCEPTED" && r.accepted_by === "autoaccept" ? chip(t("badge.autoaccept"), "info") : null,

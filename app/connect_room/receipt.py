@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from . import config, gitops, review, store
+from . import config, gitops, render, review, store
 from .errors import RoomError
 from .state import Room
 
@@ -95,6 +95,13 @@ def _collect_files(room: Room, task: dict, latest_run: dict | None) -> tuple[lis
             pairs.append((base_sha, branch))
         if base_sha and snapshot_sha:
             pairs.append((base_sha, snapshot_sha))
+        merged_commit = task.get("merged_commit")
+        if status == "MERGED_MANUALLY" and merged_commit:
+            try:
+                gitops.rev(repo, f"{merged_commit}^")
+                pairs.append((f"{merged_commit}^", merged_commit))
+            except gitops.GitError:
+                pass
         for a, b in pairs:
             try:
                 diff_rows = review.diff_files(repo, a, b)
@@ -166,6 +173,7 @@ def build(room: Room, tid: str) -> str:
     latest_manual = _latest_manual_verify(room.round_dir(tid, rounds_count)) if rounds_count > 0 else None
 
     models = _collect_models(runs, meta, room)
+    total_usage = render.sum_usages(render.round_usage(run) for run in runs)
 
     total_duration = 0.0
     has_duration = False
@@ -224,6 +232,7 @@ def build(room: Room, tid: str) -> str:
         f"- **Task**: {tid} ({status})",
         f"- **Rounds**: {rounds_count}",
         f"- **Model(s)**: {', '.join(models)}",
+        f"- **Tokens**: {render.format_usage(total_usage, model=', '.join(models))}",
         f"- **Duration**: {_fmt_duration(total_duration, has_duration)}",
         f"- **Sandbox**: {sandbox_text}",
         f"- **Warnings**: {', '.join(warnings) if warnings else 'none'}",
@@ -232,6 +241,10 @@ def build(room: Room, tid: str) -> str:
         accepted_commit = task.get("accepted_commit")
         lines.append(f"- **Squash commit**: `{accepted_commit}`" if accepted_commit
                      else "- **Squash commit**: none (no changes to merge)")
+    elif status == "MERGED_MANUALLY":
+        merged_commit = task.get("merged_commit")
+        if merged_commit:
+            lines.append(f"- **Merged commit**: `{merged_commit}`")
 
     lines += [
         "",
