@@ -707,7 +707,7 @@ function exitText(c) {
 
 function riskChip(risk) {
   if (!risk || !["LOW", "MEDIUM", "HIGH"].includes(risk.level)) return null;
-  const c = chip(t("risk." + risk.level.toLowerCase()), risk.level === "LOW" ? "good" : risk.level === "HIGH" ? "crit" : "warn");
+  const c = chip(t({ LOW: "risk.low", MEDIUM: "risk.medium", HIGH: "risk.high" }[risk.level] || "risk.medium"), risk.level === "LOW" ? "good" : risk.level === "HIGH" ? "crit" : "warn");
   const reasons = Array.isArray(risk.reasons) ? risk.reasons : [];
   if (reasons.length) c.title = reasons.join("
 ");
