@@ -652,7 +652,7 @@ class CatalogTests(unittest.TestCase):
         en = self.load("en")
         html = (self.STATIC / "index.html").read_text(encoding="utf-8")
         js = (self.STATIC / "app.js").read_text(encoding="utf-8")
-        used = set(re.findall(r'data-t(?:-aria)?="([^"]+)"', html))
+        used = set(re.findall(r'data-t(?:-(?:aria|title))?="([^"]+)"', html))
         used |= set(re.findall(r'\bt\("([a-z0-9_.]+)"', js))
         used |= set(re.findall(r'"((?:theme|status|badge|machine|greet|stat|unit|gs|act|task)\.[A-Za-z0-9_.]+)"', js))
         used |= {f"gs.{key}.{part}" for key in ("python", "git", "docker", "agy", "manager", "project", "task", "tokens",
@@ -682,6 +682,59 @@ class CatalogTests(unittest.TestCase):
                    "01", "02", "03", "04", "Inter", "IBM Plex Mono", "Doto", "Google Antigravity CLI", "OFL 1.1",
                    "PSF", "MIT", "™", "TokenEconomizer"}
         self.assertEqual([x for x in texts if x not in allowed], [])
+
+
+class ShellTests(unittest.TestCase):
+    STATIC = TOOL_HOME / "foreman_ui" / "static"
+
+    def test_dark_theme_uses_orange_accent_without_neon(self):
+        css = (self.STATIC / "app.css").read_text(encoding="utf-8")
+        self.assertNotIn("#e4f222", css.lower())
+        self.assertNotIn("#eef75c", css.lower())
+        media_dark = re.search(
+            r"@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme=\"light\"\]\)\s*\{([^}]+)\}",
+            css,
+        )
+        attr_dark = re.search(r':root\[data-theme="dark"\]\s*\{([^}]+)\}', css)
+        self.assertIsNotNone(media_dark)
+        self.assertIsNotNone(attr_dark)
+        for block in (media_dark.group(1), attr_dark.group(1)):
+            for token in ("--primary-bg", "--primary-text", "--primary-hover", "--bar", "--signal", "--signal-text"):
+                self.assertIn(token, block)
+            self.assertNotIn("#e4f222", block.lower())
+            self.assertNotIn("#eef75c", block.lower())
+
+    def test_sidebar_uses_rtl_logical_properties(self):
+        css = (self.STATIC / "app.css").read_text(encoding="utf-8")
+        nav_rule = re.search(r"\.nav a,\s*\.nav-btn\s*\{([^}]+)\}", css)
+        self.assertIsNotNone(nav_rule)
+        self.assertIn("text-align: start", nav_rule.group(1))
+        self.assertNotIn("text-align: left", nav_rule.group(1))
+        self.assertIsNone(re.search(r"\.brand\s*\{[^}]*padding-right:", css))
+        self.assertIsNone(re.search(r"\.icon-btn\s*\{[^}]*margin-left:\s*auto", css))
+
+    def test_lang_button_in_brand_beside_theme_btn(self):
+        html = (self.STATIC / "index.html").read_text(encoding="utf-8")
+        brand = re.search(r'<div class="brand">([\s\S]*?)</div>', html)
+        self.assertIsNotNone(brand)
+        brand_html = brand.group(1)
+        lang_btn = re.search(r'<button\b[^>]*id="lang-btn"[^>]*>([\s\S]*?)</button>', brand_html)
+        theme_btn = re.search(r'<button\b[^>]*id="theme-btn"[^>]*>([\s\S]*?)</button>', brand_html)
+        self.assertIsNotNone(lang_btn)
+        self.assertIsNotNone(theme_btn)
+        lang_tag = lang_btn.group(0)
+        self.assertIn('class="icon-btn"', lang_tag)
+        self.assertIn('data-action="lang"', lang_tag)
+        self.assertIn('data-t-aria="nav.lang_label"', lang_tag)
+        self.assertIn('data-t-title="nav.lang_label"', lang_tag)
+        self.assertIn("<svg", lang_btn.group(1))
+        lang_text = re.sub(r"<svg[\s\S]*?</svg>", "", lang_btn.group(1)).strip()
+        self.assertEqual(lang_text, "")
+        self.assertIsNone(re.search(r'class="nav-btn"[^>]*data-action="lang"', html))
+        en = json.loads((self.STATIC / "i18n" / "en.json").read_text(encoding="utf-8"))
+        ar = json.loads((self.STATIC / "i18n" / "ar.json").read_text(encoding="utf-8"))
+        self.assertEqual(en["nav.lang_label"], "Switch to Arabic")
+        self.assertEqual(ar["nav.lang_label"], "التبديل إلى الإنجليزية")
 
 
 class MachineCheckTests(unittest.TestCase):
