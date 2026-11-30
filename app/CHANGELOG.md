@@ -2,6 +2,14 @@
 
 The highlights of each release. The About page in the local UI shows this file.
 
+## 1.5.2 — 2026-11-30
+
+- A round that hits an Antigravity sign-in prompt stops within seconds as AUTH_REQUIRED, keeps no sign-in link, and does not count against the round cap.
+- One tested agent version per room, set with `room.py agent-version --accept`; the version notice shows once.
+- `agent.self_verify_minutes`: the executor stops waiting on its own slow test runs; the room re-runs verify on the host.
+- TASK_LOOKS_BIG: a notice before launch when a task looks too big for its time limit.
+- Tests no longer hang inside the executor's sandbox (taskkill and tasklist get no console input).
+
 ## 1.5.1 — 2026-11-30
 
 - Dispatch stops in seconds when the task names repo files outside its allowed paths, with `--allow-mentioned` or `--ignore-mentioned` to go on; protected and sensitive files are never added.
