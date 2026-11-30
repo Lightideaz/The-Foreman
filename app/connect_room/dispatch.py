@@ -466,10 +466,16 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
                     **({"not_addable": not_addable} if not_addable else {}),
                 )
 
+    locked_files = meta.get("locked") or []
+    if locked_files:
+        absent = guards.locked_missing(repo, task.get("base_sha") or gitops.rev(repo, base_branch), locked_files)
+        if absent:
+            raise Refused("locked file(s) not found at the task's base commit (commit them first): "
+                          + ", ".join(absent))
     verify_cmds = config.verify_commands(cfg, meta)
     model = cfg["agent"]["permission_model"]
     settings = agent.build_settings(store.read_text(room.dir / cfg["agent"]["settings_file"]), repo,
-                                    verify_cmds, meta.get("extra_allow", []), model)
+                                    verify_cmds, meta.get("extra_allow", []), model, locked=locked_files)
     rdir = room.round_dir(tid, n)
     feedback = previous = answers = None
     if answering:
@@ -516,7 +522,7 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
                                 context_files=context_files,
                                 self_verify_minutes=cfg["agent"]["self_verify_minutes"],
                                 answers=answers, task_title=meta.get("title", ""),
-                                questions_enabled=questions_left > 0)
+                                questions_enabled=questions_left > 0, locked=locked_files)
     limit = cfg["agent"]["max_prompt_chars"]
     if len(prompt) > limit:
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "
@@ -626,6 +632,13 @@ def _context_file_warnings(repo: Path, base_sha: str | None, context_paths: list
     return [f"CONTEXT_FILE_CHANGED ({p})" for p in targets if p in touched]
 
 
+def _locked_warnings(repo: Path, base_sha: str | None, locked: list[str]) -> list[str]:
+    try:
+        return guards.locked_file_warnings(repo, base_sha, "HEAD", locked)
+    except gitops.GitError:
+        return []
+
+
 def _run_guards(repo: Path, base_sha: str | None, head_now: str, allowed_paths: list[str],
                 req_map: dict | None) -> tuple[list[dict], list[str], list[str]]:
     if not base_sha:
@@ -649,11 +662,18 @@ def _run_guards(repo: Path, base_sha: str | None, head_now: str, allowed_paths: 
 def _compute_verify(c: dict, repo: Path, rdir: Path, cfg: dict, evidence: dict,
                     eligible: bool, inner: dict | None) -> dict:
     room_run = cfg["verify"]["room_run"]
+    runs_now = eligible and room_run == "after_round"
+    acceptance = config.acceptance_commands(c["meta"])
+    acc_results = []
+    if acceptance and runs_now:  # the manager's acceptance commands always run before the task's own list
+        acc_results = verify.run_room(acceptance, repo, cfg["verify"]["timeout_minutes"], rdir,
+                                      prefix="acceptance", rerun_failed=cfg["verify"]["rerun_failed"])
     room_results = []
-    if eligible and room_run == "after_round" and c["verify_cmds"]:
+    if runs_now and c["verify_cmds"]:
         room_results = verify.run_room(c["verify_cmds"], repo, cfg["verify"]["timeout_minutes"], rdir,
                                        rerun_failed=cfg["verify"]["rerun_failed"])
     verify_part = verify.combine(c["verify_cmds"], evidence, room_results, eligible, room_run)
+    verify.attach_acceptance(verify_part, acceptance, acc_results, eligible)
     verify_part["head"] = gitops.rev(repo)
     if inner and inner.get("final"):
         verify_part["container"] = inner["final"]  # evidence only: the accept gate still needs a host pass
@@ -871,6 +891,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     for w in _context_file_warnings(repo, base_sha, acfg["context_files"]):
         if w not in warnings:
             warnings.append(w)
+    for w in _locked_warnings(repo, base_sha, c["meta"].get("locked") or []):
+        if w not in warnings:
+            warnings.append(w)
     allowed_paths = c["meta"].get("allowed_paths") or []
     guard_findings, guard_warnings, guard_notices = _run_guards(repo, base_sha, head_now, allowed_paths, req_map)
     for w in guard_warnings:
@@ -881,7 +904,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
             notices.append(notice)
     evidence = verify.agent_evidence(c["verify_cmds"], parsed)
     verify_part = _compute_verify(c, repo, rdir, cfg, evidence, eligible, inner)
-    if not c["verify_cmds"]:
+    if not c["verify_cmds"] and not config.acceptance_commands(c["meta"]):
         warnings.append("VERIFY_SKIPPED")
     if verify_part.get("failure_classes", {}).get("flaky"):
         warnings.append("FLAKY_VERIFY")
@@ -960,7 +983,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
             warnings.append(sr_leftover_warn)
         warnings[:] = [w for w in warnings if w not in ("REQUIREMENT_MAP_GAPS", "FLAKY_VERIFY")
                        and w not in guards.WARNING_GUARDS
-                       and not w.startswith(("ELIDED_CODE", "CONTEXT_FILE_CHANGED"))]
+                       and not w.startswith(("ELIDED_CODE", "CONTEXT_FILE_CHANGED", "LOCKED_FILE_CHANGED"))]
         notices[:] = [x for x in notices if x not in guards.NOTICE_GUARDS]
         req_map, has_req_gaps = _check_req_map(repo, task, c["requirement_ids"], None if asking else data)
         if has_req_gaps:
@@ -970,6 +993,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         if elided_warn:
             warnings.append(elided_warn)
         for w in _context_file_warnings(repo, base_sha, acfg["context_files"]):
+            if w not in warnings:
+                warnings.append(w)
+        for w in _locked_warnings(repo, base_sha, c["meta"].get("locked") or []):
             if w not in warnings:
                 warnings.append(w)
         guard_findings, guard_warnings, guard_notices = _run_guards(

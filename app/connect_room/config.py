@@ -105,7 +105,10 @@ TASK_SCHEMA = {
     "model": str,
     "effort": str,
     "auto_accept": bool,
+    "locked": list,
+    "acceptance": list,
 }
+MAX_LOCKED = 20
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
 
@@ -285,7 +288,39 @@ def parse_task(text: str) -> tuple[dict, str]:
         meta["allowed_paths"] = [_norm_path(p) for p in meta["allowed_paths"] if p.strip()]
     if "verify" in meta:
         meta["verify"] = [c.strip() for c in meta["verify"] if c.strip()]
+    if "acceptance" in meta:
+        meta["acceptance"] = [c.strip() for c in meta["acceptance"] if c.strip()]
+    if "locked" in meta:
+        meta["locked"] = _check_locked(meta["locked"])
     return meta, body.lstrip("\r\n")
+
+
+def _check_locked(items: list[str]) -> list[str]:
+    """Repo-relative file paths the executor must not edit: no globs, no directories, at most MAX_LOCKED."""
+    out: list[str] = []
+    for raw in items:
+        norm = _norm_path(raw)
+        if not norm:
+            continue
+        if re.match(r"^([A-Za-z]:|/)", norm) or ".." in norm.split("/"):
+            raise ConfigError(f"task.md: locked entry {raw!r} must be a repo-relative path without '..'")
+        if any(ch in norm for ch in "*?[]") or norm.endswith("/"):
+            raise ConfigError(f"task.md: locked entry {raw!r} must be a file path (no globs, no directories)")
+        if norm not in out:
+            out.append(norm)
+    if len(out) > MAX_LOCKED:
+        raise ConfigError(f"task.md: locked lists {len(out)} files; the limit is {MAX_LOCKED}")
+    return out
+
+
+def acceptance_commands(meta: dict) -> list[str]:
+    """The task's acceptance commands (manager-written checks), de-duplicated, in order."""
+    out: list[str] = []
+    for raw in meta.get("acceptance") or []:
+        cmd = str(raw).strip()
+        if cmd and cmd not in out:
+            out.append(cmd)
+    return out
 
 
 def _norm_path(p: str) -> str:

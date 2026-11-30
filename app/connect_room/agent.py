@@ -45,8 +45,14 @@ def exact_rule(command: str) -> str:
     return f"command(regex:^{re2_escape(command.strip())}$)"
 
 
+def locked_deny_rules(repo: Path, locked: list[str]) -> list[str]:
+    """Deny rules that stop the executor writing each locked (manager-owned) file."""
+    root = Path(repo).resolve().as_posix()
+    return [f"{tool}({root}/{path})" for path in locked for tool in ("write_file", "edit_file")]
+
+
 def build_settings(base_text: str, repo: Path, verify_cmds: list[str], extra_allow: list[str],
-                   model: str = "sandbox") -> dict:
+                   model: str = "sandbox", locked: list[str] | None = None) -> dict:
     repo_posix = json.dumps(Path(repo).resolve().as_posix())[1:-1]
     try:
         settings = json.loads(base_text.replace("{REPO}", repo_posix))
@@ -59,6 +65,9 @@ def build_settings(base_text: str, repo: Path, verify_cmds: list[str], extra_all
     perms.setdefault("deny", [])
     if not isinstance(allow, list) or not isinstance(perms["deny"], list):
         raise ConfigError("agent settings: permissions.allow and permissions.deny must be lists")
+    for rule in locked_deny_rules(repo, locked or []):
+        if rule not in perms["deny"]:
+            perms["deny"].append(rule)
     if model == "sandbox":
         # Any matching allow rule also approves running that command outside the sandbox (F17),
         # so the sandbox model keeps no command allow rules at all.
@@ -222,7 +231,7 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
                  requirement_ids: list[str] | None = None, denied_tools: list[str] | None = None,
                  context_files: list[tuple[str, str]] | dict[str, str] | None = None,
                  self_verify_minutes: int = 10, answers: str | None = None, task_title: str = "",
-                 questions_enabled: bool = True) -> str:
+                 questions_enabled: bool = True, locked: list[str] | None = None) -> str:
     preamble = apply_questions_rule(preamble, questions_enabled)
     allowed = meta.get("allowed_paths") or []
     lines = [
@@ -234,6 +243,9 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
         "- Verification commands (run after your last edit):",
     ]
     lines += [f"  - {c}" for c in verify_cmds] if verify_cmds else ["  - (none)"]
+    if locked:
+        lines.append("- Locked files (manager tests: read, do not edit; edits are denied and flagged): "
+                     + ", ".join(locked))
     if self_verify_minutes == 0:
         lines.append("- Self-verify: do not run verify commands yourself; report them as not_run. "
                      "The room re-runs verify on the host.")

@@ -1249,3 +1249,33 @@ def check(repo: Path | str, base_sha: str, head_sha: str, allowed_paths: list[st
     findings.extend(check_secrets(diff_text))
 
     return findings
+
+
+def _tree_entry(repo: Path, ref: str, path: str) -> str | None:
+    """`<mode> <type> <sha>` of `path` at `ref`, or None when it is not there."""
+    try:
+        res = gitops.run(repo, "ls-tree", ref, "--", path, check=False)
+    except gitops.GitError:
+        return None
+    line = res.stdout.splitlines()[0] if res.returncode == 0 and res.stdout.strip() else ""
+    return line.split("\t", 1)[0].strip() or None
+
+
+def locked_missing(repo: Path | str, base_sha: str, locked: list[str]) -> list[str]:
+    """Locked paths that are not files at `base_sha` (the manager must commit them first)."""
+    out = []
+    for path in locked:
+        entry = _tree_entry(Path(repo), base_sha, path)
+        if entry is None or entry.split(" ")[1:2] != ["blob"]:
+            out.append(path)
+    return out
+
+
+def locked_file_warnings(repo: Path | str, base_sha: str | None, head_ref: str, locked: list[str]) -> list[str]:
+    """`LOCKED_FILE_CHANGED (path)` for each locked file whose content, mode or existence differs from its
+    state at `base_sha` (an edit, a delete, a rename away, or a mode change)."""
+    if not base_sha or not locked:
+        return []
+    repo_path = Path(repo)
+    return [f"LOCKED_FILE_CHANGED ({path})" for path in locked
+            if _tree_entry(repo_path, base_sha, path) != _tree_entry(repo_path, head_ref, path)]

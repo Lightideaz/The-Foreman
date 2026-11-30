@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from . import gitops, lifecycle, redcheck, review, store
+from . import config, gitops, lifecycle, redcheck, review, store
 from .errors import Refused, RoomError
 from .state import Room
 
@@ -72,6 +72,17 @@ def _check_verify_findings(record: dict | None, blocked: list[str]) -> None:
                 blocked.append(msg)
 
 
+def _check_acceptance(record: dict | None, meta: dict, blocked: list[str]) -> None:
+    """Auto-accept needs the task's acceptance commands to have passed in the verify record it relies on."""
+    if not config.acceptance_commands(meta):
+        return
+    status = ((record or {}).get("acceptance") or {}).get("status")
+    if status != "PASSED":
+        msg = f"acceptance commands {status or 'did not run'} (they must pass)"
+        if msg not in blocked:
+            blocked.append(msg)
+
+
 def evaluate_preconditions(room: Room, tid: str, run: dict, meta: dict) -> tuple[list[str], list[str]]:
     """Evaluate all non-verify conditions for auto-accept. Returns (passed_reasons, blocked_by)."""
     passed: list[str] = []
@@ -137,7 +148,7 @@ def evaluate_preconditions(room: Room, tid: str, run: dict, meta: dict) -> tuple
         passed.append("zero warnings, guard, canary, or red-check findings")
 
     cmds = lifecycle._verify_cmds(room, tid)
-    if not cmds and "warning: VERIFY_SKIPPED" not in blocked:
+    if not cmds and not config.acceptance_commands(meta) and "warning: VERIFY_SKIPPED" not in blocked:
         blocked.append("no verify commands configured")
 
     return passed, blocked
@@ -208,6 +219,7 @@ def after_round(room: Room, tid: str, round_no: int) -> list[str]:
     if room_passed_manual:
         manual_rec = clean_manual
         _check_verify_findings(manual_rec, blocked)
+        _check_acceptance(manual_rec, meta, blocked)
         if not blocked and room.config["verify"]["red_check"] and manual_rec.get("red_check") is None:
             rc = _run_red_check(room, task, current_head, cmds)
             manual_rec["red_check"] = rc
@@ -221,6 +233,7 @@ def after_round(room: Room, tid: str, round_no: int) -> list[str]:
                 blocked.append(f"red-check error: {rc.get('reason') or 'error'}")
     elif room_passed_in_run:
         _check_verify_findings(run_verify, blocked)
+        _check_acceptance(run_verify, meta, blocked)
         if not blocked and room.config["verify"]["red_check"] and run_verify.get("red_check") is None:
             rc = _run_red_check(room, task, current_head, cmds)
             run.setdefault("verify", {})["red_check"] = rc
@@ -246,6 +259,7 @@ def after_round(room: Room, tid: str, round_no: int) -> list[str]:
         if manual_rec and not manual_rec.get("tree_clean"):
             blocked.append("working tree was dirty during verify")
         _check_verify_findings(manual_rec, blocked)
+        _check_acceptance(manual_rec, meta, blocked)
         for w in run.get("warnings") or []:
             if not isinstance(w, str) or not w:
                 continue

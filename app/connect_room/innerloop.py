@@ -13,7 +13,8 @@ from . import agent, canary, classify, container, gitops, review, rounds, store,
 
 # Warnings that need the manager: the loop never starts, or stops, when one of them is present.
 BLOCKING = ("SCOPE_VIOLATION", "PROTECTED_PATH", "SENSITIVE_FILES", "AGENT_COMMITTED", "FAN_OUT_USED",
-            "CLAIM_MISMATCH", "SNAPSHOT_FAILED", "SECRET_IN_DIFF", "CANARY_TOUCHED")
+            "CLAIM_MISMATCH", "SNAPSHOT_FAILED", "SECRET_IN_DIFF", "CANARY_TOUCHED",
+            "LOCKED_FILE_CHANGED")
 EXCERPT_LINES = 80
 EXCERPT_TOTAL = 6000
 MIN_SECONDS_FOR_A_FIX = 120

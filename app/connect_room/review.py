@@ -46,6 +46,7 @@ WARNING_TEXT = {
     "SECRET_IN_TEST_FIXTURE": "a fixture-looking secret was found only in test files",
     "DIRTY_AFTER_ROUND": "the working tree still had uncommitted changes after the snapshot commit, so they were stashed",
     "CONTEXT_FILE_CHANGED": "a configured project instruction file was changed in the diff",
+    "LOCKED_FILE_CHANGED": "the executor changed, deleted or renamed a locked manager test; accept and verify refuse until it is restored",
     "CANARY_TOUCHED": "the executor touched or leaked the round's canary environment variable",
     "AUTH_REQUIRED": "agy needs you to sign in; open Antigravity or run `agy` and sign in",
     "TASK_LOOKS_BIG": "the task looks large for one round based on its size or similar past rounds, so consider splitting it",
@@ -240,6 +241,13 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
         lines.append(f"Manual verify on {str(manual.get('head', ''))[:7]}: **{manual.get('status')}**"
                      + (f" ({manual['failure_class']})" if manual.get("failure_class") else ""))
         lines.append("")
+    acceptance = (manual or {}).get("acceptance") or verify.get("acceptance")
+    if isinstance(acceptance, dict) and acceptance.get("commands"):
+        lines += [f"Acceptance commands (manager tests): **{acceptance.get('status')}**", ""]
+        for c in acceptance["commands"]:
+            lines.append(f"- acceptance [{render.verify_tag(c)}] `{c['command']}`"
+                         + (f" - {c['failure_evidence']}" if c.get("failure_evidence") else ""))
+        lines += ["", "Verify commands:", ""]
     for c in rows:
         lines.append(f"- [{render.verify_tag(c)}] `{c['command']}`"
                      + (f" - {c['failure_evidence']}" if c.get("failure_evidence") else ""))

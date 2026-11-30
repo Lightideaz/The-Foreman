@@ -93,6 +93,28 @@ def combine(cmds: list[str], evidence: dict, room_results: list[dict], eligible:
     return {"status": status, "source": "agent-sandbox", "commands": rows}
 
 
+def attach_acceptance(part: dict, cmds: list[str], results: list[dict], eligible: bool = True) -> dict:
+    """Add the task's acceptance commands to a verify record as its own block (`acceptance`) and fold the
+    outcome into the record's status: a failed acceptance command makes the whole verify FAILED."""
+    if not cmds:
+        return part
+    if not results:
+        waiting = "AWAITING_ROOM_RUN" if eligible else "NOT_RUN"
+        part["acceptance"] = {"status": waiting, "commands": [{"command": c} for c in cmds]}
+        if part.get("status") == "SKIPPED":
+            part["status"] = waiting
+        return part
+    ok = all(r.get("room_exit_code") == 0 and not r.get("timed_out") for r in results)
+    part["acceptance"] = {"status": "PASSED" if ok else "FAILED", "commands": results, **failure_summary(results)}
+    if not ok:
+        part["status"], part["source"] = "FAILED", "room"
+        if not part.get("failure_class"):
+            part.update(failure_summary(results))
+    elif part.get("status") == "SKIPPED":
+        part["status"], part["source"] = "PASSED", "room"
+    return part
+
+
 def claim_mismatches(claims: list[dict], commands: list[dict]) -> list[str]:
     """Commands Gemini says passed but the activity log does not show passing."""
     seen: dict[str, list[dict]] = {}

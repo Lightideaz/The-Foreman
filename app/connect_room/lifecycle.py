@@ -5,7 +5,8 @@ import contextlib
 import time
 from pathlib import Path
 
-from . import __version__, agent, checks, classify, config, gitops, lock, proc, queue, redcheck, render, review, rounds, store, verify
+from . import (__version__, agent, checks, classify, config, gitops, guards, lock, proc, queue, redcheck, render,
+               review, rounds, store, verify)
 from .config import toml_str
 from .errors import ConfigError, Refused, UsageError
 from .state import Room, transition
@@ -258,6 +259,20 @@ def _verify_cmds(room: Room, tid: str) -> list[str]:
     return config.verify_commands(room.config, meta)
 
 
+def _acceptance_cmds(room: Room, tid: str) -> list[str]:
+    meta, _ = room.task_meta(tid)
+    return config.acceptance_commands(meta)
+
+
+def _refuse_locked_changes(room: Room, task: dict, what: str) -> None:
+    """accept and verify refuse while a locked file differs from its state at the task's base commit."""
+    meta, _ = room.task_meta(task["id"])
+    changed = guards.locked_file_warnings(room.repo, task.get("base_sha"), "HEAD", meta.get("locked") or [])
+    if changed:
+        raise Refused(f"{what} refused: " + "; ".join(changed) + ". The executor must not change manager tests; "
+                      "restore them (or reject / rework the task)")
+
+
 def passing_verification(room: Room, task: dict, head: str) -> str | None:
     """Where a passing verification of exactly `head` (on a clean tree) is recorded, or None."""
     rdir = room.round_dir(task["id"], task["rounds"])
@@ -292,8 +307,9 @@ def accept(room: Room, tid: str, message: str, skip_gate_reason: str | None = No
         if dirty:
             raise Refused("working tree is not clean: " + "; ".join(dirty[:10]))
         cmds = _verify_cmds(room, tid)
+        _refuse_locked_changes(room, task, "accept")
         if gitops.has_diff(repo, task["base_sha"], branch):
-            if cmds:
+            if cmds or _acceptance_cmds(room, tid):
                 # the gate is on the head the manager reviewed, before any rebase
                 evidence = passing_verification(room, task, gitops.rev(repo, branch))
                 if evidence is None and not skip_gate_reason:
@@ -361,7 +377,7 @@ def _rebase_for_accept(room: Room, task: dict, base: str, branch: str, cmds: lis
     room.event("rebased", tid, task["rounds"], from_base=old_base, to_base=new_base, old_head=old_head,
                new_head=new_head, backup=backup)
     lines = [f"{base} had moved: rebased {branch} onto {new_base[:7]} (reviewed head kept as {backup})"]
-    if not cmds or not gitops.has_diff(repo, new_base, branch):
+    if not (cmds or _acceptance_cmds(room, tid)) or not gitops.has_diff(repo, new_base, branch):
         return lines
     if skip_gate_reason:
         room.event("verify_gate_skipped", tid, task["rounds"], reason=skip_gate_reason, after="rebase")
@@ -495,7 +511,7 @@ def manual_verify(room: Room, tid: str, owner_edit: str | None = None) -> list[s
         if task["rounds"] == 0:
             raise Refused(f"{tid} has not been dispatched yet")
         cmds = _verify_cmds(room, tid)
-        if not cmds:
+        if not cmds and not _acceptance_cmds(room, tid):
             raise Refused(f"{tid} has no verify commands")
         owner_line: str | None = None
         if owner_edit is not None:
@@ -528,6 +544,7 @@ def manual_verify(room: Room, tid: str, owner_edit: str | None = None) -> list[s
                     room.save_task(task)
                     room.event("owner_edit", tid, task["rounds"], commit=res["sha"], files=res["files"], why=why)
                     owner_line = f"owner edit committed {res['sha'][:7]} ({len(res['files'])} file(s)): {why}"
+        _refuse_locked_changes(room, task, "verify")
         status, lines = _verify_head(room, task, cmds)
         if owner_line:
             lines.insert(0, owner_line)
@@ -546,9 +563,14 @@ def _verify_head(room: Room, task: dict, cmds: list[str], rebased_from: str | No
     k = 1 + len(list(rdir.glob("verify-manual-*.json")))
     gitops.settle_stat_dirty(room.repo)
     head, clean = gitops.rev(room.repo), not gitops.dirty_entries(room.repo)
+    acceptance = _acceptance_cmds(room, tid)
+    acc_results = verify.run_room(acceptance, room.repo, room.config["verify"]["timeout_minutes"], rdir,
+                                  prefix=f"verify-manual-{k}-acceptance",
+                                  rerun_failed=room.config["verify"]["rerun_failed"]) if acceptance else []
     results = verify.run_room(cmds, room.repo, room.config["verify"]["timeout_minutes"], rdir,
                               prefix=f"verify-manual-{k}", rerun_failed=room.config["verify"]["rerun_failed"])
-    ok = all(r["room_exit_code"] == 0 and not r["timed_out"] for r in results)
+    acc_ok = all(r["room_exit_code"] == 0 and not r["timed_out"] for r in acc_results)
+    ok = acc_ok and all(r["room_exit_code"] == 0 and not r["timed_out"] for r in results)
     status = "PASSED" if ok else "FAILED"
     notices = verify.slower_notices(room, results, exclude_tid=tid)
     warnings: list[str] = []
@@ -574,6 +596,9 @@ def _verify_head(room: Room, task: dict, cmds: list[str], rebased_from: str | No
             warnings.append("TESTS_PASS_WITHOUT_CHANGE")
     record = {"ts": store.now_iso(), "head": head, "tree_clean": clean, "status": status, "commands": results,
               **verify.failure_summary(results)}
+    if acceptance:
+        record["acceptance"] = {"status": "PASSED" if acc_ok else "FAILED", "commands": acc_results,
+                                **verify.failure_summary(acc_results)}
     if red_result is not None:
         record["red_check"] = red_result
     if warnings:
@@ -617,10 +642,16 @@ def _verify_head(room: Room, task: dict, cmds: list[str], rebased_from: str | No
         review.write(room, tid, n, run, record)
     what = "verify of the rebased head" if rebased_from else "manual verify"
     lines = [f"{tid} {what} #{k}: {status}" + ("" if clean else " (tree was dirty: does not count for accept)")]
-    lines += [f"  [{render.verify_tag(r)}] {r['command']}"
-              f" (exit {r['room_exit_code']}, {r['duration_s']}s, log {r['log']})"
-              + (f" - {r['failure_evidence']}" if r.get("failure_evidence") and r.get("failure_class") != "flaky" else "")
-              for r in results]
+    def _row(r: dict) -> str:
+        return (f"  [{render.verify_tag(r)}] {r['command']}"
+                f" (exit {r['room_exit_code']}, {r['duration_s']}s, log {r['log']})"
+                + (f" - {r['failure_evidence']}" if r.get("failure_evidence") and r.get("failure_class") != "flaky" else ""))
+
+    if acc_results:
+        lines.append(f"  acceptance: {'PASSED' if acc_ok else 'FAILED'}")
+        lines += ["  " + _row(r) for r in acc_results]
+        lines.append("  verify:")
+    lines += [_row(r) for r in results]
     if red_result is not None:
         lines.append(f"  red check: {red_result['status']} ({red_result['duration_s']}s)"
                      + (f" - {red_result['reason']}" if red_result.get("reason") else ""))

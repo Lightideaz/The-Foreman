@@ -317,6 +317,18 @@ def main(argv):
         em.write("AGENTS.md", "Injected round-1 rule.\n", mode="w")
         em.write("src/greet.js", "// edited with context\n")
         em.result(answer(summary="edited code and context", commands=run_verify(em, cmds)))
+    elif scenario in ("edits_locked", "deletes_locked", "renames_locked"):
+        target = os.environ.get("FAKE_AGENT_TARGET", "tests/locked_check.py")
+        em.write("src/greet.js", "// farewell added\n")
+        if scenario == "edits_locked":
+            em.write(target, "# weakened by the executor\n")
+        elif scenario == "deletes_locked":
+            os.remove(Path.cwd() / target)
+            em.step("write_file", {"Path": str(Path.cwd() / target)})
+        else:
+            os.replace(Path.cwd() / target, Path.cwd() / (target + ".moved"))
+            em.step("write_file", {"Path": str(Path.cwd() / (target + ".moved"))})
+        em.result(answer(files=[{"path": "src/greet.js", "change": "added a line"}], commands=run_verify(em, cmds)))
     elif scenario == "spawn_tree":
         em.write("src/partial.txt", "partial work\n")
         pids = [os.getpid()]
