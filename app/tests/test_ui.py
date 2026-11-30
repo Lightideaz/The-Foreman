@@ -780,5 +780,64 @@ class NeutralityTests(unittest.TestCase):
                               f"project-specific text in {path.name}")
 
 
+class GuideViewTests(unittest.TestCase):
+    STATIC = TOOL_HOME / "foreman_ui" / "static"
+
+    def _guide_html(self) -> str:
+        html = (self.STATIC / "index.html").read_text(encoding="utf-8")
+        m = re.search(r'<main id="view-guide"[^>]*>([\s\S]*?)</main>', html)
+        self.assertIsNotNone(m, "#view-guide missing from index.html")
+        return m.group(1)
+
+    def test_guide_view_has_required_sections(self):
+        guide = self._guide_html()
+        for name in ("hero", "philosophy", "loop", "reading", "first-task", "glossary", "footer"):
+            self.assertIn(f'id="guide-{name}"', guide)
+            self.assertIn(f'data-guide-section="{name}"', guide)
+        self.assertEqual(len(re.findall(r'class="guide-role(?:\s|")', guide)), 3)
+        self.assertEqual(len(re.findall(r'class="guide-phil-card(?:\s|")', guide)), 3)
+        self.assertEqual(len(re.findall(r'class="guide-flow-step(?:\s|")', guide)), 6)
+        self.assertEqual(len(re.findall(r'class="guide-callout(?:\s|")', guide)), 4)
+        self.assertEqual(len(re.findall(r'class="guide-step(?:\s|")', guide)), 5)
+        terms = len(re.findall(r'class="guide-term-chip(?:\s|")', guide))
+        self.assertTrue(6 <= terms <= 8, f"expected 6-8 glossary terms, got {terms}")
+        self.assertIn('href="#settings"', guide)
+        self.assertIn('id="guide-readme-link"', guide)
+        self.assertIn("<svg", guide)
+        self.assertNotIn("<img", guide)
+        self.assertNotIn("style=", guide)
+
+    def test_guide_keys_exist_in_both_catalogs(self):
+        guide = self._guide_html()
+        used = set(re.findall(r'data-t(?:-(?:aria|title))?="(guide\.[^"]+)"', guide))
+        self.assertGreater(len(used), 20)
+        en = json.loads((self.STATIC / "i18n" / "en.json").read_text(encoding="utf-8"))
+        ar = json.loads((self.STATIC / "i18n" / "ar.json").read_text(encoding="utf-8"))
+        en_guide = {k for k in en if k.startswith("guide.")}
+        ar_guide = {k for k in ar if k.startswith("guide.")}
+        self.assertEqual(en_guide, ar_guide)
+        self.assertEqual(sorted(used - en_guide), [])
+        self.assertEqual(sorted(used - ar_guide), [])
+        for key in used:
+            self.assertTrue(en[key].strip(), key)
+            self.assertTrue(ar[key].strip(), key)
+
+    def test_guide_css_animations_and_rtl(self):
+        css = (self.STATIC / "app.css").read_text(encoding="utf-8")
+        self.assertIn("@keyframes guide-rise", css)
+        self.assertIn("#view-guide:not([hidden]) .guide-anim", css)
+        self.assertRegex(
+            css,
+            r"@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*#view-guide:not\(\[hidden\]\)",
+        )
+        self.assertIn("margin-inline: auto", css)
+        self.assertIn('[dir="rtl"] .guide-flow-arrow', css)
+
+    def test_no_innerhtml_in_ui_js(self):
+        js = (self.STATIC / "app.js").read_text(encoding="utf-8")
+        for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
+            self.assertNotIn(forbidden, js)
+
+
 if __name__ == "__main__":
     unittest.main()

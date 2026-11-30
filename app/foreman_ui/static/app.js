@@ -457,21 +457,14 @@ function renderVersions(results, summaryKey) {
 
 function renderPaths() {
   const info = state.info;
-  if (!info) return;
-  $("paths").replaceChildren(kv(t("path.tool"), info.tool_home), kv(t("path.rooms"), info.rooms_dir),
-                             kv("room.py", info.room_py), kv(t("path.python"), info.python));
-  $("docs").replaceChildren(kv(t("doc.readme"), info.readme),
-                            kv(t("doc.playbook"), `${info.tool_home}\\docs\\OPERATOR-GUIDE.md`),
-                            kv(t("doc.design"), `${info.tool_home}\\docs\\DESIGN.md`),
-                            kv(t("doc.ui"), `${info.tool_home}\\docs\\UI-DESIGN.md`));
-  const cmd = roomCommand("my-app");
-  $("loop-commands").textContent = [
-    `${cmd} new "Add pagination to the orders list"`,
-    `${cmd} dispatch T-0001`,
-    `${cmd} show T-0001 --diff`,
-    `${cmd} verify T-0001`,
-    `${cmd} accept T-0001 -m "feat: paginate the orders list"`,
-  ].join("\n");
+  if (!info || !info.readme) return;
+  const readmeLink = $("guide-readme-link");
+  if (readmeLink) readmeLink.title = info.readme;
+  const readmePath = $("guide-readme-path");
+  if (readmePath) {
+    readmePath.textContent = info.readme;
+    readmePath.hidden = false;
+  }
 }
 
 /* ------------------------------------------------------------------ rooms */

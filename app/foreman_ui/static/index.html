@@ -617,43 +617,321 @@
 
 <!-- ------------------------------------------------------------ Guide -->
 <main id="view-guide" class="view" hidden>
-  <header class="page-head">
-    <div>
-      <h1 data-t="guide.title"></h1>
-      <p class="sub" data-t="guide.sub"></p>
-    </div>
-  </header>
-  <div class="grid two">
-    <section class="panel">
-      <div class="panel-head"><h2 data-t="guide.how"></h2></div>
-      <ol class="steps">
-        <li><b data-t="guide.s1_b"></b> <span data-t="guide.s1"></span></li>
-        <li><b data-t="guide.s2_b"></b> <span data-t="guide.s2"></span></li>
-        <li><b data-t="guide.s3_b"></b> <span data-t="guide.s3"></span></li>
-        <li><b data-t="guide.s4_b"></b> <span data-t="guide.s4"></span></li>
+  <div class="guide-shell">
+
+    <section id="guide-hero" data-guide-section="hero" class="guide-hero guide-anim" aria-labelledby="guide-hero-title">
+      <div class="guide-hero-copy">
+        <p class="eyebrow mono" data-t="guide.title"></p>
+        <h1 id="guide-hero-title" data-t="guide.hero_headline"></h1>
+        <p class="sub" data-t="guide.hero_sub"></p>
+      </div>
+      <div class="guide-triad" role="group" data-t-aria="guide.triad_aria">
+        <div class="guide-role guide-role-manager">
+          <span class="guide-role-ico" aria-hidden="true">
+            <svg viewBox="0 0 28 28"><rect x="4" y="5" width="20" height="15" rx="3"></rect><path d="m9 11 3 2.5-3 2.5"></path><path d="M14 16h5"></path><path d="M9 23h10"></path></svg>
+          </span>
+          <b data-t="guide.role_manager"></b>
+          <span class="muted small" data-t="guide.role_manager_sub"></span>
+        </div>
+        <span class="guide-triad-arrow" aria-hidden="true">
+          <svg class="flip" viewBox="0 0 24 24"><path d="M4 12h15"></path><path d="m14 7 5 5-5 5"></path></svg>
+        </span>
+        <div class="guide-role guide-role-foreman">
+          <span class="guide-role-ico signal" aria-hidden="true">
+            <svg viewBox="0 0 28 28"><path d="M5 16a9 9 0 0 1 18 0"></path><path d="M3 16h22v3.5H3z"></path><path d="M14 7V3.5"></path></svg>
+          </span>
+          <b data-t="guide.role_foreman"></b>
+          <span class="muted small" data-t="guide.role_foreman_sub"></span>
+        </div>
+        <span class="guide-triad-arrow" aria-hidden="true">
+          <svg class="flip" viewBox="0 0 24 24"><path d="M4 12h15"></path><path d="m14 7 5 5-5 5"></path></svg>
+        </span>
+        <div class="guide-role guide-role-executor">
+          <span class="guide-role-ico" aria-hidden="true">
+            <svg viewBox="0 0 28 28"><path d="M14 3.5 23 8.5v11L14 24.5 5 19.5v-11z"></path><path d="M5 8.5 14 13.5l9-5"></path><path d="M14 13.5v11"></path></svg>
+          </span>
+          <b data-t="guide.role_executor"></b>
+          <span class="muted small" data-t="guide.role_executor_sub"></span>
+        </div>
+      </div>
+    </section>
+
+    <section id="guide-philosophy" data-guide-section="philosophy" class="guide-section guide-anim" aria-labelledby="guide-phil-title">
+      <div class="guide-sec-head">
+        <h2 id="guide-phil-title" data-t="guide.phil_title"></h2>
+      </div>
+      <div class="guide-phil-grid">
+        <article class="guide-phil-card">
+          <span class="guide-ico good" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"></path><rect x="9" y="3" width="6" height="4" rx="1"></rect><path d="m9 14 2 2 4-4"></path></svg>
+          </span>
+          <h3 data-t="guide.phil_1_title"></h3>
+          <p class="muted small" data-t="guide.phil_1_desc"></p>
+        </article>
+        <article class="guide-phil-card">
+          <span class="guide-ico info" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="6.5" cy="6.5" r="2.5"></circle><circle cx="6.5" cy="17.5" r="2.5"></circle><circle cx="17.5" cy="12" r="2.5"></circle><path d="M6.5 9v6"></path><path d="M9 6.5h4a4.5 4.5 0 0 1 4.5 3"></path></svg>
+          </span>
+          <h3 data-t="guide.phil_2_title"></h3>
+          <p class="muted small" data-t="guide.phil_2_desc"></p>
+        </article>
+        <article class="guide-phil-card">
+          <span class="guide-ico signal" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="12" rx="2"></rect><path d="M8.5 20h7"></path><path d="M12 16.5V20"></path><path d="M10 10.5a2 2 0 0 1 4 0v1.5h-4z"></path></svg>
+          </span>
+          <h3 data-t="guide.phil_3_title"></h3>
+          <p class="muted small" data-t="guide.phil_3_desc"></p>
+        </article>
+      </div>
+    </section>
+
+    <section id="guide-loop" data-guide-section="loop" class="guide-section guide-anim" aria-labelledby="guide-loop-title">
+      <div class="guide-sec-head">
+        <h2 id="guide-loop-title" data-t="guide.loop_title"></h2>
+        <p class="muted small" data-t="guide.loop_sub"></p>
+      </div>
+      <ol class="guide-flow">
+        <li class="guide-flow-step">
+          <div class="guide-flow-top">
+            <span class="guide-flow-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17z"></path><path d="M13.5 7.5 16.5 10.5"></path></svg>
+            </span>
+            <span class="guide-flow-arrow" aria-hidden="true"><svg class="flip" viewBox="0 0 20 20"><path d="M4 10h11"></path><path d="m11 6 4 4-4 4"></path></svg></span>
+          </div>
+          <b data-t="guide.loop_1_title"></b>
+          <span class="muted small" data-t="guide.loop_1_desc"></span>
+        </li>
+        <li class="guide-flow-step">
+          <div class="guide-flow-top">
+            <span class="guide-flow-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M7 5.5v13l11-6.5z"></path></svg>
+            </span>
+            <span class="guide-flow-arrow" aria-hidden="true"><svg class="flip" viewBox="0 0 20 20"><path d="M4 10h11"></path><path d="m11 6 4 4-4 4"></path></svg></span>
+          </div>
+          <b data-t="guide.loop_2_title"></b>
+          <span class="muted small" data-t="guide.loop_2_desc"></span>
+        </li>
+        <li class="guide-flow-step">
+          <div class="guide-flow-top">
+            <span class="guide-flow-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 3.5 20 8v8l-8 4.5L4 16V8z"></path><path d="M4 8l8 4.5 8-4.5"></path><path d="M12 12.5v8"></path></svg>
+            </span>
+            <span class="guide-flow-arrow" aria-hidden="true"><svg class="flip" viewBox="0 0 20 20"><path d="M4 10h11"></path><path d="m11 6 4 4-4 4"></path></svg></span>
+          </div>
+          <b data-t="guide.loop_3_title"></b>
+          <span class="muted small" data-t="guide.loop_3_desc"></span>
+        </li>
+        <li class="guide-flow-step">
+          <div class="guide-flow-top">
+            <span class="guide-flow-ico signal" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 3.5 19 6.5v5.5c0 4.5-3 7.5-7 8.5-4-1-7-4-7-8.5V6.5z"></path><path d="m9 12 2 2 4-4"></path></svg>
+            </span>
+            <span class="guide-flow-arrow" aria-hidden="true"><svg class="flip" viewBox="0 0 20 20"><path d="M4 10h11"></path><path d="m11 6 4 4-4 4"></path></svg></span>
+          </div>
+          <b data-t="guide.loop_4_title"></b>
+          <span class="muted small" data-t="guide.loop_4_desc"></span>
+        </li>
+        <li class="guide-flow-step">
+          <div class="guide-flow-top">
+            <span class="guide-flow-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"></path><circle cx="12" cy="12" r="2.5"></circle></svg>
+            </span>
+            <span class="guide-flow-arrow" aria-hidden="true"><svg class="flip" viewBox="0 0 20 20"><path d="M4 10h11"></path><path d="m11 6 4 4-4 4"></path></svg></span>
+          </div>
+          <b data-t="guide.loop_5_title"></b>
+          <span class="muted small" data-t="guide.loop_5_desc"></span>
+        </li>
+        <li class="guide-flow-step">
+          <div class="guide-flow-top">
+            <span class="guide-flow-ico good" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"></circle><path d="m8.5 12.2 2.4 2.4 4.6-4.9"></path></svg>
+            </span>
+          </div>
+          <b data-t="guide.loop_6_title"></b>
+          <span class="muted small" data-t="guide.loop_6_desc"></span>
+        </li>
       </ol>
     </section>
-    <section class="panel">
-      <div class="panel-head"><h2 data-t="guide.loop"></h2><span class="muted small" data-t="guide.loop_note"></span></div>
-      <pre class="code ltr" id="loop-commands"></pre>
+
+    <section id="guide-reading" data-guide-section="reading" class="guide-section guide-anim" aria-labelledby="guide-reading-title">
+      <div class="guide-sec-head">
+        <h2 id="guide-reading-title" data-t="guide.reading_title"></h2>
+        <p class="muted small" data-t="guide.reading_sub"></p>
+      </div>
+      <div class="guide-reading-grid">
+        <div class="guide-mock panel" role="group" data-t-aria="guide.mock_aria">
+          <div class="guide-mock-row">
+            <span class="guide-pin mono">1</span>
+            <div class="guide-mock-body">
+              <span class="mono small muted ltr" data-t="guide.mock_task_meta"></span>
+              <span class="chip good" data-t="guide.mock_status_chip"></span>
+            </div>
+          </div>
+          <div class="guide-mock-row">
+            <span class="guide-pin mono">2</span>
+            <div class="guide-mock-body">
+              <code class="ltr" data-t="guide.mock_verify_cmd"></code>
+              <span class="chip good" data-t="guide.mock_verify_chip"></span>
+            </div>
+          </div>
+          <div class="guide-mock-row">
+            <span class="guide-pin mono">3</span>
+            <div class="guide-mock-body">
+              <span class="small" data-t="guide.mock_warn_text"></span>
+              <span class="chip neutral" data-t="guide.mock_warn_chip"></span>
+            </div>
+          </div>
+          <div class="guide-mock-row">
+            <span class="guide-pin mono">4</span>
+            <div class="guide-mock-actions">
+              <span class="guide-mock-btn primary" data-t="guide.mock_act_accept"></span>
+              <span class="guide-mock-btn" data-t="guide.mock_act_rework"></span>
+              <span class="guide-mock-btn danger" data-t="guide.mock_act_reject"></span>
+            </div>
+          </div>
+        </div>
+
+        <ol class="guide-callouts">
+          <li class="guide-callout">
+            <span class="guide-pin mono">1</span>
+            <div>
+              <b data-t="guide.callout_1_title"></b>
+              <p class="muted small" data-t="guide.callout_1_desc"></p>
+            </div>
+          </li>
+          <li class="guide-callout">
+            <span class="guide-pin mono">2</span>
+            <div>
+              <b data-t="guide.callout_2_title"></b>
+              <p class="muted small" data-t="guide.callout_2_desc"></p>
+            </div>
+          </li>
+          <li class="guide-callout">
+            <span class="guide-pin mono">3</span>
+            <div>
+              <b data-t="guide.callout_3_title"></b>
+              <p class="muted small" data-t="guide.callout_3_desc"></p>
+            </div>
+          </li>
+          <li class="guide-callout">
+            <span class="guide-pin mono">4</span>
+            <div>
+              <b data-t="guide.callout_4_title"></b>
+              <p class="muted small" data-t="guide.callout_4_desc"></p>
+            </div>
+          </li>
+        </ol>
+      </div>
     </section>
-    <section class="panel">
-      <div class="panel-head"><h2 data-t="guide.safe"></h2></div>
-      <ul class="plain">
-        <li><b data-t="guide.safe1_b"></b> <span data-t="guide.safe1"></span></li>
-        <li><b data-t="guide.safe2_b"></b> <span data-t="guide.safe2"></span></li>
-        <li><b data-t="guide.safe3_b"></b> <span data-t="guide.safe3"></span></li>
-      </ul>
+
+    <section id="guide-first-task" data-guide-section="first-task" class="guide-section guide-anim" aria-labelledby="guide-first-title">
+      <div class="guide-sec-head">
+        <h2 id="guide-first-title" data-t="guide.first_title"></h2>
+        <p class="muted small" data-t="guide.first_sub"></p>
+      </div>
+      <ol class="guide-steps">
+        <li class="guide-step">
+          <div class="guide-step-body">
+            <div class="guide-step-head">
+              <b data-t="guide.first_1_title"></b>
+              <a class="btn ghost small" href="#add" data-t="guide.first_1_btn"></a>
+            </div>
+            <p class="muted small" data-t="guide.first_1_desc"></p>
+            <code class="guide-cmd ltr" data-t="guide.first_1_cmd"></code>
+          </div>
+        </li>
+        <li class="guide-step">
+          <div class="guide-step-body">
+            <div class="guide-step-head">
+              <b data-t="guide.first_2_title"></b>
+              <a class="btn ghost small" href="#start" data-t="guide.first_2_btn"></a>
+            </div>
+            <p class="muted small" data-t="guide.first_2_desc"></p>
+            <code class="guide-cmd ltr" data-t="guide.first_2_cmd"></code>
+          </div>
+        </li>
+        <li class="guide-step">
+          <div class="guide-step-body">
+            <div class="guide-step-head">
+              <b data-t="guide.first_3_title"></b>
+              <a class="btn ghost small" href="#new-task" data-t="guide.first_3_btn"></a>
+            </div>
+            <p class="muted small" data-t="guide.first_3_desc"></p>
+            <code class="guide-cmd ltr" data-t="guide.first_3_cmd"></code>
+          </div>
+        </li>
+        <li class="guide-step">
+          <div class="guide-step-body">
+            <div class="guide-step-head">
+              <b data-t="guide.first_4_title"></b>
+              <span class="chip neutral" data-t="guide.first_4_btn"></span>
+            </div>
+            <p class="muted small" data-t="guide.first_4_desc"></p>
+            <code class="guide-cmd ltr" data-t="guide.first_4_cmd"></code>
+          </div>
+        </li>
+        <li class="guide-step">
+          <div class="guide-step-body">
+            <div class="guide-step-head">
+              <b data-t="guide.first_5_title"></b>
+              <span class="chip good" data-t="guide.first_5_btn"></span>
+            </div>
+            <p class="muted small" data-t="guide.first_5_desc"></p>
+            <code class="guide-cmd ltr" data-t="guide.first_5_cmd"></code>
+          </div>
+        </li>
+      </ol>
     </section>
-    <section class="panel">
-      <div class="panel-head"><h2 data-t="guide.more"></h2></div>
-      <div id="docs" class="kv-list mono-values"></div>
+
+    <section id="guide-glossary" data-guide-section="glossary" class="guide-section guide-anim" aria-labelledby="guide-glossary-title">
+      <div class="guide-sec-head">
+        <h2 id="guide-glossary-title" data-t="guide.glossary_title"></h2>
+        <p class="muted small" data-t="guide.glossary_sub"></p>
+      </div>
+      <dl class="guide-glossary">
+        <div class="guide-term-chip">
+          <dt class="mono" data-t="guide.term_round"></dt>
+          <dd data-t="guide.def_round"></dd>
+        </div>
+        <div class="guide-term-chip">
+          <dt class="mono" data-t="guide.term_verify"></dt>
+          <dd data-t="guide.def_verify"></dd>
+        </div>
+        <div class="guide-term-chip">
+          <dt class="mono" data-t="guide.term_accept"></dt>
+          <dd data-t="guide.def_accept"></dd>
+        </div>
+        <div class="guide-term-chip">
+          <dt class="mono" data-t="guide.term_rework"></dt>
+          <dd data-t="guide.def_rework"></dd>
+        </div>
+        <div class="guide-term-chip">
+          <dt class="mono" data-t="guide.term_warning"></dt>
+          <dd data-t="guide.def_warning"></dd>
+        </div>
+        <div class="guide-term-chip">
+          <dt class="mono" data-t="guide.term_sandbox"></dt>
+          <dd data-t="guide.def_sandbox"></dd>
+        </div>
+        <div class="guide-term-chip">
+          <dt class="mono" data-t="guide.term_scope"></dt>
+          <dd data-t="guide.def_scope"></dd>
+        </div>
+      </dl>
     </section>
+
+    <footer id="guide-footer" data-guide-section="footer" class="guide-footer guide-anim">
+      <p class="guide-footer-line">
+        <span data-t="guide.footer_before"></span>
+        <a class="link" href="#settings" data-t="guide.footer_settings"></a>
+        <span data-t="guide.footer_and"></span>
+        <a id="guide-readme-link" class="link" href="https://github.com/Lightideaz/The-Foreman/blob/main/.github/README.md" target="_blank" rel="noopener noreferrer" data-t="guide.footer_readme"></a>
+        <span data-t="guide.footer_after"></span>
+      </p>
+      <code id="guide-readme-path" class="guide-readme-path mono ltr" hidden></code>
+    </footer>
+
   </div>
-  <section class="panel">
-    <div class="panel-head"><h2 data-t="guide.where"></h2></div>
-    <div id="paths" class="kv-list mono-values"></div>
-  </section>
 </main>
 
 <!-- ------------------------------------------------------------ About -->
