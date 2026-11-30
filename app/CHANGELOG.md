@@ -2,6 +2,15 @@
 
 The highlights of each release. The About page in the local UI shows this file.
 
+## 1.6.0 — 2026-11-30
+
+- The executor can ask: a round may end with up to 5 questions (NEEDS_INPUT); `room.py answer T "..."` continues the same conversation without using a round.
+- Locked manager tests: `locked = [...]` files the executor cannot edit, and `acceptance = [...]` commands that run first in every verify and gate accept.
+- Model ladder: `agent.ladder` steps a failed task up to a stronger model you have; `room.py models` reads what is available; effort follows the model name, and a rejected flag is CONFIG_ERROR, not a crash.
+- Risk score (LOW / MEDIUM / HIGH) per round with reasons; auto-accept only for LOW.
+- Recovering an interrupted round stashes the owner's own edits instead of recording them as the executor's.
+- `mark-merged` works for drafts done outside the executor.
+
 ## 1.5.3 — 2026-11-30
 
 - The UI opens in its own app window (Microsoft Edge app mode), with a setting to use the normal browser instead.
