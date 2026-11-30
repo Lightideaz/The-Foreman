@@ -565,6 +565,20 @@
         <input type="checkbox" id="settings-ui-sounds">
         <span data-t="settings.ui_sounds"></span>
       </label>
+      <div class="settings-ui-window">
+        <span class="settings-field-label" data-t="settings.ui_window_label"></span>
+        <div class="choice-group" role="radiogroup" data-t-aria="settings.ui_window_label">
+          <label class="choice-item">
+            <input type="radio" name="ui-window" id="settings-ui-window-app" value="app">
+            <span data-t="settings.ui_window_app"></span>
+          </label>
+          <label class="choice-item">
+            <input type="radio" name="ui-window" id="settings-ui-window-browser" value="browser">
+            <span data-t="settings.ui_window_browser"></span>
+          </label>
+        </div>
+        <small class="muted" data-t="settings.ui_window_hint"></small>
+      </div>
     </div>
 
     <div class="settings-section">

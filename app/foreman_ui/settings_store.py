@@ -30,6 +30,8 @@ DEFAULT_ALERT_TOKENS_7D = 0
 DEFAULT_SMALL_MODEL = "gemini-4-hydrogen-low"
 DEFAULT_LARGE_MODEL = "gemini-4-hydrogen-high"
 DEFAULT_UI_SOUNDS = False
+UI_WINDOWS = ("app", "browser")
+DEFAULT_UI_WINDOW = "app"
 _UNSET = object()
 
 
@@ -133,6 +135,8 @@ def load(home: Path | str | None = None) -> dict[str, Any]:
     ui = dict(raw_ui) if isinstance(raw_ui, dict) else {}
     sounds = ui.get("sounds")
     ui["sounds"] = sounds if isinstance(sounds, bool) else DEFAULT_UI_SOUNDS
+    window = ui.get("window")
+    ui["window"] = window if isinstance(window, str) and window in UI_WINDOWS else DEFAULT_UI_WINDOW
     out["ui"] = ui
 
     if "models" in raw:
@@ -172,11 +176,14 @@ def save(
         alert_tokens_7d = usage.get("alert_tokens_7d")
 
     ui_sounds: object = _UNSET
+    ui_window: object = _UNSET
     if ui is not None:
         if not isinstance(ui, dict):
             raise ValueError("ui must be an object")
         if "sounds" in ui:
             ui_sounds = ui.get("sounds")
+        if "window" in ui:
+            ui_window = ui.get("window")
 
     model_small: object = _UNSET
     model_large: object = _UNSET
@@ -206,6 +213,9 @@ def save(
     if ui_sounds is not _UNSET:
         if not isinstance(ui_sounds, bool):
             raise ValueError("ui.sounds must be a boolean")
+    if ui_window is not _UNSET:
+        if not isinstance(ui_window, str) or ui_window not in UI_WINDOWS:
+            raise ValueError("ui.window must be 'app' or 'browser'")
 
     path = foreman_dir(home) / SETTINGS_FILE
     raw = _read_dict(path) or {}
@@ -249,6 +259,10 @@ def save(
         curr_ui["sounds"] = ui_sounds
     elif "sounds" not in curr_ui or not isinstance(curr_ui.get("sounds"), bool):
         curr_ui["sounds"] = DEFAULT_UI_SOUNDS
+    if ui_window is not _UNSET:
+        curr_ui["window"] = ui_window
+    elif "window" not in curr_ui or not isinstance(curr_ui.get("window"), str) or curr_ui.get("window") not in UI_WINDOWS:
+        curr_ui["window"] = DEFAULT_UI_WINDOW
     out["ui"] = curr_ui
 
     if models is not None or "models" in raw:

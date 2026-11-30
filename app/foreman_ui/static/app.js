@@ -482,7 +482,8 @@ function machineValue(r) {
   if (r.check === "ide") return [t("machine.running"), "muted"];
   if (r.check === "docker") {
     if (r.level === "OK") return [`${versionOf(r.text)} ✓`, "good"];
-    return r.level === "WARN" ? [t("machine.not_running"), "warn"] : [t("machine.optional"), "muted"];
+    if (r.level === "WARN") return [t("machine.not_running"), "warn"];
+    return [r.text && r.text.includes("not running") ? t("machine.not_running") : t("machine.optional"), "muted"];
   }
   if (r.level === "FAIL") return [r.check === "agent" ? t("machine.not_found") : t("machine.missing"), "crit"];
   const v = versionOf(r.text);
@@ -4426,6 +4427,9 @@ function renderSettings() {
 
   const ui = (state.settings && state.settings.ui) || {};
   $("settings-ui-sounds").checked = Boolean(ui.sounds === true);
+  const uiWindow = ui.window === "browser" ? "browser" : "app";
+  $("settings-ui-window-app").checked = uiWindow === "app";
+  $("settings-ui-window-browser").checked = uiWindow === "browser";
 
   const usage = (state.settings && state.settings.usage) || {};
   $("settings-alert-5h").value = String(usage.alert_tokens_5h ?? 0);
@@ -4703,6 +4707,7 @@ async function saveSettings() {
   }
   const notifEnabled = $("settings-notifications-enabled").checked;
   const uiSounds = $("settings-ui-sounds").checked;
+  const uiWindow = $("settings-ui-window-browser").checked ? "browser" : "app";
   const raw5h = $("settings-alert-5h").value.trim();
   const alert5h = raw5h === "" ? 0 : Number(raw5h);
   if (!Number.isInteger(alert5h) || alert5h < 0) {
@@ -4729,7 +4734,7 @@ async function saveSettings() {
       notifications: { enabled: notifEnabled },
       usage: { alert_tokens_5h: alert5h, alert_tokens_7d: alert7d },
       models: { small: modelSmall, large: modelLarge },
-      ui: { sounds: uiSounds },
+      ui: { sounds: uiSounds, window: uiWindow },
     }, "PUT");
     state.settingsDirty = false;
     state.settingsSaved = true;
@@ -4840,7 +4845,8 @@ for (const b of document.querySelectorAll("[data-range]")) {
   b.addEventListener("click", () => { state.rpRange = b.dataset.range; loadReport(); });
 }
 for (const id of ["settings-mode-auto", "settings-mode-manual", "settings-check-hours",
-                  "settings-notifications-enabled", "settings-ui-sounds", "settings-alert-5h", "settings-alert-7d"]) {
+                  "settings-notifications-enabled", "settings-ui-sounds", "settings-ui-window-app",
+                  "settings-ui-window-browser", "settings-alert-5h", "settings-alert-7d"]) {
   $(id).addEventListener("input", markSettingsDirty);
 }
 $("ps-project").addEventListener("change", (event) => { state.psRoom = event.target.value; loadProjectSettings(); });

@@ -614,12 +614,28 @@ def _check_agent(res: _Results, agent_cfg: dict) -> None:
             "" if same else "It probably works; rerun the acceptance tests in docs/ACCEPTANCE-TESTS.md to be sure")
 
 
-def _check_docker(res: _Results, timeout: float = 8) -> None:
-    """Optional: Docker is needed only by projects whose tests need services."""
+def _room_uses_container(room: Room | None) -> bool:
+    if room is None:
+        return False
+    cfg = room.config
+    return bool(
+        cfg["verify"]["inner_loop"]
+        or (cfg["container"].get("image") or "").strip()
+        or cfg["container"].get("services")
+    )
+
+
+def _check_docker(res: _Results, timeout: float = 8, *, container_enabled: bool | None = None) -> None:
+    """Optional: Docker is needed only for the container verify loop."""
     docker = shutil.which("docker")
     if not docker:
-        res.add("INFO", "docker", "Docker not found (optional: only for projects whose tests need services)",
-                "Install Docker Desktop if your tests need a database or other services", LINKS["docker"])
+        if container_enabled is True:
+            res.add("WARN", "docker", "docker not found (needed for the container verify loop)",
+                    "Install and start Docker Desktop, or set verify.inner_loop = 0", LINKS["docker"])
+        else:
+            res.add("INFO", "docker",
+                    "docker (optional): not found; only needed for the container verify loop",
+                    "Install Docker Desktop if you enable the container verify loop", LINKS["docker"])
         return
     try:
         r = subprocess.run([docker, "info", "--format", "{{.ServerVersion}}"], capture_output=True, text=True,
@@ -629,6 +645,10 @@ def _check_docker(res: _Results, timeout: float = 8) -> None:
         version = ""
     if version:
         res.add("OK", "docker", f"docker engine {version} running")
+    elif container_enabled is False:
+        res.add("INFO", "docker",
+                "docker (optional): installed, engine not running; only needed for the container verify loop",
+                "Start Docker Desktop if you enable the container verify loop", LINKS["docker"])
     else:
         res.add("WARN", "docker", "docker is installed but its engine is not running",
                 "Start Docker Desktop and wait until it says the engine is running", LINKS["docker"])
@@ -661,7 +681,7 @@ def machine_checks(agent_command: str | None = None, docker: bool = True, room: 
     if proc.antigravity_ide_running():
         res.add("INFO", "ide", "Antigravity IDE is running: keep its agent idle on a repo during dispatches")
     if docker:
-        _check_docker(res)
+        _check_docker(res, container_enabled=_room_uses_container(room))
     return res
 
 

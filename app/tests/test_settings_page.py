@@ -21,7 +21,7 @@ DEFAULT_SETTINGS = {
     "updates": {"mode": "auto", "check_hours": 24},
     "notifications": {"enabled": True},
     "usage": {"alert_tokens_5h": 0, "alert_tokens_7d": 0},
-    "ui": {"sounds": False},
+    "ui": {"sounds": False, "window": "app"},
 }
 
 
@@ -74,12 +74,15 @@ class SettingsStoreTests(unittest.TestCase):
                 self.assertEqual(loaded["updates"], {"mode": "auto", "check_hours": expected_hours})
             self.assertEqual(loaded["notifications"], {"enabled": True})
             self.assertEqual(loaded["usage"], {"alert_tokens_5h": 0, "alert_tokens_7d": 0})
-            self.assertEqual(loaded["ui"], {"sounds": False})
+            self.assertEqual(loaded["ui"], {"sounds": False, "window": "app"})
 
         settings_path.write_text(json.dumps({"ui": {"sounds": "yes"}}), encoding="utf-8")
-        self.assertEqual(settings_store.load(self.home)["ui"], {"sounds": False})
+        self.assertEqual(settings_store.load(self.home)["ui"], {"sounds": False, "window": "app"})
         settings_path.write_text(json.dumps({"ui": {"sounds": 1}}), encoding="utf-8")
-        self.assertEqual(settings_store.load(self.home)["ui"], {"sounds": False})
+        self.assertEqual(settings_store.load(self.home)["ui"], {"sounds": False, "window": "app"})
+        for bad_window in ("tab", 123, None, True, ""):
+            settings_path.write_text(json.dumps({"ui": {"window": bad_window}}), encoding="utf-8")
+            self.assertEqual(settings_store.load(self.home)["ui"], {"sounds": False, "window": "app"})
 
     def test_save_validation_and_bounds(self):
         saved_min = settings_store.save(self.home, "manual", 1)
@@ -87,7 +90,7 @@ class SettingsStoreTests(unittest.TestCase):
             "updates": {"mode": "manual", "check_hours": 1},
             "notifications": {"enabled": True},
             "usage": {"alert_tokens_5h": 0, "alert_tokens_7d": 0},
-            "ui": {"sounds": False},
+            "ui": {"sounds": False, "window": "app"},
         }
         self.assertEqual(saved_min, expected_min)
         self.assertEqual(settings_store.load(self.home), saved_min)
@@ -97,22 +100,30 @@ class SettingsStoreTests(unittest.TestCase):
             "updates": {"mode": "auto", "check_hours": 168},
             "notifications": {"enabled": True},
             "usage": {"alert_tokens_5h": 0, "alert_tokens_7d": 0},
-            "ui": {"sounds": False},
+            "ui": {"sounds": False, "window": "app"},
         }
         self.assertEqual(saved_max, expected_max)
 
-        # Test notifications, usage alert, and ui.sounds saving
+        # Test notifications, usage alert, and ui settings saving
         saved_custom = settings_store.save(
             self.home,
             notifications_enabled=False,
             alert_tokens_5h=5000,
             alert_tokens_7d=25000,
-            ui={"sounds": True},
+            ui={"sounds": True, "window": "browser"},
         )
         self.assertFalse(saved_custom["notifications"]["enabled"])
         self.assertEqual(saved_custom["usage"]["alert_tokens_5h"], 5000)
         self.assertEqual(saved_custom["usage"]["alert_tokens_7d"], 25000)
         self.assertTrue(saved_custom["ui"]["sounds"])
+        self.assertEqual(saved_custom["ui"]["window"], "browser")
+        self.assertEqual(settings_store.load(self.home)["ui"], {"sounds": True, "window": "browser"})
+
+        # Partial ui update preserves sibling keys
+        saved_partial = settings_store.save(self.home, ui={"window": "app"})
+        self.assertEqual(saved_partial["ui"], {"sounds": True, "window": "app"})
+        saved_custom = settings_store.save(self.home, ui={"window": "browser"})
+        self.assertEqual(saved_custom["ui"], {"sounds": True, "window": "browser"})
 
         leftovers = [p.name for p in self.foreman_dir.iterdir() if p.name.endswith(".tmp")]
         self.assertEqual(leftovers, [])
@@ -140,7 +151,18 @@ class SettingsStoreTests(unittest.TestCase):
             settings_store.save(self.home, alert_tokens_5h="bad")
         with self.assertRaises(ValueError):
             settings_store.save(self.home, alert_tokens_7d=-5)
-        for bad_ui in ("yes", {"sounds": "yes"}, {"sounds": 1}, {"sounds": 0}, {"sounds": None}):
+        for bad_ui in (
+            "yes",
+            {"sounds": "yes"},
+            {"sounds": 1},
+            {"sounds": 0},
+            {"sounds": None},
+            {"window": "tab"},
+            {"window": ""},
+            {"window": 1},
+            {"window": True},
+            {"window": None},
+        ):
             with self.assertRaises(ValueError, msg=bad_ui):
                 settings_store.save(self.home, ui=bad_ui)
 
@@ -168,7 +190,7 @@ class SettingsStoreTests(unittest.TestCase):
             "updates": {"mode": "manual", "check_hours": 48, "channel": "stable"},
             "notifications": {"enabled": True},
             "usage": {"alert_tokens_5h": 0, "alert_tokens_7d": 0},
-            "ui": {"sounds": False},
+            "ui": {"sounds": False, "window": "app"},
         }
         self.assertEqual(saved, expected)
         self.assertEqual(settings_store.load(self.home), expected)
@@ -326,7 +348,7 @@ class SettingsApiTests(unittest.TestCase):
             "updates": {"mode": "manual", "check_hours": 12},
             "notifications": {"enabled": False},
             "usage": {"alert_tokens_5h": 1000, "alert_tokens_7d": 5000},
-            "ui": {"sounds": True},
+            "ui": {"sounds": True, "window": "browser"},
         }
         r1, b1 = self.request("PUT", "/api/settings", body=payload)
         r2, b2 = self.request("PUT", "/api/settings", body=payload)
@@ -337,7 +359,7 @@ class SettingsApiTests(unittest.TestCase):
             "updates": {"mode": "manual", "check_hours": 12, "extra": 7},
             "notifications": {"enabled": False},
             "usage": {"alert_tokens_5h": 1000, "alert_tokens_7d": 5000},
-            "ui": {"sounds": True},
+            "ui": {"sounds": True, "window": "browser"},
         }
         self.assertEqual(json.loads(b1), expected)
         self.assertEqual(json.loads(b2), expected)
@@ -360,6 +382,10 @@ class SettingsApiTests(unittest.TestCase):
             {"ui": "bad"},
             {"ui": {"sounds": "yes"}},
             {"ui": {"sounds": 1}},
+            {"ui": {"window": "tab"}},
+            {"ui": {"window": ""}},
+            {"ui": {"window": 1}},
+            {"ui": {"window": None}},
         ):
             r, _ = self.request("PUT", "/api/settings", body=bad)
             self.assertEqual(r.status, 400, bad)
@@ -560,6 +586,8 @@ class SettingsUiAndI18nTests(unittest.TestCase):
         self.assertIn('id="settings-save-state"', html)
         self.assertIn('id="settings-notifications-enabled"', html)
         self.assertIn('id="settings-ui-sounds"', html)
+        self.assertIn('id="settings-ui-window-app"', html)
+        self.assertIn('id="settings-ui-window-browser"', html)
         self.assertIn('id="settings-alert-5h"', html)
         self.assertIn('id="settings-alert-7d"', html)
         self.assertIn('id="usage-banner"', html)
@@ -618,6 +646,10 @@ class SettingsUiAndI18nTests(unittest.TestCase):
             "settings.notifications_enabled",
             "settings.ui_title",
             "settings.ui_sounds",
+            "settings.ui_window_label",
+            "settings.ui_window_app",
+            "settings.ui_window_browser",
+            "settings.ui_window_hint",
             "settings.usage_alerts_title",
             "settings.alert_5h",
             "settings.alert_7d",

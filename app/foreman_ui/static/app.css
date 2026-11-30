@@ -821,6 +821,8 @@ table.tasks td.num { text-align: end; font-variant-numeric: tabular-nums; white-
 .usage-banner .btn { flex: none; }
 .settings-section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
 .settings-section h3 { margin: 0 0 10px; font-size: 13px; }
+.settings-ui-window { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.settings-field-label { font-size: 13.5px; color: var(--text-2); }
 .rp-usage-card { background: var(--sunken); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
 .rp-usage-card .stat-num { font-size: 26px; font-weight: 700; margin: 8px 0 12px; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .rp-usage-weekly { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }

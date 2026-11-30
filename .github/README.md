@@ -161,33 +161,109 @@ a message box points to `app\foreman_ui.log`. Details: [`app/docs/UI-DESIGN.md`]
 
 ```powershell
 # Create a room for your project, with the commands that prove work
-python app
-oom.py --room my-app init --repo "D:\Code\my-app" --base main --verify "npm test"
+python app\room.py --room my-app init --repo "D:\Code\my-app" --base main --verify "npm test"
 
 # Check the setup; every warning comes with a fix
-python app
-oom.py --room my-app doctor
+python app\room.py --room my-app doctor
 ```
 
-`python app
-oom.py check` checks this computer before any room exists.
+`python app\room.py check` checks this computer before any room exists.
 
 From here on, your manager agent drives the room. You mostly talk to it.
+
+## Start with your own agent
+
+Follow these steps from a fresh clone to your first accepted task with any manager agent that can run shell commands:
+
+1. **Install from a fresh clone**
+   ```powershell
+   git clone <this repository> C:\Tools\the-foreman
+   cd C:\Tools\the-foreman
+   ```
+2. **Check the machine**
+   ```powershell
+   python app\room.py check
+   ```
+   Confirm `python` (3.11+), `git` (2.40+), and `agent` (`agy`) pass. If you have not signed in to `agy` yet, run `agy` once in a terminal and sign in. `[INFO] docker (optional)` is normal unless your project enables the container verify loop.
+3. **Tell your manager agent how to use The Foreman**
+   Paste this instruction block into your manager agent's instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, or system/session prompt):
+   ```text
+   You are the technical lead for this repository. Delegate bounded coding tasks one at a time
+   through The Foreman instead of editing everything yourself.
+   Foreman command: python "C:/Tools/the-foreman/app/room.py" --project my-app
+   Read C:/Tools/the-foreman/app/docs/OPERATOR-GUIDE.md before the first task and follow it.
+   Workflow: `status` at session start -> `new` and fill task.md -> `dispatch` in the background
+   (never edit the repo while it runs) -> `show T-NNNN --diff` and read review.md -> `verify T-NNNN`
+   -> `accept T-NNNN -m "..."` (or `rework T-NNNN`, write feedback.md, and `dispatch` again).
+   Rules: never accept on the executor's claim alone; never push; never skip git hooks; never edit
+   Foreman state files by hand; ask before allowing network access or touching secrets.
+   ```
+4. **Initialize a project**
+   ```powershell
+   python app\room.py --project my-app init --repo "D:\Code\my-app" --base main --verify "npm test"
+   python app\room.py --project my-app doctor
+   ```
+   Fix any `FAIL` items `doctor` reports (for example, commit or stash uncommitted changes so the working tree is clean).
+5. **Write a first task**
+   ```powershell
+   python app\room.py --project my-app new "Add health endpoint"
+   ```
+   Edit the printed `task.md` so it stays small and specific:
+   ```markdown
+   +++
+   title = "Add health endpoint"
+   allowed_paths = ["src/routes/health.py", "tests/test_health.py"]
+   verify = ["python -m unittest discover -s tests"]
+   +++
+
+   ## Goal
+   Add a GET /health endpoint returning `{"ok": true}` with HTTP 200.
+
+   ## Requirements
+   R1. Return HTTP 200 and `{"ok": true}` from `GET /health`.
+
+   ## Acceptance criteria
+   - All verify commands exit 0.
+
+   ## Do not
+   - Do not add dependencies or touch files outside `allowed_paths`.
+   ```
+6. **Dispatch the round**
+   ```powershell
+   python app\room.py --project my-app dispatch T-0001
+   ```
+   Run `dispatch` as a background command and leave the repository untouched until it finishes.
+7. **Read the result line and review the diff**
+   ```powershell
+   python app\room.py --project my-app show T-0001 --diff
+   ```
+   The first line summarizes the round, for example:
+   ```text
+   T-0001 round 1: COMPLETED / DONE / verify AWAITING_ROOM_RUN -> READY_FOR_REVIEW
+   ```
+   Check `warnings:` and read the diff (and `review.md` if generated) before running any code.
+8. **Verify on the branch head**
+   ```powershell
+   python app\room.py --project my-app verify T-0001
+   ```
+   The Foreman runs your `verify` commands on the exact task branch head and records real exit codes.
+9. **Accept — or hand rounds back and forth**
+   - **Accept when clean:**
+     ```powershell
+     python app\room.py --project my-app accept T-0001 -m "feat: add health endpoint"
+     ```
+     This squash-merges `room/T-0001` onto your base branch without pushing.
+   - **Hand a round back for rework:** run `python app\room.py --project my-app rework T-0001`, write concrete fixes in the generated `rounds\<n>\feedback.md`, then run `dispatch T-0001` again (up to `max_rounds`, default 3). After a timeout or `stop`, pass `--continue` to `rework` to resume the executor conversation. To step back to an earlier round snapshot use `rewind T-0001 --round 1`, or close without merging via `reject T-0001 --reason "..."`.
 
 ## The daily loop
 
 ```powershell
-python app
-oom.py --room my-app new "Add pagination to the orders list"   # prints the path of task.md
+python app\room.py --room my-app new "Add pagination to the orders list"   # prints the path of task.md
 # the manager fills task.md: allowed_paths, verify, context, acceptance criteria, do-nots
-python app
-oom.py --room my-app dispatch T-0001     # run in the background; minutes, not seconds
-python app
-oom.py --room my-app show T-0001 --diff  # report, warnings, the change
-python app
-oom.py --room my-app verify T-0001       # after reading the diff
-python app
-oom.py --room my-app accept T-0001 -m "feat: paginate the orders list"
+python app\room.py --room my-app dispatch T-0001     # run in the background; minutes, not seconds
+python app\room.py --room my-app show T-0001 --diff  # report, warnings, the change
+python app\room.py --room my-app verify T-0001       # after reading the diff
+python app\room.py --room my-app accept T-0001 -m "feat: paginate the orders list"
 ```
 
 | Decision | Command |
@@ -272,6 +348,16 @@ list blocks git writes, package managers, network tools and shells. Secret-looki
 are scrubbed before launch. Your own test commands run *outside* the sandbox only through `verify`, after
 the manager has read the diff, because that is the moment arbitrary new code executes on your machine.
 See [`app/docs/DESIGN.md`](/app/docs/DESIGN.md) for the full threat model and the agy behaviours it is built on.
+
+## Antivirus
+
+The Foreman starts hidden child processes (`agy`, `git`, `taskkill`) without flashing console windows (`CREATE_NO_WINDOW`). Some antivirus products treat scripts that launch hidden subprocesses as suspicious and quarantine `Foreman.cmd` or files under `app\`.
+
+If that happens, add a folder exception for your Foreman directory (for example `C:\Tools\the-foreman`):
+
+1. Open **Windows Security** → **Virus & threat protection** → **Manage settings** → **Exclusions** → **Add or remove exclusions**.
+2. Select **Add an exclusion** → **Folder**, and choose the Foreman folder.
+3. If you use third-party antivirus software, open its **Exclusions** (or **Exceptions** / **Allowlist**) page and add the same folder there.
 
 ## Documentation
 
