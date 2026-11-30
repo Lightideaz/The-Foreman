@@ -2,6 +2,12 @@
 
 The highlights of each release. The About page in the local UI shows this file.
 
+## 1.5.1 — 2026-11-30
+
+- Dispatch stops in seconds when the task names repo files outside its allowed paths, with `--allow-mentioned` or `--ignore-mentioned` to go on; protected and sensitive files are never added.
+- `verify.always_commands`: checks that run with every task, on dispatch and on manual verify.
+- The requirement map finds tests cited as `Class.test_name` or already in the repo, so its warning means a real gap.
+
 ## 1.5.0 — 2026-11-30
 
 - Settings page: automatic or manual updates, notifications, usage limits, models and optional sounds.
