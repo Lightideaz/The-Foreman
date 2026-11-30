@@ -31,6 +31,8 @@ if IS_WINDOWS:
 
 _QUERY_LIMITED = 0x1000
 _STILL_ACTIVE = 259
+_KILL_TIMEOUT_S = 10
+_TASKLIST_TIMEOUT_S = 10
 
 
 def image_of(pid: int | None) -> str | None:
@@ -87,11 +89,14 @@ def detached() -> dict:
 def kill_tree(pid: int | None) -> bool:
     if not pid or pid <= 0:
         return False
-    if IS_WINDOWS:
-        r = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=60,
-                           **no_window())
-    else:
-        r = subprocess.run(["kill", "-9", f"-{pid}"], capture_output=True, timeout=60, **no_window())
+    if IS_WINDOWS and not is_alive(pid):
+        return False
+    cmd = ["taskkill", "/PID", str(pid), "/T", "/F"] if IS_WINDOWS else ["kill", "-9", f"-{pid}"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL,
+                           timeout=_KILL_TIMEOUT_S, **no_window())
+    except (OSError, subprocess.TimeoutExpired):
+        return False
     return r.returncode == 0
 
 
@@ -120,8 +125,8 @@ def running_image_names(names: tuple[str, ...]) -> list[str]:
     if not IS_WINDOWS:
         return []
     try:
-        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, timeout=30,
-                             **no_window()).stdout
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True,
+                             stdin=subprocess.DEVNULL, timeout=_TASKLIST_TIMEOUT_S, **no_window()).stdout
     except (OSError, subprocess.TimeoutExpired):
         return []
     text = out.decode("utf-8", errors="replace")

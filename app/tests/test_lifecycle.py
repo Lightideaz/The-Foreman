@@ -11,7 +11,7 @@ from helpers import OK_CMD, PY, TOOL_HOME, RoomCase, git, read_run, scenario
 from connect_room import gitops, lock, proc
 
 
-def wait_for(condition, timeout=30.0, interval=0.2):
+def wait_for(condition, timeout=30.0, interval=0.02):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         if condition():
@@ -138,7 +138,7 @@ class LifecycleTests(RoomCase):
         self.assertIn(f"foreman {tid} leftovers", git(self.repo, "stash", "list"))
 
     def test_rework_continue_resumes_a_timed_out_conversation(self):
-        tid = self.new_task(extra="timeout_minutes = 0.02")
+        tid = self.new_task(extra="timeout_minutes = 0.015")
         code, _, err = self.cli("rework", tid, "--continue")
         self.assertEqual(code, 3)  # not dispatched yet: AWAITING_REVIEW needed
         self.dispatch(tid, "hang")
@@ -300,7 +300,7 @@ class AcceptanceA8EmergencyStop(RoomCase):
     def assert_tree_dead(self, state_dir, pids):
         self.assertTrue(wait_for(lambda: not any(proc.is_alive(p) for p in pids), timeout=10), pids)
         sizes = [(state_dir / f"hb{i}.txt").stat().st_size for i in range(3)]
-        time.sleep(1.0)
+        time.sleep(0.25)
         self.assertEqual(sizes, [(state_dir / f"hb{i}.txt").stat().st_size for i in range(3)])
 
     def test_a8(self):
@@ -328,7 +328,10 @@ class AcceptanceA8EmergencyStop(RoomCase):
         s2 = Path(self._tmp.name) / "s2"
         dispatcher = self.start_dispatch(tid, s2)
         pids = self.wait_running(s2)
-        subprocess.run(["taskkill", "/PID", str(dispatcher.pid), "/F"], capture_output=True)
+        r = subprocess.run(["taskkill", "/PID", str(dispatcher.pid), "/F"], capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=15)
+        if r.returncode != 0 and dispatcher.poll() is None:
+            dispatcher.kill()
         dispatcher.communicate(timeout=30)
         code, out, _ = self.cli("status")
         self.assertIn("orphaned agent", out)

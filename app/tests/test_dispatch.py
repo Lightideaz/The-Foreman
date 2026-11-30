@@ -215,7 +215,7 @@ class DispatchScenarios(RoomCase):
         self.assertEqual(run["verdict_hint"], "NEEDS_ATTENTION")
 
     def test_timeout_kills_and_snapshots(self):
-        _, run, _ = self.run_scenario("hang", extra="timeout_minutes = 0.02")
+        _, run, _ = self.run_scenario("hang", extra="timeout_minutes = 0.01")
         self.assertEqual(run["run_status"], "TIMED_OUT")
         self.assertEqual(run["git"]["snapshot"], "COMMITTED")
         self.assertLess(run["duration_s"], 30)

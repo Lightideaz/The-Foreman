@@ -1025,3 +1025,15 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 **`show --json`:** `review` (the brief's text).
 
 **Files per round:** `review.md`; `agy-stdout.attempt-<k>.jsonl` / `agy-stderr.attempt-<k>.log` (quota fallback); `verify-<i>-rerun-<k>.log`; `inner/<k>/` (prompt.md, agy-stdout.jsonl, agy-stderr.log, container-verify-<i>.log, container-verify-engine.log); `self-review/` (prompt.md, agy-settings.json, agy-stdout.jsonl, agy-stderr.log).
+
+---
+
+## Appendix E — Profiling the test suite (slowest 20 tests)
+
+To measure per-test durations and list the 20 slowest tests from `app/`:
+
+- Via the timing runner in `tests/helpers.py` (`TimedTextTestRunner` / `run_timed`):
+  - `python tests/helpers.py -v --top 20` (or `-p test_dispatch.py` to scope to one file).
+  - `tests/test_timing.py` provides `measure_suite(suite, top=20)` and unit tests for the timing helpers without running the full suite during discovery.
+- Or directly with Python 3.12's built-in `unittest` timing flag:
+  - `python -m unittest discover -s tests -v --durations 20`

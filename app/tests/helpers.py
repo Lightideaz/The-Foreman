@@ -1,4 +1,6 @@
-"""Shared test fixtures: temporary git repos, rooms wired to the fake agent, in-process CLI calls."""
+"""Shared test fixtures: temporary git repos, rooms wired to the fake agent, in-process CLI calls, timing."""
+import argparse
+import atexit
 import contextlib
 import io
 import json
@@ -8,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -22,6 +25,20 @@ FAKE_AGENT = TOOL_HOME / "tests" / "fake_agent.py"
 PY = sys.executable
 OK_CMD = f'"{PY}" -c "print(1)"'
 FAIL_CMD = f'"{PY}" -c "import sys; sys.exit(3)"'
+
+_TEMPLATE_TMP: tempfile.TemporaryDirectory | None = None
+_TEMPLATE_REPO: Path | None = None
+
+
+def _cleanup_template_repo() -> None:
+    global _TEMPLATE_TMP, _TEMPLATE_REPO
+    if _TEMPLATE_TMP is not None:
+        _TEMPLATE_TMP.cleanup()
+        _TEMPLATE_TMP = None
+    _TEMPLATE_REPO = None
+
+
+atexit.register(_cleanup_template_repo)
 
 
 def q(value) -> str:
@@ -43,13 +60,19 @@ def set_shadow(room, values) -> None:
 
 
 def git(repo: Path, *args: str) -> str:
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8")
+    r = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        stdin=subprocess.DEVNULL,
+    )
     if r.returncode != 0:
         raise AssertionError(f"git {args} failed: {r.stderr}")
     return r.stdout.strip()
 
 
-def make_repo(root: Path) -> Path:
+def _build_repo(root: Path) -> Path:
     repo = root / "repo"
     (repo / "src").mkdir(parents=True)
     (repo / "src" / "greet.js").write_text("module.exports = {};\n", encoding="utf-8", newline="\n")
@@ -60,6 +83,23 @@ def make_repo(root: Path) -> Path:
         git(repo, "config", key, value)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "initial")
+    return repo
+
+
+def _get_template_repo() -> Path:
+    global _TEMPLATE_TMP, _TEMPLATE_REPO
+    if _TEMPLATE_REPO is None or not (_TEMPLATE_REPO / ".git").is_dir():
+        _cleanup_template_repo()
+        _TEMPLATE_TMP = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        _TEMPLATE_REPO = _build_repo(Path(_TEMPLATE_TMP.name))
+    return _TEMPLATE_REPO
+
+
+def make_repo(root: Path) -> Path:
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    repo = root / "repo"
+    shutil.copytree(_get_template_repo(), repo)
     return repo
 
 
@@ -119,15 +159,35 @@ def read_run(room: Path, tid: str, n: int = 1) -> dict:
 
 
 class RoomCase(unittest.TestCase):
-    """A fresh repo and room per test."""
+    """A fresh repo (copied from a per-class template) and room per test."""
     verify = (OK_CMD,)
     room_run = "after_round"
     permission_model = "sandbox"
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._template_tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls._template_repo = make_repo(Path(cls._template_tmp.name))
+
+    @classmethod
+    def tearDownClass(cls):
+        tmp = getattr(cls, "_template_tmp", None)
+        if tmp is not None:
+            tmp.cleanup()
+            cls._template_tmp = None
+        cls._template_repo = None
+        super().tearDownClass()
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self._tmp.name)
-        self.repo = make_repo(self.root)
+        template = getattr(self.__class__, "_template_repo", None)
+        if template is not None and (template / ".git").is_dir():
+            self.repo = self.root / "repo"
+            shutil.copytree(template, self.repo)
+        else:
+            self.repo = make_repo(self.root)
         self.room = make_room(self.root, self.repo, verify=self.verify, room_run=self.room_run,
                               permission_model=self.permission_model)
 
@@ -147,3 +207,93 @@ class RoomCase(unittest.TestCase):
     def dispatch(self, tid: str, name: str, **env) -> tuple[int, str, str]:
         with scenario(name, **env):
             return self.cli("dispatch", tid)
+
+
+class TimedTestResult(unittest.TextTestResult):
+    """TestResult that records per-test wall-clock elapsed seconds."""
+
+    def __init__(self, stream, descriptions, verbosity):
+        super().__init__(stream, descriptions, verbosity)
+        self._started_at: dict[str, float] = {}
+        self.timings: list[tuple[float, str]] = []
+
+    def startTest(self, test):
+        self._started_at[test.id()] = time.perf_counter()
+        super().startTest(test)
+
+    def stopTest(self, test):
+        started = self._started_at.pop(test.id(), None)
+        if started is not None:
+            self.timings.append((max(0.0, time.perf_counter() - started), test.id()))
+        super().stopTest(test)
+
+
+class TimedTextTestRunner(unittest.TextTestRunner):
+    """TextTestRunner that collects per-test elapsed durations via TimedTestResult."""
+
+    resultclass = TimedTestResult
+
+
+def slowest_tests(timings: list[tuple[float, str]] | None, limit: int = 20) -> list[tuple[float, str]]:
+    """Return up to `limit` slowest (seconds, test_id) pairs sorted descending."""
+    if not timings or limit <= 0:
+        return []
+    cleaned = [(float(dur), str(name)) for dur, name in timings if dur is not None and name]
+    return sorted(cleaned, key=lambda item: (-item[0], item[1]))[:limit]
+
+
+def format_slowest(timings: list[tuple[float, str]] | None, limit: int = 20) -> str:
+    """Format the `limit` slowest test timings as a plain multi-line report."""
+    top = slowest_tests(timings, limit=limit)
+    if not top:
+        return "No timed tests."
+    lines = [f"Slowest {len(top)} tests:"]
+    for dur, name in top:
+        lines.append(f"  {dur:7.3f}s  {name}")
+    return "\n".join(lines)
+
+
+def run_timed(start_dir: Path | str | None = None, pattern: str = "test*.py",
+              top_level_dir: Path | str | None = None, top: int = 20,
+              verbosity: int = 2, stream=None) -> tuple[TimedTestResult, list[tuple[float, str]]]:
+    """Discover and run tests under `start_dir`, returning (result, slowest_list)."""
+    tests_dir = Path(start_dir) if start_dir is not None else Path(__file__).resolve().parent
+    loader = unittest.TestLoader()
+    suite = loader.discover(
+        start_dir=str(tests_dir),
+        pattern=pattern,
+        top_level_dir=str(top_level_dir) if top_level_dir is not None else str(tests_dir),
+    )
+    runner = TimedTextTestRunner(stream=stream or sys.stderr, verbosity=verbosity)
+    result = runner.run(suite)
+    return result, slowest_tests(result.timings, limit=top)
+
+
+def main(argv: list[str] | None = None, stream=None) -> int:
+    """CLI entrypoint to run tests with timing and print the N slowest tests."""
+    parser = argparse.ArgumentParser(description="Run unittest discovery and report the slowest tests.")
+    parser.add_argument("-s", "--start-directory", default=str(Path(__file__).resolve().parent))
+    parser.add_argument("-p", "--pattern", default="test*.py")
+    parser.add_argument("-t", "--top-level-directory", default=None)
+    parser.add_argument("--top", type=int, default=20, help="Number of slowest tests to list (default: 20)")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("-v", "--verbose", action="store_true", help="Verbose output")
+    group.add_argument("-q", "--quiet", action="store_true", help="Quiet output")
+    args = parser.parse_args(argv)
+    verbosity = 2 if args.verbose else (0 if args.quiet else 1)
+    out_stream = stream or sys.stderr
+    result, _ = run_timed(
+        start_dir=args.start_directory,
+        pattern=args.pattern,
+        top_level_dir=args.top_level_directory,
+        top=args.top,
+        verbosity=verbosity,
+        stream=out_stream,
+    )
+    out_stream.write("\n" + format_slowest(result.timings, limit=args.top) + "\n")
+    out_stream.flush()
+    return 0 if result.wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

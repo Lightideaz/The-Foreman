@@ -11,7 +11,7 @@ HEARTBEAT = ("import sys, time\n"
              "p = sys.argv[1]\n"
              "while True:\n"
              "    open(p, 'a').write('.')\n"
-             "    time.sleep(0.2)\n")
+             "    time.sleep(0.05)\n")
 
 
 class Emitter:
@@ -226,7 +226,7 @@ def main(argv):
              "tests": ["LegacyTests.test_legacy", "tests/test_existing.py::LegacyTests::test_legacy", "test_legacy"]}]))
     elif scenario == "slow":
         em.write("src/greet.js", "// slow but fine\n")
-        time.sleep(float(os.environ.get("FAKE_AGENT_SLEEP", "3")))
+        time.sleep(float(os.environ.get("FAKE_AGENT_SLEEP", "1.5")))
         em.result(answer(commands=run_verify(em, cmds)))
     elif scenario == "uses_denied_tool":
         em.step("search_web", {"Query": "how to greet"})
@@ -307,7 +307,7 @@ def main(argv):
         while True:
             with open(Path(state_dir, "hb0.txt"), "a") as fh:
                 fh.write(".")
-            time.sleep(0.2)
+            time.sleep(0.05)
     else:
         sys.stderr.write(f"unknown scenario {scenario}\n")
         return 2

@@ -268,7 +268,7 @@ class AutoAcceptUiTests(unittest.TestCase):
         cls.rooms = cls.root / "rooms"
         cls.rooms.mkdir()
         cls.srv = server.UIServer(cls.rooms)
-        cls.thread = threading.Thread(target=cls.srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        cls.thread = threading.Thread(target=cls.srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         cls.thread.start()
 
     @classmethod

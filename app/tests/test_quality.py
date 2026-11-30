@@ -341,7 +341,7 @@ class LikelyStuckTests(RoomCase):
     def test_a_slow_round_is_flagged_but_not_killed(self):
         self.seed_history([0.2, 0.2, 0.3, 0.3, 0.4])
         tid = self.new_task()
-        code, out, err = self.dispatch(tid, "slow", FAKE_AGENT_SLEEP="2.5")
+        code, out, err = self.dispatch(tid, "slow", FAKE_AGENT_SLEEP="1.5")
         self.assertEqual(code, 0, err)
         run = read_run(self.room, tid)
         self.assertEqual(run["run_status"], "COMPLETED")

@@ -309,7 +309,7 @@ class RewindUiTests(unittest.TestCase):
             })
 
             srv = server.UIServer(rooms, settings_home=root / "home")
-            thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+            thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             thread.start()
             try:
                 conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=60)
