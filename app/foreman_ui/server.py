@@ -26,7 +26,7 @@ os.environ.setdefault("GIT_CONFIG_VALUE_0", "*")
 from connect_room import __version__, config, lock, proc, roomtoml_edit, store
 from connect_room.errors import RoomError
 
-from . import attention, live, model_suggest, notify, reports, review_view, settings_store, setup, stacks, starter, task_wizard, token_economizer, usage_meter
+from . import attention, live, model_suggest, notify, proof_card, reports, review_view, settings_store, setup, stacks, starter, task_wizard, token_economizer, usage_meter
 from .commands import (DEFAULT_ROOMS_DIR, ROOM_NAME, TOOL_HOME, Commands, InvalidInput, agy_models,
                        console_python, line, repo_paths, run, start_detached, suggest_room_name, task_id)
 
@@ -449,6 +449,12 @@ class UIServer(ThreadingHTTPServer):
         super().server_close()
 
 
+class _RawResponse:
+    def __init__(self, body: bytes, ctype: str):
+        self.body = body
+        self.ctype = ctype
+
+
 class Handler(BaseHTTPRequestHandler):
     server: UIServer
     server_version = "Foreman"
@@ -581,7 +587,11 @@ class Handler(BaseHTTPRequestHandler):
         if not route:
             return self._json({"error": "not found"}, 404)
         try:
-            self._json(route(self, query, body))
+            result = route(self, query, body)
+            if isinstance(result, _RawResponse):
+                self._send(200, result.body, result.ctype)
+            else:
+                self._json(result)
         except InvalidInput as exc:
             self._json({"error": str(exc)}, 400)
         except Exception as exc:   # noqa: BLE001 - report, keep serving
@@ -809,6 +819,7 @@ class Handler(BaseHTTPRequestHandler):
         notifications = body.get("notifications")
         usage = body.get("usage")
         models = body.get("models")
+        ui = body.get("ui")
         if updates is not None and not isinstance(updates, dict):
             raise InvalidInput("updates must be a JSON object")
         if notifications is not None and not isinstance(notifications, dict):
@@ -817,8 +828,10 @@ class Handler(BaseHTTPRequestHandler):
             raise InvalidInput("usage must be a JSON object")
         if models is not None and not isinstance(models, dict):
             raise InvalidInput("models must be a JSON object")
-        if updates is None and notifications is None and usage is None and models is None:
-            raise InvalidInput("nothing to save: send updates, notifications, usage, or models")
+        if ui is not None and not isinstance(ui, dict):
+            raise InvalidInput("ui must be a JSON object")
+        if updates is None and notifications is None and usage is None and models is None and ui is None:
+            raise InvalidInput("nothing to save: send updates, notifications, usage, models, or ui")
         try:
             return settings_store.save(
                 self._settings_home(),
@@ -826,6 +839,7 @@ class Handler(BaseHTTPRequestHandler):
                 notifications=notifications,
                 usage=usage,
                 models=models,
+                ui=ui,
             )
         except ValueError as exc:
             raise InvalidInput(str(exc)) from None
@@ -1034,7 +1048,28 @@ class Handler(BaseHTTPRequestHandler):
             r_data = _read_json_dict(room_dir / "tasks" / tid / "rounds" / str(data["round"]) / "run.json")
             if r_data and isinstance(r_data.get("auto_accept"), dict):
                 data["auto_accept"] = r_data["auto_accept"]
+        tree_clean = False
+        try:
+            repo = Path(config.load_room_config(room_dir / "room.toml")["project"]["repo"])
+            if repo.is_dir():
+                porcelain = _git(repo, "status", "--porcelain")
+                verify_block = data.get("verify") if isinstance(data.get("verify"), dict) else {}
+                tree_clean = (porcelain == "") and (verify_block.get("tree_clean") is not False)
+        except (RoomError, KeyError, TypeError, OSError):
+            tree_clean = False
+        data["tree_clean"] = tree_clean
         return data
+
+    def api_proof_card(self, query: dict, body: dict) -> _RawResponse:
+        name = (query.get("project") or query.get("room") or [""])[0]
+        raw_tid = (query.get("task") or [""])[0]
+        room_dir = self._project_dir_checked(name)
+        tid, _, _ = self._task_dir_checked(room_dir, raw_tid)
+        try:
+            svg = proof_card.build_svg(room_dir, tid)
+        except RoomError as exc:
+            raise InvalidInput(str(exc)) from None
+        return _RawResponse(svg.encode("utf-8"), f"{TYPES['svg']}; charset=utf-8")
 
     def api_review_receipt(self, query: dict, body: dict) -> dict:
         name = (query.get("project") or [""])[0]
@@ -1272,6 +1307,7 @@ ROUTES = {
     ("GET", "/api/project-settings"): Handler.api_project_settings_get,
     ("PUT", "/api/project-settings"): Handler.api_project_settings_put,
     ("GET", "/api/review"): Handler.api_review,
+    ("GET", "/api/proof-card"): Handler.api_proof_card,
     ("GET", "/api/review/receipt"): Handler.api_review_receipt,
     ("POST", "/api/review/verify"): Handler.api_review_verify,
     ("POST", "/api/review/accept"): Handler.api_review_accept,

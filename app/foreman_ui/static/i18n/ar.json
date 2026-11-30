@@ -838,5 +838,12 @@
   "tw.loading_preview": "جارٍ إعداد المعاينة…",
   "tw.create": "إنشاء المهمة",
   "tw.creating": "جارٍ الإنشاء…",
-  "tw.created": "تم إنشاء {task}."
+  "tw.created": "تم إنشاء {task}.",
+  "live.focus": "وضع التركيز",
+  "live.focus_exit": "إنهاء التركيز",
+  "live.pulse_aria": "نبض نشاط الجولة",
+  "rv.verified_stamp": "رأس مُتحقَّق منه · شجرة عمل نظيفة · {sha}",
+  "rv.btn_card": "تنزيل بطاقة الإثبات",
+  "settings.ui_title": "الواجهة",
+  "settings.ui_sounds": "صوت نقرة خفيف عند القبول وعند انتهاء الجولة"
 }

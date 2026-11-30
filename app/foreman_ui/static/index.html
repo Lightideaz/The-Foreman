@@ -167,12 +167,16 @@
         <section class="panel live-panel" id="room-live-panel" aria-labelledby="live-panel-title" hidden>
           <div class="panel-head">
             <div class="live-head-left">
-              <span class="dot live" aria-hidden="true"></span>
+              <span class="dot live" id="live-dot" aria-hidden="true"></span>
               <h2 id="live-panel-title" data-t="live.title"></h2>
               <span class="muted small mono" id="live-meta"></span>
             </div>
-            <button type="button" class="btn danger small" id="live-stop-btn" data-action="live-stop" data-t="room.stop"></button>
+            <div class="live-head-actions">
+              <button type="button" class="btn ghost small" id="live-focus-btn" data-action="live-focus" aria-pressed="false" data-t="live.focus"></button>
+              <button type="button" class="btn danger small" id="live-stop-btn" data-action="live-stop" data-t="room.stop"></button>
+            </div>
           </div>
+          <canvas class="live-pulse" id="live-pulse" width="600" height="28" role="img" data-t-aria="live.pulse_aria"></canvas>
           <div class="live-progress">
             <div class="live-time-row">
               <span class="muted small" data-t="live.elapsed"></span>
@@ -233,6 +237,7 @@
     </div>
     <div class="head-actions">
       <span id="rv-status-chip"></span>
+      <button type="button" class="btn ghost" id="rv-card-btn" data-action="rv-card" data-t="rv.btn_card" hidden></button>
       <button type="button" class="btn ghost" id="rv-receipt-btn" data-action="rv-receipt" data-t="rv.btn_receipt" hidden></button>
       <a class="btn ghost" id="rv-back-room" href="#rooms" data-t="rv.back_room"></a>
     </div>
@@ -259,6 +264,7 @@
         <button type="button" class="btn" id="rv-rewind-btn" data-action="rv-rewind" data-t="rv.btn_rewind"></button>
       </div>
       <div id="rv-warnings" class="rows"></div>
+      <div id="rv-stamp" class="rv-stamp ltr" hidden></div>
       <div id="rv-verify-box" class="rv-verify-box"></div>
       <div id="rv-brief" class="rv-brief"></div>
     </section>
@@ -541,6 +547,14 @@
       <label class="tick">
         <input type="checkbox" id="settings-notifications-enabled">
         <span data-t="settings.notifications_enabled"></span>
+      </label>
+    </div>
+
+    <div class="settings-section">
+      <h3 class="small muted" data-t="settings.ui_title"></h3>
+      <label class="tick">
+        <input type="checkbox" id="settings-ui-sounds">
+        <span data-t="settings.ui_sounds"></span>
       </label>
     </div>
 

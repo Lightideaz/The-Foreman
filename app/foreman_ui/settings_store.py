@@ -29,6 +29,7 @@ DEFAULT_ALERT_TOKENS_5H = 0
 DEFAULT_ALERT_TOKENS_7D = 0
 DEFAULT_SMALL_MODEL = "gemini-3.8-flash-high"
 DEFAULT_LARGE_MODEL = "gemini-4-hydrogen-high"
+DEFAULT_UI_SOUNDS = False
 _UNSET = object()
 
 
@@ -128,6 +129,12 @@ def load(home: Path | str | None = None) -> dict[str, Any]:
     usage["alert_tokens_7d"] = a7d if _is_valid_tokens(a7d) else DEFAULT_ALERT_TOKENS_7D
     out["usage"] = usage
 
+    raw_ui = raw.get("ui")
+    ui = dict(raw_ui) if isinstance(raw_ui, dict) else {}
+    sounds = ui.get("sounds")
+    ui["sounds"] = sounds if isinstance(sounds, bool) else DEFAULT_UI_SOUNDS
+    out["ui"] = ui
+
     if "models" in raw:
         raw_models = raw.get("models")
         models = dict(raw_models) if isinstance(raw_models, dict) else {}
@@ -150,6 +157,7 @@ def save(
     notifications: dict[str, Any] | None = None,
     usage: dict[str, Any] | None = None,
     models: dict[str, Any] | None = None,
+    ui: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate and atomically save settings, preserving unknown keys."""
     if updates_mode is _UNSET and isinstance(updates, dict):
@@ -162,6 +170,13 @@ def save(
         alert_tokens_5h = usage.get("alert_tokens_5h")
     if alert_tokens_7d is _UNSET and isinstance(usage, dict):
         alert_tokens_7d = usage.get("alert_tokens_7d")
+
+    ui_sounds: object = _UNSET
+    if ui is not None:
+        if not isinstance(ui, dict):
+            raise ValueError("ui must be an object")
+        if "sounds" in ui:
+            ui_sounds = ui.get("sounds")
 
     model_small: object = _UNSET
     model_large: object = _UNSET
@@ -188,6 +203,9 @@ def save(
     if alert_tokens_7d is not _UNSET:
         if not _is_valid_tokens(alert_tokens_7d):
             raise ValueError("usage.alert_tokens_7d must be an integer >= 0")
+    if ui_sounds is not _UNSET:
+        if not isinstance(ui_sounds, bool):
+            raise ValueError("ui.sounds must be a boolean")
 
     path = foreman_dir(home) / SETTINGS_FILE
     raw = _read_dict(path) or {}
@@ -224,6 +242,14 @@ def save(
     elif "alert_tokens_7d" not in curr_usage:
         curr_usage["alert_tokens_7d"] = DEFAULT_ALERT_TOKENS_7D
     out["usage"] = curr_usage
+
+    raw_ui = raw.get("ui")
+    curr_ui = dict(raw_ui) if isinstance(raw_ui, dict) else {}
+    if ui_sounds is not _UNSET:
+        curr_ui["sounds"] = ui_sounds
+    elif "sounds" not in curr_ui or not isinstance(curr_ui.get("sounds"), bool):
+        curr_ui["sounds"] = DEFAULT_UI_SOUNDS
+    out["ui"] = curr_ui
 
     if models is not None or "models" in raw:
         raw_models = raw.get("models")

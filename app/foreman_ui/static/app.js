@@ -44,6 +44,14 @@ const state = {
   liveTick: null,
   liveEpoch: 0,
   liveInFlight: 0,
+  livePulseRaf: null,
+  livePulsePhase: 0,
+  livePulseKick: 0,
+  liveEndHideTimer: null,
+  focusMode: false,
+  runningRounds: {},
+  endedSoundKeys: new Set(),
+  audioCtx: null,
   dispatchSuggestion: null,
   dispatchSuggestionInFlight: null,
   dispatchSelected: {},
@@ -270,7 +278,10 @@ function route() {
   const nextReviewKey = `${state.reviewProject || ""}/${state.reviewTask || ""}`;
   if (prevReviewKey !== nextReviewKey) state.reviewRound = null;
   state.view = view;
-  if (view !== "room") stopLivePolling(true);
+  if (view !== "room") {
+    setFocusMode(false);
+    stopLivePolling(true);
+  }
   for (const v of VIEWS) $(`view-${v}`).hidden = v !== view;
   markNav();
   if (view === "room") {
@@ -321,6 +332,7 @@ function applyTheme(mode) {
   btn.title = t("theme.click", { label });
   btn.setAttribute("aria-label", label);
   state.theme = mode;
+  if (state.live && state.view === "room" && state.roomView === state.live.room) drawLivePulse();
 }
 
 async function cycleTheme() {
@@ -1111,6 +1123,153 @@ function fmtClock(seconds) {
   return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+}
+
+function playSoftClick() {
+  const ui = state.settings && state.settings.ui;
+  if (!ui || ui.sounds !== true) return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!state.audioCtx || state.audioCtx.state === "closed") {
+      state.audioCtx = new Ctx();
+    }
+    const ctx = state.audioCtx;
+    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+      ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(840, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.012);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.045, now + 0.002);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.012);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.014);
+  } catch { /* audio blocked or unsupported */ }
+}
+
+function notifyRoundEnded(room, task, round) {
+  if (!room || !task) return;
+  const key = `${room}:${task}:${round || 0}`;
+  if (state.endedSoundKeys.has(key)) return;
+  state.endedSoundKeys.add(key);
+  if (state.endedSoundKeys.size > 200) {
+    const first = state.endedSoundKeys.values().next().value;
+    if (first !== undefined) state.endedSoundKeys.delete(first);
+  }
+  playSoftClick();
+}
+
+function setFocusMode(enabled) {
+  const active = Boolean(enabled);
+  state.focusMode = active;
+  document.body.classList.toggle("focus-mode", active);
+  const btn = $("live-focus-btn");
+  if (btn) {
+    btn.setAttribute("aria-pressed", String(active));
+    btn.textContent = t(active ? "live.focus_exit" : "live.focus");
+  }
+}
+
+function toggleFocusMode() {
+  if (state.view !== "room" || !state.live || state.live.ended) {
+    setFocusMode(false);
+    return;
+  }
+  setFocusMode(!state.focusMode);
+}
+
+function stopLivePulse() {
+  if (state.livePulseRaf) {
+    cancelAnimationFrame(state.livePulseRaf);
+    state.livePulseRaf = null;
+  }
+}
+
+function drawLivePulse() {
+  const canvas = $("live-pulse");
+  if (!canvas || !canvas.getContext) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : { width: 600, height: 28 };
+  const cssW = rect.width > 0 ? rect.width : 600;
+  const cssH = rect.height > 0 ? rect.height : 28;
+  const w = Math.max(1, Math.round(cssW * dpr));
+  const h = Math.max(1, Math.round(cssH * dpr));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+
+  const live = state.live;
+  const active = Boolean(live && !live.ended);
+  const style = getComputedStyle(document.documentElement);
+  const signalColor = style.getPropertyValue("--signal").trim() || "#F0583A";
+  const mutedColor = style.getPropertyValue("--muted").trim() || "#6F6E68";
+
+  ctx.clearRect(0, 0, w, h);
+  ctx.lineWidth = 1.5 * dpr;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = active ? signalColor : mutedColor;
+
+  const mid = h / 2;
+  ctx.beginPath();
+  if (!active || prefersReducedMotion()) {
+    ctx.moveTo(0, mid);
+    ctx.lineTo(w, mid);
+    ctx.stroke();
+    return;
+  }
+
+  const step = Math.max(1, Math.round(2 * dpr));
+  const amp = (4.5 + 4.0 * state.livePulseKick) * dpr;
+  for (let x = 0; x <= w; x += step) {
+    const normX = x / w;
+    const raw = (normX * 2.2 - state.livePulsePhase) % 1;
+    const u = raw < 0 ? raw + 1 : raw;
+    const dist = u - 0.5;
+    const env = Math.exp(-((dist * dist) / 0.0055));
+    const wave = Math.sin(dist * Math.PI * 6) * env;
+    const y = mid - wave * amp;
+    if (x === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+}
+
+function startLivePulse() {
+  drawLivePulse();
+  if (prefersReducedMotion() || state.livePulseRaf) return;
+  let lastTs = 0;
+  const tick = (ts) => {
+    state.livePulseRaf = null;
+    const live = state.live;
+    if (!live || live.ended || state.view !== "room" || state.roomView !== live.room || prefersReducedMotion()) {
+      drawLivePulse();
+      return;
+    }
+    const dt = lastTs ? Math.min(0.1, (ts - lastTs) / 1000) : 0.016;
+    lastTs = ts;
+    state.livePulsePhase = (state.livePulsePhase + dt * 0.45) % 1;
+    state.livePulseKick *= 0.94;
+    if (state.livePulseKick < 0.01) state.livePulseKick = 0;
+    drawLivePulse();
+    state.livePulseRaf = requestAnimationFrame(tick);
+  };
+  state.livePulseRaf = requestAnimationFrame(tick);
+}
+
 function stopLivePolling(clearData = false) {
   state.liveEpoch += 1;
   state.liveInFlight = 0;
@@ -1118,7 +1277,13 @@ function stopLivePolling(clearData = false) {
   state.liveTimer = null;
   clearInterval(state.liveTick);
   state.liveTick = null;
-  if (clearData) state.live = null;
+  clearTimeout(state.liveEndHideTimer);
+  state.liveEndHideTimer = null;
+  stopLivePulse();
+  if (clearData) {
+    state.live = null;
+    setFocusMode(false);
+  }
 }
 
 function newLiveState(room, task, round, elapsedS = 0, timeoutS = 0) {
@@ -1132,13 +1297,42 @@ function newLiveState(room, task, round, elapsedS = 0, timeoutS = 0) {
     elapsed_s: elapsedS,
     timeout_s: timeoutS,
     syncedAt: Date.now(),
+    ended: false,
   };
+}
+
+function endRoomLive(roomName) {
+  const live = state.live;
+  if (live && live.room === roomName && !live.ended) {
+    notifyRoundEnded(roomName, live.task, live.round);
+    live.ended = true;
+    live.elapsed_s = Math.max(0, live.elapsed_s + (Date.now() - live.syncedAt) / 1000);
+    live.syncedAt = Date.now();
+  }
+  state.liveEpoch += 1;
+  state.liveInFlight = 0;
+  clearTimeout(state.liveTimer);
+  state.liveTimer = null;
+  clearInterval(state.liveTick);
+  state.liveTick = null;
+  stopLivePulse();
+  setFocusMode(false);
+  renderLivePanel();
+  drawLivePulse();
+  clearTimeout(state.liveEndHideTimer);
+  state.liveEndHideTimer = setTimeout(() => {
+    state.liveEndHideTimer = null;
+    if (state.live && state.live.room === roomName && state.live.ended) {
+      state.live = null;
+      $("room-live-panel").hidden = true;
+    }
+  }, 2500);
 }
 
 function updateLiveClock() {
   const live = state.live;
   if (!live || state.view !== "room" || state.roomView !== live.room) return;
-  const elapsed = Math.max(0, live.elapsed_s + (Date.now() - live.syncedAt) / 1000);
+  const elapsed = live.ended ? live.elapsed_s : Math.max(0, live.elapsed_s + (Date.now() - live.syncedAt) / 1000);
   const timeout = live.timeout_s || 0;
   $("live-time-text").textContent = timeout > 0 ? `${fmtClock(elapsed)} / ${fmtClock(timeout)}` : fmtClock(elapsed);
   const pct = timeout > 0 ? Math.min(100, (100 * elapsed) / timeout) : 0;
@@ -1153,15 +1347,34 @@ function renderLivePanel() {
   const live = state.live;
   if (!live || state.view !== "room" || state.roomView !== live.room) {
     panel.hidden = true;
+    setFocusMode(false);
+    stopLivePulse();
     return;
   }
   panel.hidden = false;
+  const dot = $("live-dot");
+  if (dot) dot.classList.toggle("live", !live.ended);
+  const focusBtn = $("live-focus-btn");
+  if (focusBtn) {
+    focusBtn.hidden = Boolean(live.ended);
+    focusBtn.setAttribute("aria-pressed", String(state.focusMode));
+    focusBtn.textContent = t(state.focusMode ? "live.focus_exit" : "live.focus");
+  }
+  const stopBtn = $("live-stop-btn");
+  if (stopBtn) stopBtn.hidden = Boolean(live.ended);
+
   $("live-meta").textContent = t("ev.round", { task: live.task, n: live.round });
   $("live-count-files").textContent = String(live.counts.file_written);
   $("live-count-commands").textContent = String(live.counts.command);
   $("live-count-refusals").textContent = String(live.counts.denied);
   updateLiveClock();
-  if (!state.liveTick) state.liveTick = setInterval(updateLiveClock, 1000);
+  if (!live.ended) {
+    if (!state.liveTick) state.liveTick = setInterval(updateLiveClock, 1000);
+    startLivePulse();
+  } else {
+    stopLivePulse();
+    drawLivePulse();
+  }
 
   const items = live.events.slice(-LIVE_MAX_EVENTS).reverse();
   $("live-events").replaceChildren(...(items.length
@@ -1187,12 +1400,22 @@ function syncRoomLive(row) {
       return;
     }
     if (state.dispatching && state.dispatching.room === row.name) state.dispatching = null;
+    if (state.live && state.live.room === row.name && state.live.ended && state.liveEndHideTimer) {
+      renderLivePanel();
+      return;
+    }
+    if (state.live && state.live.room === row.name && !state.live.ended) {
+      endRoomLive(row.name);
+      return;
+    }
     stopLivePolling(true);
     $("room-live-panel").hidden = true;
     return;
   }
   if (state.dispatching && state.dispatching.room === row.name) state.dispatching = null;
-  const sameRound = state.live && state.live.room === row.name
+  clearTimeout(state.liveEndHideTimer);
+  state.liveEndHideTimer = null;
+  const sameRound = state.live && !state.live.ended && state.live.room === row.name
     && state.live.task === running.task && state.live.round === running.round;
   if (!sameRound) {
     stopLivePolling(true);
@@ -1225,13 +1448,12 @@ async function pollLive(roomName) {
         return;
       }
       if (state.dispatching && state.dispatching.room === roomName) state.dispatching = null;
-      stopLivePolling(true);
-      $("room-live-panel").hidden = true;
+      endRoomLive(roomName);
       loadRooms();
       return;
     }
     if (state.dispatching && state.dispatching.room === roomName) state.dispatching = null;
-    const switched = !state.live || state.live.room !== roomName
+    const switched = !state.live || state.live.ended || state.live.room !== roomName
       || state.live.task !== res.task || state.live.round !== res.round;
     if (switched) {
       state.live = newLiveState(roomName, res.task, res.round, Number(res.elapsed_s) || 0, Number(res.timeout_s) || 0);
@@ -1244,7 +1466,11 @@ async function pollLive(roomName) {
     state.live.elapsed_s = Number(res.elapsed_s) || 0;
     state.live.timeout_s = Number(res.timeout_s) || 0;
     state.live.syncedAt = Date.now();
-    for (const ev of res.events || []) {
+    const newEvents = res.events || [];
+    if (newEvents.length) {
+      state.livePulseKick = Math.min(1.0, state.livePulseKick + 0.5);
+    }
+    for (const ev of newEvents) {
       if (ev.kind === "file_written") state.live.counts.file_written += 1;
       else if (ev.kind === "command") state.live.counts.command += 1;
       else if (ev.kind === "denied") state.live.counts.denied += 1;
@@ -1350,6 +1576,20 @@ async function loadRooms() {
   try {
     const res = await api("/api/rooms");
     if (!Array.isArray(res.data)) throw new Error(res.error || "room.py list failed");
+    const nextRunning = {};
+    for (const r of res.data) {
+      const run = r && r.status && r.status.running;
+      if (r && r.name && run && run.task) {
+        nextRunning[r.name] = { task: run.task, round: run.round || 0 };
+      }
+    }
+    for (const [roomName, prev] of Object.entries(state.runningRounds || {})) {
+      const curr = nextRunning[roomName];
+      if (!curr || curr.task !== prev.task || curr.round !== prev.round) {
+        notifyRoundEnded(roomName, prev.task, prev.round);
+      }
+    }
+    state.runningRounds = nextRunning;
     state.rooms = res.data;
     state.roomsLoaded = true;
     renderAttention(res.attention);
@@ -3015,7 +3255,9 @@ async function loadReview() {
     $("rv-title").textContent = t("rv.eyebrow");
     $("rv-sub").textContent = "";
     $("rv-status-chip").replaceChildren();
+    if ($("rv-card-btn")) $("rv-card-btn").hidden = true;
     if ($("rv-receipt-btn")) $("rv-receipt-btn").hidden = true;
+    if ($("rv-stamp")) $("rv-stamp").hidden = true;
     $("rv-back-room").href = "#rooms";
     $("rv-content").hidden = true;
     $("rv-empty").hidden = false;
@@ -3026,7 +3268,9 @@ async function loadReview() {
   state.reviewTask = task;
   $("rv-back-room").href = roomHref(project);
   $("rv-title").textContent = `${project} • ${task}`;
+  if ($("rv-card-btn")) $("rv-card-btn").hidden = true;
   if ($("rv-receipt-btn")) $("rv-receipt-btn").hidden = true;
+  if ($("rv-stamp")) $("rv-stamp").hidden = true;
   $("rv-empty").hidden = false;
   $("rv-content").hidden = true;
   $("rv-empty-text").textContent = t("rv.loading");
@@ -3042,7 +3286,9 @@ async function loadReview() {
   } catch (err) {
     if (state.view !== "review") return;
     state.review = null;
+    if ($("rv-card-btn")) $("rv-card-btn").hidden = true;
     if ($("rv-receipt-btn")) $("rv-receipt-btn").hidden = true;
+    if ($("rv-stamp")) $("rv-stamp").hidden = true;
     $("rv-empty").hidden = false;
     $("rv-content").hidden = true;
     $("rv-empty-text").textContent = err.message;
@@ -3231,10 +3477,28 @@ function renderReview() {
     chip(taskStatus(r.status || ""), statusTone),
     r.status === "ACCEPTED" && r.accepted_by === "autoaccept" ? chip(t("badge.autoaccept"), "info") : null,
   );
+  const cardBtn = $("rv-card-btn");
+  if (cardBtn) {
+    cardBtn.hidden = r.status !== "ACCEPTED";
+    cardBtn.disabled = Boolean(state.reviewBusy);
+  }
   const receiptBtn = $("rv-receipt-btn");
   if (receiptBtn) {
     receiptBtn.hidden = false;
     receiptBtn.disabled = !r.receipt_md;
+  }
+
+  const stampEl = $("rv-stamp");
+  if (stampEl) {
+    const onCurrentRound = !r.total_rounds || r.round === r.total_rounds;
+    const showStamp = Boolean(r.verify_passed_on_head && r.tree_clean && r.head && onCurrentRound);
+    if (showStamp) {
+      stampEl.textContent = t("rv.verified_stamp", { sha: r.head.slice(0, 7) });
+      stampEl.hidden = false;
+    } else {
+      stampEl.textContent = "";
+      stampEl.hidden = true;
+    }
   }
 
   const metaChips = [chip(t("rv.round_meta", { round: r.round || 0 }), "neutral")];
@@ -3335,7 +3599,9 @@ async function reviewAccept() {
     { labelKey: "rv.commit_label", noteKey: "rv.commit_note", required: true, requiredKey: "rv.commit_required", maxlength: 500 },
   );
   if (msg === null) return;
-  await runReviewAction("accept", "/api/review/accept", { project: r.project, task: r.task, message: msg });
+  await runReviewAction("accept", "/api/review/accept", { project: r.project, task: r.task, message: msg }, () => {
+    playSoftClick();
+  });
 }
 
 function reviewRework() {
@@ -3409,6 +3675,35 @@ async function copyReviewReceipt() {
     toast(t("rv.receipt_copied"), 3500);
   } catch {
     showFallback();
+  }
+}
+
+async function downloadProofCard() {
+  const r = state.review;
+  if (!r || r.status !== "ACCEPTED") return;
+  const btn = $("rv-card-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const url = `/api/proof-card?project=${encodeURIComponent(r.project)}&task=${encodeURIComponent(r.task)}`;
+    const response = await fetch(url, { cache: "no-store", headers: { "X-Foreman-Token": TOKEN } });
+    if (!response.ok) {
+      const errData = await response.json().catch(() => ({}));
+      throw new Error(errData.error || `request failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const link = el("a", {
+      href: objUrl,
+      download: `${r.project}-${r.task}-proof-card.svg`,
+    });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+  } catch (err) {
+    toast(err.message, 6000);
+  } finally {
+    if (btn) btn.disabled = Boolean(state.reviewBusy);
   }
 }
 
@@ -3676,6 +3971,9 @@ function renderSettings() {
 
   const notif = (state.settings && state.settings.notifications) || {};
   $("settings-notifications-enabled").checked = Boolean(notif.enabled !== false);
+
+  const ui = (state.settings && state.settings.ui) || {};
+  $("settings-ui-sounds").checked = Boolean(ui.sounds === true);
 
   const usage = (state.settings && state.settings.usage) || {};
   $("settings-alert-5h").value = String(usage.alert_tokens_5h ?? 0);
@@ -3952,6 +4250,7 @@ async function saveSettings() {
     return;
   }
   const notifEnabled = $("settings-notifications-enabled").checked;
+  const uiSounds = $("settings-ui-sounds").checked;
   const raw5h = $("settings-alert-5h").value.trim();
   const alert5h = raw5h === "" ? 0 : Number(raw5h);
   if (!Number.isInteger(alert5h) || alert5h < 0) {
@@ -3978,6 +4277,7 @@ async function saveSettings() {
       notifications: { enabled: notifEnabled },
       usage: { alert_tokens_5h: alert5h, alert_tokens_7d: alert7d },
       models: { small: modelSmall, large: modelLarge },
+      ui: { sounds: uiSounds },
     }, "PUT");
     state.settingsDirty = false;
     state.settingsSaved = true;
@@ -4001,6 +4301,7 @@ const ACTIONS = {
   "rp-copy": () => copyReport(),
   "save-settings": () => saveSettings(),
   "save-project-settings": () => saveProjectSettings(),
+  "live-focus": () => toggleFocusMode(),
   "live-stop": () => liveStopRound(state.roomView),
   lang: () => switchLanguage(),
   "gs-reset": () => resetSetup(),
@@ -4016,6 +4317,7 @@ const ACTIONS = {
   "rv-rewind": () => reviewRewind(),
   "rv-reject": () => reviewReject(),
   "rv-receipt": () => copyReviewReceipt(),
+  "rv-card": () => downloadProofCard(),
   browse,
   detect,
   "to-step-1": () => showStep(1),
@@ -4086,7 +4388,7 @@ for (const b of document.querySelectorAll("[data-range]")) {
   b.addEventListener("click", () => { state.rpRange = b.dataset.range; loadReport(); });
 }
 for (const id of ["settings-mode-auto", "settings-mode-manual", "settings-check-hours",
-                  "settings-notifications-enabled", "settings-alert-5h", "settings-alert-7d"]) {
+                  "settings-notifications-enabled", "settings-ui-sounds", "settings-alert-5h", "settings-alert-7d"]) {
   $(id).addEventListener("input", markSettingsDirty);
 }
 $("ps-project").addEventListener("change", (event) => { state.psRoom = event.target.value; loadProjectSettings(); });
