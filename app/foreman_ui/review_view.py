@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from connect_room import gitops, lifecycle, proc, store
+from connect_room import config as room_config, gitops, lifecycle, proc, store
 from connect_room.errors import RoomError, UsageError
 from connect_room.state import Room, resolve_room_dir
 
@@ -625,10 +625,7 @@ def review_data(project: Path | str | Room, task: str | dict, round_no: int | No
         if task_data.get("base_sha"):
             has_diff = gitops.has_diff(repo, task_data["base_sha"], branch)
 
-    if "verify" in meta and isinstance(meta["verify"], list):
-        verify_cmds = meta["verify"]
-    else:
-        verify_cmds = list(room.config["verify"]["default_commands"])
+    verify_cmds = room_config.verify_commands(room.config, meta)
 
     verify_required = bool(verify_cmds and has_diff)
     verify_passed_on_head = bool(

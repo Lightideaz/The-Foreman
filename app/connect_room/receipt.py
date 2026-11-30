@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from . import gitops, review, store
+from . import config, gitops, review, store
 from .errors import RoomError
 from .state import Room
 
@@ -205,7 +205,7 @@ def build(room: Room, tid: str) -> str:
         verify_status = "NOT_RUN"
         verify_source = None
         verify_head = ""
-        raw_cmds = meta["verify"] if "verify" in meta else room.config["verify"]["default_commands"]
+        raw_cmds = config.verify_commands(room.config, meta)
         verify_cmds = [{"command": c} for c in raw_cmds]
 
     if not verify_head:
