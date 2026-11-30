@@ -350,10 +350,96 @@ async function cycleTheme() {
 
 /* ------------------------------------------------------------------ about */
 
+const CHANGELOG_COLLAPSE_LIMIT = 6;
+const CHANGELOG_CATS = ["added", "changed", "fixed", "security"];
+const CHANGELOG_CAT_KEYS = {
+  added: "about.cat_added",
+  changed: "about.cat_changed",
+  fixed: "about.cat_fixed",
+  security: "about.cat_security",
+};
+
 function formatDate(iso) {
   const ms = Date.parse(`${iso}T12:00:00`);
   const locale = state.lang === "ar" ? "ar-u-nu-latn" : "en-GB";
   return Number.isNaN(ms) ? iso : new Date(ms).toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric" });
+}
+
+function classifyChangelogItem(raw) {
+  const text = String(raw || "").trim();
+  const prefix = /^(added|changed|fixed|security)\s*:\s*(.+)$/i.exec(text);
+  if (prefix) return { cat: prefix[1].toLowerCase(), text: prefix[2].trim() };
+  if (/\b(security|sandbox|safe|network-less|permission|guard|secret|credential|token|never pushed|protected)\b/i.test(text)) {
+    return { cat: "security", text };
+  }
+  if (/\b(fix|fixed|repair|recovery|crash|recover|timed-out|timeout)\b/i.test(text)) {
+    return { cat: "fixed", text };
+  }
+  if (/\b(redesign|redesigned|new look|wording|layout|rebase|centered|optional|found on path|streamline)\b/i.test(text)) {
+    return { cat: "changed", text };
+  }
+  return { cat: "added", text };
+}
+
+function groupChangelogItems(items) {
+  const buckets = { added: [], changed: [], fixed: [], security: [] };
+  for (const raw of (Array.isArray(items) ? items : [])) {
+    const { cat, text } = classifyChangelogItem(raw);
+    if (text && buckets[cat]) buckets[cat].push(text);
+  }
+  return CHANGELOG_CATS
+    .filter((cat) => buckets[cat].length > 0)
+    .map((cat) => ({ cat, items: buckets[cat] }));
+}
+
+function buildChangelogGroups(groups, expanded) {
+  let remaining = expanded ? Infinity : CHANGELOG_COLLAPSE_LIMIT;
+  const nodes = [];
+  for (const group of groups) {
+    if (remaining <= 0) break;
+    const slice = group.items.slice(0, remaining);
+    remaining -= slice.length;
+    if (!slice.length) continue;
+    nodes.push(el("div", { class: "about-cat-group" },
+      el("span", { class: `about-cat about-cat-${group.cat}`, text: t(CHANGELOG_CAT_KEYS[group.cat]) }),
+      el("ul", { class: "about-bullets" }, slice.map((item) => el("li", { dir: "auto", text: item })))));
+  }
+  return nodes;
+}
+
+function renderChangelogRelease(release, isLatest) {
+  const groups = groupChangelogItems(release && release.items);
+  const total = groups.reduce((sum, g) => sum + g.items.length, 0);
+  const groupsWrap = el("div", { class: "about-release-groups" }, ...buildChangelogGroups(groups, false));
+  let expanded = false;
+  let toggleBtn = null;
+  if (total > CHANGELOG_COLLAPSE_LIMIT) {
+    toggleBtn = el("button", {
+      type: "button",
+      class: "btn ghost small about-show-all",
+      "aria-expanded": "false",
+      text: t("about.show_all", { n: total }),
+      onclick: () => {
+        expanded = !expanded;
+        groupsWrap.replaceChildren(...buildChangelogGroups(groups, expanded));
+        toggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+        toggleBtn.textContent = expanded ? t("about.show_less") : t("about.show_all", { n: total });
+      },
+    });
+  }
+  const version = (release && release.version) ? String(release.version) : "";
+  const date = (release && release.date) ? String(release.date) : "";
+  const title = (release && release.title) ? String(release.title) : t("about.release_title", { version });
+  return el("li", { class: `about-release${isLatest ? " latest" : ""}` },
+    el("div", { class: "about-release-rail" },
+      el("span", { class: "about-release-ver ltr", text: version ? `v${version}` : "—" }),
+      date ? el("time", { class: "about-release-date", datetime: date, text: formatDate(date) }) : null),
+    el("div", { class: "about-release-body" },
+      el("div", { class: "about-release-head" },
+        el("h3", { class: "about-release-title", text: title }),
+        isLatest ? chip(t("about.latest_chip"), "neutral") : null),
+      groupsWrap,
+      toggleBtn));
 }
 
 async function loadAbout() {
@@ -363,29 +449,25 @@ async function loadAbout() {
   } catch {
     return;
   }
-  $("version-tag").textContent = `v${a.version}`;
-  $("about-version").textContent = a.version;
+  if (a.version) {
+    $("version-tag").textContent = `v${a.version}`;
+    $("about-version").textContent = a.version;
+  }
   if (a.released) {
     $("about-released").textContent = t("about.released", { date: formatDate(a.released) });
     $("about-released").hidden = false;
   }
-  $("about-facts").replaceChildren(
-    kv(t("about.k_version"), a.version),
-    kv(t("about.k_released"), a.released ? formatDate(a.released) : "-"),
-    kv(t("about.k_license"), a.license || "-"),
-    kv(t("about.k_platform"), t("about.v_platform")),
-    kv(t("about.k_requires"), "Python 3.11+, Git 2.40+"),
-    kv(t("about.k_executor"), "Google Antigravity CLI (agy)"),
-    kv(t("about.k_deps"), t("about.v_none")));
-  $("changelog").replaceChildren(...(a.changelog || []).map((r, i) => el("li", { class: `release${i === 0 ? " latest" : ""}` },
-    el("div", { class: "release-head" }, el("b", { text: r.version }),
-       i === 0 ? chip(t("about.latest_chip"), "neutral") : null,
-       el("span", { class: "muted small", text: formatDate(r.date) })),
-    el("ul", {}, r.items.map((item) => el("li", { text: item }))))));
-  const year = (a.copyright.match(/\d{4}/) || [""])[0];
-  const owner = a.copyright.replace(/^©\s*\d{4}\s*/, "");
+  const licenseNode = $("about-rights-license");
+  if (licenseNode) licenseNode.textContent = a.license || t("about.mit");
+  const releases = Array.isArray(a.changelog) ? a.changelog : [];
+  $("changelog").replaceChildren(...(releases.length
+    ? releases.map((r, i) => renderChangelogRelease(r, i === 0))
+    : [el("li", { class: "about-changelog-empty muted small", text: t("about.changelog_empty") })]));
+  const year = (String(a.copyright || "").match(/\d{4}/) || [""])[0];
+  const owner = String(a.copyright || "").replace(/^©\s*\d{4}\s*/, "");
   $("about-legal").textContent = a.copyright
-    ? t("about.legal", { year, owner, license: a.license || "MIT License" }) : "";
+    ? t("about.legal", { year, owner, license: a.license || "MIT License" })
+    : t("about.legal_default");
 }
 
 /* ------------------------------------------------------------------ machine checks */
@@ -453,9 +535,12 @@ function renderVersions(results, summaryKey) {
   const rows = [["Python", short("python")], ["Git", short("git")], ["agy", agy]].filter(([, v]) => v);
   $("gs-versions").replaceChildren(...rows.map(([k, v]) => el("span", { class: "chip neutral ltr", text: `${k} ${v}` })),
     ...(rows.length ? [el("span", { class: "chip neutral ltr", text: "127.0.0.1" })] : []));
-  $("about-machine").replaceChildren(...(rows.length
-    ? [...rows.map(([k, v]) => kv(k, v)), kv(t("about.address"), t("about.address_v")), kv(t("about.checks"), t(summaryKey))]
-    : [el("p", { class: "muted small", text: t("home.checking") })]));
+  const aboutMachine = $("about-machine");
+  if (aboutMachine) {
+    aboutMachine.replaceChildren(...(rows.length
+      ? [...rows.map(([k, v]) => kv(k, v)), kv(t("about.address"), t("about.address_v")), kv(t("about.checks"), t(summaryKey))]
+      : [el("p", { class: "muted small", text: t("home.checking") })]));
+  }
 }
 
 function renderPaths() {

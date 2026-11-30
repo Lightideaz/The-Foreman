@@ -983,54 +983,65 @@
     </div>
   </div>
 
-  <section class="panel">
-    <div class="panel-head"><h2 data-t="about.flow"></h2><span class="muted small" data-t="about.flow_note"></span></div>
-    <ol class="flow">
-      <li><span class="flow-num mono">01</span><b data-t="about.brief"></b><span data-t="about.brief_text"></span></li>
-      <li><span class="flow-num mono">02</span><b data-t="about.build"></b><span data-t="about.build_text"></span></li>
-      <li><span class="flow-num mono">03</span><b data-t="about.verify"></b><span data-t="about.verify_text"></span></li>
-      <li><span class="flow-num mono">04</span><b data-t="about.accept"></b><span data-t="about.accept_text"></span></li>
-    </ol>
+  <section class="panel about-rights" id="about-rights" aria-labelledby="about-rights-title">
+    <div class="about-rights-head">
+      <div>
+        <p class="eyebrow mono" data-t="about.rights_eyebrow"></p>
+        <h2 id="about-rights-title" data-t="about.rights_title"></h2>
+      </div>
+      <span class="chip neutral" id="about-rights-license" data-t="about.mit"></span>
+    </div>
+    <p class="about-legal-line" id="about-legal" data-t="about.legal_default"></p>
+    <div class="about-rights-block">
+      <h3 class="about-subhead" data-t="about.rights_may_title"></h3>
+      <ul class="about-rights-list">
+        <li data-t="about.rights_may_1"></li>
+        <li data-t="about.rights_may_2"></li>
+        <li data-t="about.rights_may_3"></li>
+        <li data-t="about.rights_may_4"></li>
+      </ul>
+    </div>
+    <div class="about-privacy">
+      <span class="about-privacy-ico" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M12 3.5 19 6.5v5.5c0 4.5-3 7.5-7 8.5-4-1-7-4-7-8.5V6.5z"></path><path d="m9 12 2 2 4-4"></path></svg>
+      </span>
+      <div>
+        <b data-t="about.privacy_title"></b>
+        <p class="muted small" data-t="about.privacy_text"></p>
+      </div>
+    </div>
   </section>
 
-  <div class="about-grid">
-    <section class="panel" aria-labelledby="changelog-title">
-      <div class="panel-head"><h2 id="changelog-title" data-t="about.notes"></h2><span class="muted small" data-t="about.highlights"></span></div>
+  <section class="about-changelog" id="about-changelog" aria-labelledby="changelog-title">
+    <header class="about-sec-head">
+      <p class="eyebrow mono" data-t="about.changelog_eyebrow"></p>
+      <h2 id="changelog-title" data-t="about.notes"></h2>
+      <p class="muted" data-t="about.changelog_sub"></p>
       <p class="muted small rtl-only" data-t="about.notes_english"></p>
-      <ol class="timeline ltr" id="changelog"></ol>
-    </section>
+    </header>
+    <ol class="about-timeline" id="changelog"></ol>
+  </section>
 
-    <div class="stack">
-      <section class="panel">
-        <div class="panel-head"><h2 data-t="about.release"></h2></div>
-        <div class="kv-list" id="about-facts"></div>
-      </section>
-      <section class="panel">
-        <div class="panel-head"><h2 data-t="about.machine"></h2><span class="muted small" data-t="about.machine_note"></span></div>
-        <div class="kv-list" id="about-machine"></div>
-      </section>
-      <section class="panel">
-        <div class="panel-head"><h2 data-t="about.credits"></h2><span class="muted small" data-t="about.thanks"></span></div>
-        <div class="credits">
-          <div class="credit"><div><b>Inter</b><span data-t="about.cr_inter"></span></div><span class="chip neutral">OFL 1.1</span></div>
-          <div class="credit"><div><b>IBM Plex Mono</b><span data-t="about.cr_plex"></span></div><span class="chip neutral">OFL 1.1</span></div>
-          <div class="credit"><div><b>Doto</b><span data-t="about.cr_doto"></span></div><span class="chip neutral">OFL 1.1</span></div>
-          <div class="credit"><div><b data-t="about.cr_stdlib_name"></b><span data-t="about.cr_stdlib"></span></div><span class="chip neutral">PSF</span></div>
-          <div class="credit"><div><b>Google Antigravity CLI</b><span data-t="about.cr_agy"></span></div><span class="chip neutral" data-t="about.cr_not_bundled"></span></div>
-          <div class="credit"><div><b data-t="about.cr_logos_name"></b><span data-t="about.cr_logos"></span></div><span class="chip neutral">™</span></div>
-          <div class="credit"><div><b data-t="about.cr_icons_name"></b><span data-t="about.cr_icons"></span></div><span class="chip neutral">MIT</span></div>
-        </div>
-      </section>
+  <section class="about-thanks" id="about-thanks" aria-labelledby="about-thanks-title">
+    <div class="about-thanks-head">
+      <span class="about-thanks-mark" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a8 8 0 0 1 16 0"></path><path d="M2 14h20v3H2z"></path><path d="M12 6V3"></path></svg>
+      </span>
+      <div>
+        <h2 id="about-thanks-title" data-t="about.thanks_title"></h2>
+        <p class="muted small" data-t="about.thanks_body"></p>
+      </div>
     </div>
-  </div>
-
-  <footer class="about-foot">
-    <span class="about-foot-mark" aria-hidden="true">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a8 8 0 0 1 16 0"></path><path d="M2 14h20v3H2z"></path><path d="M12 6V3"></path></svg>
-    </span>
-    <p class="legal" id="about-legal"></p>
-    <p class="legal faint" data-t="about.made_for"></p>
-  </footer>
+    <ul class="about-credits-list">
+      <li class="about-credit-row"><div><b>Inter</b><span data-t="about.cr_inter"></span></div><span class="chip neutral">OFL 1.1</span></li>
+      <li class="about-credit-row"><div><b>IBM Plex Mono</b><span data-t="about.cr_plex"></span></div><span class="chip neutral">OFL 1.1</span></li>
+      <li class="about-credit-row"><div><b>Doto</b><span data-t="about.cr_doto"></span></div><span class="chip neutral">OFL 1.1</span></li>
+      <li class="about-credit-row"><div><b data-t="about.cr_stdlib_name"></b><span data-t="about.cr_stdlib"></span></div><span class="chip neutral">PSF</span></li>
+      <li class="about-credit-row"><div><b data-t="about.cr_git_name"></b><span data-t="about.cr_git"></span></div><span class="chip neutral" data-t="about.cr_not_bundled"></span></li>
+      <li class="about-credit-row"><div><b data-t="about.cr_testers_name"></b><span data-t="about.cr_testers"></span></div><span class="chip good" data-t="about.cr_testers_tag"></span></li>
+    </ul>
+    <p class="about-closing muted small" data-t="about.made_for"></p>
+  </section>
 </main>
 
 <!-- ------------------------------------------------------------ Add a project -->

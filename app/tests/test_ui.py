@@ -872,5 +872,96 @@ class GuideViewTests(unittest.TestCase):
             self.assertIn(key, ar)
 
 
+class AboutViewTests(unittest.TestCase):
+    STATIC = TOOL_HOME / "foreman_ui" / "static"
+
+    def _about_html(self) -> str:
+        html = (self.STATIC / "index.html").read_text(encoding="utf-8")
+        m = re.search(r'<main id="view-about"[^>]*>([\s\S]*?)</main>', html)
+        self.assertIsNotNone(m, "#view-about missing from index.html")
+        return m.group(1)
+
+    def test_about_view_preserves_hero_and_stats_first_and_second(self):
+        about = self._about_html()
+        hero = re.search(r'<section class="about-hero">([\s\S]*?)</section>', about)
+        stats = re.search(r'<div class="stats">([\s\S]*?)</div>\s*<section', about)
+        self.assertIsNotNone(hero)
+        self.assertIsNotNone(stats)
+        self.assertLess(hero.start(), stats.start())
+        first_tag = re.search(r"<(section|div)\b[^>]*>", about)
+        self.assertIsNotNone(first_tag)
+        self.assertIn('class="about-hero"', first_tag.group(0))
+        after_hero = about[hero.end():].lstrip()
+        second_tag = re.match(r"<(section|div)\b[^>]*>", after_hero)
+        self.assertIsNotNone(second_tag)
+        self.assertIn('class="stats"', second_tag.group(0))
+        for marker in ('id="about-version"', 'id="about-released"', 'data-t="about.tagline"', 'data-t="about.mit"', 'data-t="about.windows"'):
+            self.assertIn(marker, hero.group(1))
+        for marker in ('data-t="about.deps"', 'data-t="about.network"', 'data-t="about.agents"', ">0<", ">2<"):
+            self.assertIn(marker, stats.group(1))
+
+    def test_about_view_has_rights_changelog_and_thanks_in_order(self):
+        about = self._about_html()
+        stats_end = about.index('<div class="stats">')
+        rights = about.index('id="about-rights"')
+        changelog = about.index('id="about-changelog"')
+        thanks = about.index('id="about-thanks"')
+        self.assertTrue(stats_end < rights < changelog < thanks)
+        self.assertNotIn("about-grid", about)
+        self.assertNotIn('class="flow"', about)
+        self.assertIn('id="about-legal"', about)
+        self.assertIn('class="about-rights-list"', about)
+        self.assertIn('class="about-privacy"', about)
+        self.assertIn('id="changelog"', about)
+        thanks_html = about[thanks:]
+        self.assertIn("<svg", thanks_html)
+        self.assertIn('class="about-credits-list"', thanks_html)
+        self.assertNotIn("<img", about)
+        self.assertNotIn("http://", about)
+        self.assertNotIn("https://", about)
+        self.assertNotIn("style=", about)
+
+    def test_about_keys_exist_in_both_catalogs(self):
+        about = self._about_html()
+        js = (self.STATIC / "app.js").read_text(encoding="utf-8")
+        used = set(re.findall(r'data-t(?:-(?:aria|title))?="(about\.[^"]+)"', about))
+        used |= set(re.findall(r'\bt\("(about\.[a-z0-9_]+)"', js))
+        used |= {f"about.cat_{cat}" for cat in ("added", "changed", "fixed", "security")}
+        used |= {"about.machine"}   # also used in #view-start
+        en = json.loads((self.STATIC / "i18n" / "en.json").read_text(encoding="utf-8"))
+        ar = json.loads((self.STATIC / "i18n" / "ar.json").read_text(encoding="utf-8"))
+        en_about = {k for k in en if k.startswith("about.")}
+        ar_about = {k for k in ar if k.startswith("about.")}
+        self.assertEqual(en_about, ar_about)
+        self.assertEqual(sorted(used - en_about), [])
+        self.assertEqual(sorted(used - ar_about), [])
+        for key in en_about:
+            self.assertEqual(set(re.findall(r"\{(\w+)\}", en[key])), set(re.findall(r"\{(\w+)\}", ar[key])), key)
+            self.assertTrue(en[key].strip(), key)
+            self.assertTrue(ar[key].strip(), key)
+
+    def test_about_css_single_column_rtl_and_themes(self):
+        css = (self.STATIC / "app.css").read_text(encoding="utf-8")
+        self.assertRegex(css, r"#view-about\s*\{[^}]*max-width:\s*720px")
+        self.assertRegex(css, r"#view-about\s*\{[^}]*margin-inline:\s*auto")
+        self.assertNotIn(".about-grid", css)
+        for prop in ("padding-inline-start", "border-inline-start", "inset-inline-start"):
+            self.assertIn(prop, css)
+        for cls in (".about-cat-added", ".about-cat-changed", ".about-cat-fixed", ".about-cat-security"):
+            self.assertIn(cls, css)
+        for token in ("--about-rail-line", "--about-dot-ring", "--about-sec", "--about-sec-bg"):
+            self.assertGreaterEqual(css.count(token), 3, token)
+
+    def test_about_js_groups_collapses_and_avoids_innerhtml(self):
+        js = (self.STATIC / "app.js").read_text(encoding="utf-8")
+        for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
+            self.assertNotIn(forbidden, js)
+        self.assertIn("/api/about", js)
+        self.assertIn("CHANGELOG_COLLAPSE_LIMIT = 6", js)
+        self.assertIn("about.show_all", js)
+        self.assertIn("about.show_less", js)
+        self.assertIn("if (aboutMachine)", js)
+
+
 if __name__ == "__main__":
     unittest.main()
