@@ -68,6 +68,30 @@ class MarkMergedCliTests(RoomCase):
         self.assertEqual(room.load_task(t2)["status"], "MERGED_MANUALLY")
         self.assertIsNone(room.load_state()["open_task"])
 
+    def test_mark_merged_from_draft(self):
+        tid = self.new_task()
+        self.assertEqual(Room.open(self.room).load_task(tid)["status"], "DRAFT")
+        code, _, err = self.cli("mark-merged", tid, "--commit", "deadbeef1234", "--reason", "why")
+        self.assertEqual(code, 3, err)
+        self.assertEqual(Room.open(self.room).load_task(tid)["status"], "DRAFT")
+        manager_sha = self._commit_on_main("manager.txt", "by hand\n", "manager work")
+        git(self.repo, "switch", "-q", "-c", "side")
+        (self.repo / "side.txt").write_text("x\n", encoding="utf-8")
+        git(self.repo, "add", "side.txt")
+        git(self.repo, "commit", "-qm", "side")
+        side = gitops.rev(self.repo, "side")
+        git(self.repo, "switch", "-q", "main")
+        code, _, err = self.cli("mark-merged", tid, "--commit", side, "--reason", "why")
+        self.assertEqual(code, 3, err)
+        self.assertIn("not an ancestor", err)
+        code, out, err = self.cli("mark-merged", tid, "--commit", manager_sha, "--reason", "done by the manager")
+        self.assertEqual(code, 0, err)
+        self.assertIn("MERGED_MANUALLY", out)
+        task = Room.open(self.room).load_task(tid)
+        self.assertEqual(task["status"], "MERGED_MANUALLY")
+        self.assertEqual(task["merged_commit"], manager_sha)
+        self.assertEqual(task["history"][-1]["status"], "MERGED_MANUALLY")
+
     def test_mark_merged_refused_for_unknown_commit(self):
         tid = self.new_task()
         self.assertEqual(self.dispatch(tid, "done_ok")[0], 0)
@@ -89,12 +113,8 @@ class MarkMergedCliTests(RoomCase):
     def test_mark_merged_refused_for_other_states(self):
         sha = gitops.rev(self.repo, "main")
 
-        # DRAFT
-        t_draft = self.new_task()
-        code, _, _ = self.cli("mark-merged", t_draft, "--commit", sha, "--reason", "nope")
-        self.assertEqual(code, 3)
-
         # REWORK_READY
+        t_draft = self.new_task()
         self.assertEqual(self.dispatch(t_draft, "done_ok")[0], 0)
         self.assertEqual(self.cli("rework", t_draft)[0], 0)
         code, _, _ = self.cli("mark-merged", t_draft, "--commit", sha, "--reason", "nope")

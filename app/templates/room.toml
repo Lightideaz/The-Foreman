@@ -56,6 +56,11 @@ protected_paths      = []
 sensitive_patterns   = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*.ppk", "*.keystore", "*.jks",
                         "id_rsa*", "id_ed25519*", "credentials.json"]
 sensitive_exceptions = [".env.example"]
+high_risk_patterns   = ["*auth*", "*crypto*", "*migration*", "*schema*", ".github/*", ".gitlab-ci*", "*.lock",
+                        "*lock.json", "*lock.yaml", "*lock.yml", "*lock.toml", "package.json", "requirements*.txt",
+                        "pyproject.toml", "setup.py", "Pipfile", "Cargo.toml", "go.mod", "go.sum", "Gemfile",
+                        "composer.json", "pom.xml", "build.gradle*", "*.csproj"]
+                                      # a round touching one of these is HIGH risk (review.md, DESIGN.md 4)
 shadow               = []             # mechanisms running in shadow mode (compute and record, but not act):
                                       # "inner_loop", "lessons_auto", "review_pass"
 auto_accept          = false          # RISK: true automatically squash-merges clean rounds (READY_FOR_REVIEW,

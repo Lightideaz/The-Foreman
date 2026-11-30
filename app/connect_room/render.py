@@ -185,6 +185,11 @@ def summary(run: dict, round_dir: str) -> list[str]:
         + (f" (fell back from {agent['model_fallback'].get('from')})" if agent.get("model_fallback") else "")
         + f" | conversation {str(agent.get('conversation_id') or '-')[:8]}",
         f"tokens: {format_usage(round_usage(run), model=model_label)}",
+    ]
+    risk = run.get("risk")
+    if isinstance(risk, dict) and risk.get("level"):
+        lines.append(f"risk: {risk['level']}" + (f" - {'; '.join(risk.get('reasons') or [])}"[:260] if risk.get("reasons") else ""))
+    lines += [
         f"branch {git.get('branch')} | snapshot {git.get('snapshot')} {str(git.get('snapshot_sha') or '')[:7]}"
         f" | {len(git.get('files') or [])} files this round (+{git.get('insertions', 0)} -{git.get('deletions', 0)} task total)",
         f"checks: scope {', '.join(checks.get('scope_violations') or []) or 'ok'}"

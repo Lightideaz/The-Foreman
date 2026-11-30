@@ -304,6 +304,15 @@ def _round_files(run_data: dict[str, Any], repo: Path | None) -> list[str]:
     return files
 
 
+def _round_risk(run_data: dict[str, Any]) -> dict[str, Any] | None:
+    risk = run_data.get("risk")
+    if not isinstance(risk, dict) or risk.get("level") not in ("LOW", "MEDIUM", "HIGH"):
+        return None
+    reasons = risk.get("reasons")
+    return {"level": risk["level"],
+            "reasons": [str(x) for x in reasons if isinstance(x, str)][:10] if isinstance(reasons, list) else []}
+
+
 def _round_summary(round_no: int, round_dir: Path, repo: Path | None) -> dict[str, Any]:
     run_data = _read_json_dict(round_dir / "run.json") or {}
     raw_dur = run_data.get("duration_s")
@@ -343,6 +352,7 @@ def _round_summary(round_no: int, round_dir: Path, repo: Path | None) -> dict[st
         "agent_status": run_data.get("agent_status") if isinstance(run_data.get("agent_status"), str) else None,
         "verdict": run_data.get("verdict_hint") if isinstance(run_data.get("verdict_hint"), str) else None,
         "questions": [q for q in (run_data.get("questions") or []) if isinstance(q, str)][:5],
+        "risk": _round_risk(run_data),
         "duration_s": duration_s,
         "started_at": run_data.get("started_at") if isinstance(run_data.get("started_at"), str) else None,
         "ended_at": run_data.get("ended_at") if isinstance(run_data.get("ended_at"), str) else None,

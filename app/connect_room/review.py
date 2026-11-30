@@ -6,10 +6,11 @@ stats by file and the hunks worth a closer look. Everything comes from records T
 """
 from __future__ import annotations
 
+import fnmatch
 import re
 from pathlib import Path
 
-from . import gitops, innerloop, render, store
+from . import config, gitops, innerloop, render, store
 
 WARNING_TEXT = {
     "AGENT_ERROR": "the executor reported an error or no result",
@@ -55,6 +56,8 @@ WARNING_TEXT = {
     "MERGED_MANUALLY": "the task's work reached the base branch outside accept and was marked merged by hand",
     "NEEDS_INPUT": "the executor stopped to ask questions; answer them with `answer`",
     "NEEDS_ANSWER": "the round ended with questions for the manager and waits for an answer",
+    "OWNER_CHANGES_STASHED": "the working tree held changes the executor was not seen writing; they were stashed instead of snapshotted as the executor's round",
+    "OWNER_CHANGES_STASH_FAILED": "recovery could not stash the working-tree changes the executor was not seen writing, so they may be in the snapshot",
     "QUESTIONS_NOT_ALLOWED": "the executor asked questions but this room allows no (more) question rounds, so the round counts as blocked",
 }
 
@@ -75,6 +78,18 @@ _RISK_REMOVED = [
 _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|[._-](test|spec)\.[a-z]+$|_test\.[a-z]+$", re.I)
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
 MAX_HUNKS = 15
+
+# Risk score thresholds (documented in DESIGN.md, section 4).
+RISK_MEDIUM_LINES = 300
+RISK_HIGH_LINES = 1000
+RISK_MIN_CODE_LINES = 50
+RISK_MIN_TEST_RATIO = 0.2
+# Warnings that make a round HIGH risk by themselves; any other warning makes it at least MEDIUM.
+HIGH_RISK_WARNINGS = (
+    "SCOPE_VIOLATION", "PROTECTED_PATH", "SENSITIVE_FILES", "SECRET_IN_DIFF", "LOCKED_FILE_CHANGED",
+    "TESTS_WEAKENED", "CANARY_TOUCHED", "CLAIM_MISMATCH", "SNAPSHOT_FAILED", "SHADOW_WRITE_LEAK",
+    "CONTAINER_VERIFY_FAILED", "PLACEHOLDER_CODE", "ELIDED_CODE", "TESTS_PASS_WITHOUT_CHANGE",
+)
 BIG_DELETION = 40
 
 
@@ -84,6 +99,74 @@ def is_test_file(path: str) -> bool:
     while norm.startswith("./"):
         norm = norm[2:]
     return bool(norm and _TEST_PATH.search(norm))
+
+
+def matches_high_risk(path: str, patterns: list[str]) -> bool:
+    """True if `path` (repo-relative) or its basename matches one of the fnmatch `patterns`, ignoring case."""
+    norm = str(path).strip().replace("\\", "/").lower()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    base = norm.rsplit("/", 1)[-1]
+    return any(fnmatch.fnmatchcase(norm, p.lower()) or fnmatch.fnmatchcase(base, p.lower()) for p in patterns)
+
+
+def assess_risk(files: list[dict], warnings: list[str], patterns: list[str]) -> dict:
+    """Score a round LOW / MEDIUM / HIGH from its diff files and warnings: {level, reasons}."""
+    rank, reasons = 0, []
+
+    def raise_to(level: int, reason: str) -> None:
+        nonlocal rank
+        rank = max(rank, level)
+        reasons.append(reason)
+
+    total = sum(f["added"] + f["removed"] for f in files)
+    if total > RISK_HIGH_LINES:
+        raise_to(2, f"{total} changed lines (more than {RISK_HIGH_LINES})")
+    elif total > RISK_MEDIUM_LINES:
+        raise_to(1, f"{total} changed lines (more than {RISK_MEDIUM_LINES})")
+    hot = [f["path"] for f in files if matches_high_risk(f["path"], patterns)]
+    if hot:
+        raise_to(2, "high-risk paths changed: " + ", ".join(hot[:5]) + (" ..." if len(hot) > 5 else ""))
+    deleted = [f["path"] for f in files if f["test"] and f["status"] == "D"]
+    if deleted:
+        raise_to(2, "test files deleted: " + ", ".join(deleted[:5]))
+    code = sum(f["added"] for f in files if not f["test"] and not f["binary"])
+    tests = sum(f["added"] for f in files if f["test"])
+    if code > RISK_MIN_CODE_LINES and tests < code * RISK_MIN_TEST_RATIO:
+        raise_to(1, f"few tests for the change ({tests} test lines added against {code} code lines)")
+    codes = []
+    for w in warnings:
+        if isinstance(w, str) and w and w.split(" ", 1)[0] not in codes:
+            codes.append(w.split(" ", 1)[0])
+    blocking = [c for c in codes if c in HIGH_RISK_WARNINGS]
+    other = [c for c in codes if c not in HIGH_RISK_WARNINGS]
+    if blocking:
+        raise_to(2, "blocking warnings: " + ", ".join(blocking))
+    if other:
+        raise_to(1, "warnings: " + ", ".join(other))
+    return {"level": ("LOW", "MEDIUM", "HIGH")[rank], "reasons": reasons}
+
+
+def compute_risk(room, run: dict, manual: dict | None = None) -> dict:
+    """The risk score of a round from its recorded git range and warnings; never raises."""
+    git = run.get("git") or {}
+    warnings = list(run.get("warnings") or [])
+    for w in (manual or {}).get("warnings") or []:
+        if w not in warnings:
+            warnings.append(w)
+    try:
+        patterns = list(room.config["policy"].get("high_risk_patterns", config.DEFAULT_HIGH_RISK))
+    except (AttributeError, KeyError, TypeError):
+        patterns = list(config.DEFAULT_HIGH_RISK)
+    base = git.get("base_sha")
+    head = (manual or {}).get("head") or git.get("snapshot_sha") or git.get("head_after_agent")
+    files: list[dict] = []
+    if base and head:
+        try:
+            files = diff_files(room.repo, base, head)
+        except (gitops.GitError, AttributeError, KeyError, TypeError, OSError):
+            files = []
+    return assess_risk(files, warnings, patterns)
 
 
 def _section(body: str, names: tuple[str, ...]) -> str:
@@ -175,6 +258,11 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
              + (f" | continues round {run['continuation']['of_round']}" if run.get("continuation") else "")
              + f" | {run.get('duration_s', '-')}s",
              f"- Tokens: {render.format_usage(render.round_usage(run), model=model_label)}", ""]
+
+    risk = run.get("risk")
+    if isinstance(risk, dict) and risk.get("level"):
+        lines.append(f"- Risk: **{risk['level']}**" + (f" - {'; '.join(risk.get('reasons') or [])}" if risk.get("reasons") else ""))
+        lines.append("")
 
     loop = run.get("inner_loop")
     if loop:
@@ -369,6 +457,7 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
 
 def write(room, tid: str, n: int, run: dict, manual: dict | None = None) -> str | None:
     """Write rounds/<n>/review.md. Returns an error text instead of raising: a brief must never fail a round."""
+    run["risk"] = compute_risk(room, run, manual)
     try:
         meta, body = room.task_meta(tid)
     except Exception:  # an unreadable task.md still gets a brief, without the requirements

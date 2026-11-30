@@ -482,8 +482,8 @@ def mark_merged(room: Room, tid: str, commit: str, reason: str) -> list[str]:
         raise UsageError("mark-merged needs a non-empty single-line --reason \"<why>\"")
     with locked(room, f"mark-merged {tid}"):
         task = room.load_task(tid)
-        if task["status"] not in ("REJECTED", "AWAITING_REVIEW"):
-            raise Refused(f"{tid} is {task['status']}; mark-merged needs REJECTED or AWAITING_REVIEW")
+        if task["status"] not in ("REJECTED", "AWAITING_REVIEW", "DRAFT"):
+            raise Refused(f"{tid} is {task['status']}; mark-merged needs DRAFT, REJECTED or AWAITING_REVIEW")
         repo = room.repo
         if not repo.is_dir() or not gitops.is_repo(repo):
             raise ConfigError(f"repo is not a git repository: {repo}")
@@ -717,6 +717,45 @@ def _verify_head(room: Room, task: dict, cmds: list[str], rebased_from: str | No
     return status, lines
 
 
+def _norm_rel(path: str) -> str:
+    norm = str(path).strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lower()
+
+
+def _stash_owner_changes(room: Room, tid: str, n: int, parsed: dict | None) -> tuple[dict | None, str | None, str | None]:
+    """Stash working-tree changes the executor's stream does not show it writing (the owner's own edits), so
+    the recovery snapshot holds only the executor's work. Without a stream everything is stashed.
+    Returns (run.json owner_changes, notice, warning)."""
+    repo = room.repo
+    try:
+        gitops.settle_stat_dirty(repo)
+        dirty = gitops.dirty_entries(repo)
+    except gitops.GitError:
+        return None, None, None
+    paths = [entry[3:].replace("\\", "/") for entry in dirty if len(entry) > 3]
+    if not paths:
+        return None, None, None
+    available = parsed is not None
+    written = {_norm_rel(p) for p in (parsed or {}).get("files_written") or []}
+    owner = [p for p in paths if not available or _norm_rel(p) not in written]
+    if not owner:
+        return None, None, None
+    message = f"{tid} recovery owner changes"
+    try:
+        gitops.run(repo, "stash", "push", "-u", "-m", message, "--", *owner)
+        ref = gitops.run(repo, "rev-parse", "--verify", "-q", "refs/stash", check=False).stdout.strip() or None
+    except gitops.GitError as exc:
+        room.event("owner_changes_stash_failed", tid, n, error=str(exc)[:300])
+        return None, None, "OWNER_CHANGES_STASH_FAILED"
+    shown = ", ".join(owner[:10]) + (" ..." if len(owner) > 10 else "")
+    notice = (f"OWNER_CHANGES_STASHED ({shown})" if available
+              else f"OWNER_CHANGES_STASHED (the executor's stream is unavailable, so everything was stashed: {shown})")
+    room.event("owner_changes_stashed", tid, n, stash_ref=ref, files=owner, stream_available=available)
+    return {"stash_ref": ref, "files": owner, "stream_available": available, "message": message}, notice, None
+
+
 def recover(room: Room, holder: dict | None) -> None:
     """Called when the lock holder is gone. Records a running round as INTERRUPTED and snapshots it."""
     st = room.load_state()
@@ -736,12 +775,18 @@ def recover(room: Room, holder: dict | None) -> None:
     rdir = room.round_dir(tid, n)
     rdir.mkdir(parents=True, exist_ok=True)
     head_before = running.get("head_before") or gitops.rev(room.repo)
+    stream = rdir / "agy-stdout.jsonl"
+    parsed = None
+    if stream.exists():
+        try:
+            parsed = agent.parse_stream(stream.read_bytes().decode("utf-8", "replace"), room.repo)
+        except (OSError, ValueError):
+            parsed = None
+    owner_changes, owner_notice, owner_warning = _stash_owner_changes(room, tid, n, parsed)
     git_part = rounds.capture(room, task, n, head_before, meta.get("allowed_paths") or [],
                               meta.get("title", tid), "INTERRUPTED")
     activity, conversation, usage = {}, None, None
-    stream = rdir / "agy-stdout.jsonl"
-    if stream.exists():
-        parsed = agent.parse_stream(stream.read_bytes().decode("utf-8", "replace"), room.repo)
+    if parsed is not None:
         conversation = parsed["conversation_id"]
         usage = render.normalize_usage((parsed.get("result") or {}).get("usage"))
         activity = {"commands": parsed["commands"], "files_written": parsed["files_written"],
@@ -755,7 +800,9 @@ def recover(room: Room, holder: dict | None) -> None:
         "agent": {"exit_code": None, "conversation_id": conversation, "usage": usage},
         "activity": activity, "git": git_part["git"], "checks": git_part["checks"],
         "verify": {"status": "NOT_RUN", "source": None, "commands": []},
-        "warnings": git_part["warnings"] + ["RECOVERED"], "notices": [], "verdict_hint": "NEEDS_ATTENTION",
+        "warnings": git_part["warnings"] + ["RECOVERED"] + ([owner_warning] if owner_warning else []),
+        "notices": [owner_notice] if owner_notice else [], "owner_changes": owner_changes,
+        "verdict_hint": "NEEDS_ATTENTION",
     }
     store.write_json(rdir / "run.json", run)
     if conversation:

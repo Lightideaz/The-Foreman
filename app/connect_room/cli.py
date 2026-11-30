@@ -94,7 +94,7 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--reason", default="")
     s.add_argument("--stash-leftovers", action="store_true")
     s = sub.add_parser("mark-merged",
-                       help="mark a REJECTED or AWAITING_REVIEW task as merged manually on the base branch")
+                       help="mark a DRAFT, REJECTED or AWAITING_REVIEW task as merged manually on the base branch")
     s.add_argument("task")
     s.add_argument("--commit", required=True, metavar="SHA", help="commit SHA on the base branch")
     s.add_argument("--reason", required=True, metavar="REASON", help="why this task is marked merged manually")

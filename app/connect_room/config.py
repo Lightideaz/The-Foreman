@@ -30,6 +30,12 @@ DEFAULT_CONTEXT_FILES = ["AGENTS.md", "GEMINI.md"]
 DEFAULT_SENSITIVE = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*.ppk", "*.keystore",
                      "*.jks", "id_rsa*", "id_ed25519*", "credentials.json"]
 
+# Paths whose change raises a round's risk to HIGH (fnmatch on the lower-case repo-relative path or its basename).
+DEFAULT_HIGH_RISK = ["*auth*", "*crypto*", "*migration*", "*schema*", ".github/*", ".gitlab-ci*", "*.lock",
+                     "*lock.json", "*lock.yaml", "*lock.yml", "*lock.toml", "package.json", "requirements*.txt",
+                     "pyproject.toml", "setup.py", "Pipfile", "Cargo.toml", "go.mod", "go.sum", "Gemfile",
+                     "composer.json", "pom.xml", "build.gradle*", "*.csproj"]
+
 ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
     "project": {
         "name": (str, _REQUIRED),
@@ -93,6 +99,7 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "sensitive_exceptions": (list, [".env.example"]),
         "shadow": (list, []),
         "auto_accept": (bool, False),
+        "high_risk_patterns": (list, DEFAULT_HIGH_RISK),
     },
 }
 

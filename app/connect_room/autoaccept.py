@@ -147,6 +147,13 @@ def evaluate_preconditions(room: Room, tid: str, run: dict, meta: dict) -> tuple
     ):
         passed.append("zero warnings, guard, canary, or red-check findings")
 
+    risk = review.compute_risk(room, run)
+    run["risk"] = risk
+    if risk["level"] == "LOW":
+        passed.append("risk is LOW")
+    else:
+        blocked.append(f"risk is {risk['level']} (auto-accept needs LOW): " + "; ".join(risk["reasons"]))
+
     cmds = lifecycle._verify_cmds(room, tid)
     if not cmds and not config.acceptance_commands(meta) and "warning: VERIFY_SKIPPED" not in blocked:
         blocked.append("no verify commands configured")
@@ -176,8 +183,8 @@ def _record_decision(
     if message:
         record["message"] = message
     run["auto_accept"] = record
+    review.write(room, tid, round_no, run, manual)  # also refreshes run["risk"]
     store.write_json(room.round_dir(tid, round_no) / "run.json", run)
-    review.write(room, tid, round_no, run, manual)
 
 
 def after_round(room: Room, tid: str, round_no: int) -> list[str]:

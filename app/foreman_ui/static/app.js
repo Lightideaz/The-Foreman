@@ -705,9 +705,20 @@ function exitText(c) {
   return [t("ev.not_run"), "muted"];
 }
 
+function riskChip(risk) {
+  if (!risk || !["LOW", "MEDIUM", "HIGH"].includes(risk.level)) return null;
+  const c = chip(t("risk." + risk.level.toLowerCase()), risk.level === "LOW" ? "good" : risk.level === "HIGH" ? "crit" : "warn");
+  const reasons = Array.isArray(risk.reasons) ? risk.reasons : [];
+  if (reasons.length) c.title = reasons.join("
+");
+  return c;
+}
+
 function evidenceChips(run) {
   const checks = run.checks || {};
   const chips = [];
+  const rc = riskChip(run.risk);
+  if (rc) chips.push(rc);
   const scope = checks.scope_violations || [];
   chips.push(scope.length ? chip(t("ev.out_scope", { n: scope.length }), "crit") : chip(t("ev.in_scope"), "good"));
   chips.push((run.claim_mismatches || []).length ? chip(t("ev.mismatch"), "crit") : chip(t("ev.claims_match"), "good"));
@@ -1007,6 +1018,8 @@ function renderRoundSummaryChips(r) {
   if (warnings.length) warnChip.title = warnings.join(", ");
   chips.push(warnChip);
   chips.push(roundVerifyChip(r.verify));
+  const timelineRisk = riskChip(r.risk);
+  if (timelineRisk) chips.push(timelineRisk);
   if (r.usage && typeof r.usage === "object") {
     const modelLabel = (Array.isArray(r.models) && r.models.length ? r.models.join(", ") : r.model) || t("rp.default");
     const tokChip = chip(t("tl.tokens_model", { tokens: fmtUsageShort(r.usage), model: modelLabel }), "neutral");
