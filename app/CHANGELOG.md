@@ -2,6 +2,22 @@
 
 The highlights of each release. The About page in the local UI shows this file.
 
+## 1.5.0 — 2026-11-30
+
+- Settings page: automatic or manual updates, notifications, usage limits, models and optional sounds.
+- Live view of the running round, dispatch and review from the UI, a task queue, a task wizard and a usage meter.
+- Model suggestion per task and a fallback model when quota runs out; Gemini 4 Hydrogen by default.
+- Red check: flags tests that pass without the change.
+- Diff guards: weakened tests, placeholders, bloat, orphan code, new dependencies, phantom imports, and secrets (blocking).
+- A canary secret in every round; touching it blocks the round.
+- Project instruction files (AGENTS.md, GEMINI.md) in the prompt, and a PR receipt per task.
+- Rewind a task to an earlier round, and record owner edits with `verify --owner-edit`.
+- Opt-in auto-accept for fully clean rounds (off by default, at your own risk).
+- Interface polish: live pulse, focus mode, verified stamp and a shareable proof card.
+- Orange accent in the dark theme, an icon-only language switch, and right-to-left fixes.
+- A new visual Guide, a timeline for past tasks, and a redesigned About page.
+- No more flashing console windows on Windows.
+
 ## 1.4.0 — 2026-11-28
 
 - Slash commands and skills off in every round to keep dispatches focused and safe.
