@@ -239,6 +239,7 @@ fan_out          = false     # true: subagents and workflows are accepted (FAN_O
 
 [verify]
 default_commands = ["pnpm run typecheck", "pnpm run test"]
+always_commands  = []                # appended to every task's verify (or default_commands), de-duplicated
 timeout_minutes  = 15
 room_run         = "after_review"   # when room.py runs these itself: after_review | after_round | never (§8)
 rerun_failed     = 1                # 0–3: re-run a code-class failure unchanged; a later pass is "flaky"
@@ -291,7 +292,7 @@ effort          = "high"                    # optional: low | medium | high | xh
 |-------|----------|---------|
 | `title` | yes | One line, used in branch logs and commit messages |
 | `allowed_paths` | no | Prefixes Gemini may change. Missing or empty → no scope check, warning `NO_SCOPE`. |
-| `verify` | no | Commands that prove the task. Each is added to Gemini's allowlist as an exact rule and listed in the prompt. room.py also runs them after a `DONE` round (§8). Missing → room defaults. `[]` → verification skipped (warning `VERIFY_SKIPPED`). |
+| `verify` | no | Commands that prove the task. Each is added to Gemini's allowlist as an exact rule and listed in the prompt. room.py also runs them after a `DONE` round (§8). Missing → room defaults. `[]` → task verify skipped (warning `VERIFY_SKIPPED` if `verify.always_commands` is also empty). `verify.always_commands` (when non-empty) is always appended and de-duplicated. |
 | `timeout_minutes`, `max_rounds` | no | Override room defaults |
 | `model`, `effort` | no | Override the room's `agent.model` / `agent.effort` for this task (`agy models` lists the ids). If a run with the task's model reports quota exhaustion (stderr, the result `error`, or a non-JSON answer matching `RESOURCE_EXHAUSTED`, `quota`, `429`, `rate limit`), the same round is relaunched once with the room model, in the remaining time; the first attempt's stream is kept as `agy-stdout.attempt-1.jsonl` and an event `model_fallback` is logged. Quota exhaustion with no fallback left is warning `QUOTA_EXHAUSTED`. |
 | `extra_allow` | no | Extra allow rules for this task only, e.g. `command(regex:^npm --workspace web test$)`. Plain `command(X)` is an exact match; `command(regex:…)` is a full match (F4). Base deny rules cannot be overridden (Deny > Allow). Claude's choice; recorded in `run.json`. |
@@ -363,8 +364,8 @@ Gemini's final answer must be one JSON object that matches `templates/result.sch
 
 **Requirement map** (`reqmap.py`, 1.4). When the task's `## Requirements` section (or, without one, its body) numbers requirements `R1`, `R2`…, the prompt metadata asks for one `requirement_map` entry per id. After the round (after the inner loop, on the final answer) The Foreman checks, mechanically:
 - every id is mapped, and no mapped id is unknown;
-- every mapped file changed in the task (`base_sha` to the working tree);
-- at least one test is named, and every named test appears in an **added** line of the task's diff.
+- every mapped file changed in the task (`base_sha` to the working tree) or exists at the round's head;
+- at least one test is named, and every named test (`test_name`, `Class.test_name`, `tests/test_x.py::Class::test_name`, or a non-Python test description) appears as `def <name>(` (or literally for non-Python descriptions) in an **added** line of the task's diff or in any test file at the round's head.
 
 `run.json` gains `requirement_map: {ids, rows: [{id, files, tests, check}], gaps: [...]}` (null when the task has no R-numbers), any gap is warning `REQUIREMENT_MAP_GAPS`, and the review brief shows the map as a table. It checks that the evidence exists, not that a test is good.
 
@@ -388,6 +389,10 @@ dispatch T
     warning ANTIGRAVITY_IDE_RUNNING if Antigravity.exe is running
  5  git preflight: `git status --porcelain=v1 --untracked-files=all` must be empty;
     no merge/rebase/cherry-pick in progress
+ 5b mentioned-path check: scan backticked repo-relative existing file paths in Goal/Context/Requirements;
+    if `allowed_paths` is non-empty and any mentioned file is uncovered, refuse (exit 3) listing them
+    (marking `protected_paths` / `sensitive_patterns` as "not addable") unless `--allow-mentioned`
+    (adds addable paths to `task.md`, logs `mentioned_paths_added`) or `--ignore-mentioned` is passed
  6  branch: round 1 → create room/T from base_branch HEAD and check it out;
     round ≥ 2 → HEAD must already be room/T
  7  record base_sha (round 1) and head_before
@@ -481,7 +486,7 @@ Environment and timeout failures are never re-run. The verify block (and each `v
 **Warnings and notices** (as implemented):
 - **Warnings affect the verdict:** `FAN_OUT_USED`, `AGENT_ERROR`, `AGENT_SETTINGS_REJECTED`, `DENIED_BY_RULE`, `CLAIM_MISMATCH`, `AGENT_COMMITTED`, `NO_SCOPE`, `SCOPE_VIOLATION`, `PROTECTED_PATH`, `SENSITIVE_FILES`, `SNAPSHOT_FAILED`, `VERIFY_SKIPPED`, `RECOVERED`, `ROOM_ERROR`.
 - **`CLAIM_MISMATCH`** means Gemini says a command passed, but the activity log shows it was not run, was refused, or exited non-zero.
-- **`REQUIREMENT_MAP_GAPS`** (warning): the requirement map is incomplete or names files or tests the diff does not contain.
+- **`REQUIREMENT_MAP_GAPS`** (warning): the requirement map is incomplete or names files or tests not found in the diff or repo at head.
 - **`CONTAINER_VERIFY_FAILED`**, **`TESTS_CHANGED_IN_LOOP`**, **`INNER_LOOP_STUCK`** (warnings): see §15.9.
 - **`FLAKY_VERIFY`** (warning): a verify command passed only on a re-run.
 - **`QUOTA_EXHAUSTED`** (warning): the final attempt ended on a quota or rate-limit message.
@@ -563,7 +568,7 @@ This produces one commit per task. Each project's commit-message convention for 
 | `init --repo <path> [--base main]` | Create a project from templates under `projects/` (or `rooms/`) | yes | 0, 2, 3 |
 | `status [--json]` | Project state, open task, running round, pause, warnings | no | 0 |
 | `new "<title>"` | Allocate `T-NNNN`, create `task.md` from the template, print its path | yes | 0, 3 |
-| `dispatch T` | Run one round (blocking; Claude runs it as a background command) | yes (whole run) | 0, 1, 2, 3, 4 |
+| `dispatch T [--allow-mentioned \| --ignore-mentioned]` | Run one round (blocking; Claude runs it as a background command) | yes (whole run) | 0, 1, 2, 3, 4 |
 | `show T [--round N] [--diff]` | Print the review packet: summary, warnings, verification, report, diff stat | no | 0, 4 |
 | `verify T [--owner-edit "<why>"]` | Re-run verification on the current tree (optionally committing uncommitted changes as `owner edit: <why>`); output saved as `rounds/<n>/verify-manual-*.log` | yes | 0, 2, 3, 4 |
 | `rework T` | Open the next round | yes | 0, 3, 4 |
@@ -1004,7 +1009,7 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 
 **`task-state.json`:** `continuation` (pending continuation), `rebases[] {ts, from_base, to_base, old_head, new_head, backup}`, `owner_edits[] {commit, files, why}`, `rewinds[] {ts, from_round, to_round, from_sha, to_sha, backup_ref}`, `accepted_by` (`"autoaccept"` when accepted automatically), `auto_accept_reasons[]`.
 
-**`events.jsonl`** new events: `model_fallback {from, to, reason}`, `inner_loop_verify {k, status, failure_class}`, `inner_loop_fix {k, run_status, snapshot}`, `lesson_added {text}`, `round_likely_stuck {at, elapsed_s, median_s, threshold_s, samples}`, `rebased {from_base, to_base, old_head, new_head, backup}`, `rebase_refused {conflicts, backup}`, `rewound {to_round, from_round, to_sha, from_sha, backup_ref, next_round, reason}`, `owner_edit {commit, files, why}`; `rework_ready` may carry `continuation`; `manual_verify` may carry `rebased_from`, `red_check`; `verify_gate_skipped` may carry `after: "rebase"`; `task_accepted` may carry `accepted_by`, `reasons`.
+**`events.jsonl`** new events: `model_fallback {from, to, reason}`, `inner_loop_verify {k, status, failure_class}`, `inner_loop_fix {k, run_status, snapshot}`, `lesson_added {text}`, `round_likely_stuck {at, elapsed_s, median_s, threshold_s, samples}`, `rebased {from_base, to_base, old_head, new_head, backup}`, `rebase_refused {conflicts, backup}`, `rewound {to_round, from_round, to_sha, from_sha, backup_ref, next_round, reason}`, `owner_edit {commit, files, why}`, `mentioned_paths_added {paths, not_addable?}`; `rework_ready` may carry `continuation`; `manual_verify` may carry `rebased_from`, `red_check`; `verify_gate_skipped` may carry `after: "rebase"`; `task_accepted` may carry `accepted_by`, `reasons`.
 
 **`show --json`:** `review` (the brief's text).
 

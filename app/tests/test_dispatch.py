@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import FAIL_CMD, OK_CMD, RoomCase, git, read_run, scenario
+from helpers import FAIL_CMD, OK_CMD, PY, RoomCase, git, read_run, scenario
 
 from connect_room import gitops, roomtoml_edit
 
@@ -335,6 +335,58 @@ class AgentEvidenceOnly(RoomCase):
         self.assertEqual(run["verify"]["status"], "FAILED")
         self.assertIn("CLAIM_MISMATCH", run["warnings"])
         self.assertTrue(run["claim_mismatches"])
+
+
+class AlwaysCommandsVerifyTests(RoomCase):
+    def test_always_commands_applied_to_dispatch_and_manual_verify_with_dedup(self):
+        always_ok = f'"{PY}" -c "print(2)"'
+        roomtoml_edit.set_values(self.room / "room.toml", {
+            "verify.default_commands": [OK_CMD],
+            "verify.always_commands": [OK_CMD, always_ok],
+        })
+        state_dir = Path(self._tmp.name) / "agent-state"
+        tid = self.new_task(verify=[OK_CMD])
+        code, _, err = self.dispatch(tid, "done_ok", FAKE_AGENT_STATE_DIR=state_dir)
+        self.assertEqual(code, 0, err)
+
+        run = read_run(self.room, tid)
+        self.assertEqual([c["command"] for c in run["verify"]["commands"]], [OK_CMD, always_ok])
+        self.assertEqual(run["verify"]["status"], "PASSED")
+        seen = json.loads((state_dir / "argv.json").read_text(encoding="utf-8"))
+        self.assertIn(always_ok, seen["prompt"])
+
+        # Manual verify runs the exact same de-duplicated list
+        v_code, v_out, v_err = self.cli("verify", tid)
+        self.assertEqual(v_code, 0, v_err)
+        self.assertIn("PASSED", v_out)
+        manual = json.loads((self.room / "tasks" / tid / "rounds" / "1" / "verify-manual-1.json").read_text(
+            encoding="utf-8"
+        ))
+        self.assertEqual([c["command"] for c in manual["commands"]], [OK_CMD, always_ok])
+
+    def test_always_commands_still_run_when_task_sets_empty_verify(self):
+        always_fail = f'"{PY}" -c "import sys; sys.exit(4)"'
+        roomtoml_edit.set_values(self.room / "room.toml", {
+            "verify.always_commands": [always_fail],
+        })
+        tid = self.new_task(verify=[])
+        code, _, err = self.dispatch(tid, "done_ok")
+        self.assertEqual(code, 0, err)
+
+        run = read_run(self.room, tid)
+        self.assertNotIn("VERIFY_SKIPPED", run["warnings"])
+        self.assertEqual([c["command"] for c in run["verify"]["commands"]], [always_fail])
+        self.assertEqual(run["verify"]["status"], "FAILED")
+        self.assertEqual(run["verify"]["commands"][0]["room_exit_code"], 4)
+
+        v_code, v_out, _ = self.cli("verify", tid)
+        self.assertEqual(v_code, 0)
+        self.assertIn("FAILED", v_out)
+        manual = json.loads((self.room / "tasks" / tid / "rounds" / "1" / "verify-manual-1.json").read_text(
+            encoding="utf-8"
+        ))
+        self.assertEqual([c["command"] for c in manual["commands"]], [always_fail])
+        self.assertEqual(manual["status"], "FAILED")
 
 
 if __name__ == "__main__":

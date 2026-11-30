@@ -52,6 +52,11 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("title")
     s = sub.add_parser("dispatch", help="run one round (blocking; run it as a background command)")
     s.add_argument("task")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--allow-mentioned", action="store_true",
+                   help="add uncovered repo files mentioned in task.md to allowed_paths before dispatching")
+    g.add_argument("--ignore-mentioned", action="store_true",
+                   help="dispatch without adding uncovered repo files mentioned in task.md")
     s = sub.add_parser("show", help="print the review packet of a task round")
     s.add_argument("task")
     s.add_argument("--round", type=int)
@@ -674,7 +679,7 @@ def doctor_results(room_dir: Path) -> list[dict]:
         if not shutil.which(ct["engine"]) and not Path(ct["engine"]).exists():
             res.add("FAIL", "container_engine", f"container engine not found: {ct['engine']}",
                     "Install and start Docker Desktop, or set verify.inner_loop = 0", LINKS["docker"])
-    if not cfg["verify"]["default_commands"]:
+    if not cfg["verify"]["default_commands"] and not cfg["verify"]["always_commands"]:
         res.add("WARN", "verify_commands",
                 "verify.default_commands is empty: tasks without `verify` get no verification",
                 "Add the commands that prove work (e.g. your test command) to verify.default_commands")
@@ -761,7 +766,7 @@ COMMANDS = {
     "show": cmd_show,
     "receipt": lambda room, a: receipt.build(room, a.task).rstrip("\n").splitlines(),
     "new": _new,
-    "dispatch": lambda room, a: dispatch.dispatch(room, a.task),
+    "dispatch": lambda room, a: dispatch.dispatch(room, a.task, a.allow_mentioned, a.ignore_mentioned),
     "verify": lambda room, a: lifecycle.manual_verify(room, a.task, a.owner_edit),
     "rework": _rework,
     "rewind": lambda room, a: rewind.rewind(room, a.task, a.round, a.override_cap),

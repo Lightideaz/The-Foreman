@@ -4,29 +4,289 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import subprocess
 import sys
 import time
 import traceback
 from pathlib import Path
 
-from . import (__version__, agent, autoaccept, canary, gitops, guards, history, innerloop, lessons, lifecycle, proc,
-               render, reqmap, review, rounds, selfreview, store, tools, verify)
-from .errors import ConfigError, Refused
+from . import (__version__, agent, autoaccept, canary, checks, config, gitops, guards, history, innerloop, lessons,
+               lifecycle, proc, render, reqmap, review, rounds, selfreview, store, tools, verify)
+from .errors import ConfigError, Refused, UsageError
 from .state import Room, transition
 
 SCHEMA_PATH = store.TOOL_HOME / "templates" / "result.schema.json"
 PREAMBLE_PATH = store.TOOL_HOME / "prompts" / "gemini-preamble.md"
+_MENTIONED_SECTIONS = ("goal", "context", "requirements")
+_BACKTICK_RE = re.compile(r"`+([^`\r\n]+?)`+")
 
 
-def dispatch(room: Room, tid: str) -> list[str]:
+def _mentioned_section_lines(body: str) -> list[str]:
+    out: list[str] = []
+    inside = False
+    in_fence = False
+    for line in body.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if line.startswith("## "):
+            inside = line[3:].strip().lower() in _MENTIONED_SECTIONS
+            continue
+        if inside:
+            out.append(line)
+    return out
+
+
+def extract_mentioned_paths(repo: Path, body: str) -> list[str]:
+    """Collect repo-relative existing file paths written in backticks in Goal/Context/Requirements."""
+    if not repo.is_dir():
+        return []
+    repo_root = repo.resolve()
+    found: list[str] = []
+    seen: set[str] = set()
+    for line in _mentioned_section_lines(body):
+        for m in _BACKTICK_RE.finditer(line):
+            raw = m.group(1).strip()
+            if not raw or any(ch in raw for ch in ("\r", "\n", "\x00")):
+                continue
+            norm = raw.replace("\\", "/")
+            if norm.endswith("/"):
+                continue
+            while norm.startswith("./"):
+                norm = norm[2:]
+            if not norm or norm.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", norm) or "://" in norm:
+                continue
+            parts = [p for p in norm.split("/") if p]
+            if not parts or "." in parts or ".." in parts or parts[0] == ".git":
+                continue
+            if any(ch in norm for ch in "*?[]"):
+                continue
+            try:
+                candidate = (repo_root / norm).resolve()
+                candidate.relative_to(repo_root)
+            except (OSError, ValueError):
+                continue
+            if not candidate.is_file():
+                continue
+            if norm not in seen:
+                seen.add(norm)
+                found.append(norm)
+    return found
+
+
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    i, n = 0, len(pattern)
+    parts = ["^"]
+    while i < n:
+        if pattern.startswith("**/", i):
+            parts.append("(?:.+/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            parts.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            parts.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            parts.append("[^/]")
+            i += 1
+        elif pattern[i] == "[":
+            j = i + 1
+            if j < n and pattern[j] in ("!", "^"):
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                parts.append(re.escape("["))
+                i += 1
+            else:
+                stuff = pattern[i + 1:j]
+                if stuff.startswith("!"):
+                    stuff = "^" + stuff[1:]
+                parts.append(f"[{stuff}]")
+                i = j + 1
+        else:
+            parts.append(re.escape(pattern[i]))
+            i += 1
+    parts.append("$")
+    return re.compile("".join(parts))
+
+
+def is_path_allowed(path: str, allowed_paths: list[str]) -> bool:
+    """Return True if repo-relative `path` is covered by `allowed_paths` (prefix or glob rules)."""
+    if not allowed_paths:
+        return True
+    norm = config._norm_path(path)
+    for raw in allowed_paths:
+        pat = config._norm_path(raw)
+        if not pat:
+            continue
+        if any(ch in pat for ch in "*?["):
+            if _glob_to_regex(pat).match(norm):
+                return True
+        elif pat == "." or checks._under(norm, pat):
+            return True
+    return False
+
+
+def check_mentioned_paths(room: Room, meta: dict, body: str) -> tuple[list[str], list[str]]:
+    """Return (addable, not_addable) repo files mentioned in task.md outside allowed_paths."""
+    allowed = meta.get("allowed_paths") or []
+    if not allowed:
+        return [], []
+    mentioned = extract_mentioned_paths(room.repo, body)
+    uncovered = [p for p in mentioned if not is_path_allowed(p, allowed)]
+    if not uncovered:
+        return [], []
+    policy = room.config["policy"]
+    fake_files = [{"path": p, "status": "M"} for p in uncovered]
+    protected = set(checks.protected_touched(fake_files, policy["protected_paths"]))
+    sensitive = set(checks.sensitive_files(fake_files, policy["sensitive_patterns"], policy["sensitive_exceptions"]))
+    addable = [p for p in uncovered if p not in protected and p not in sensitive]
+    not_addable = [p for p in uncovered if p in protected or p in sensitive]
+    return addable, not_addable
+
+
+def _skip_toml_string(text: str, pos: int) -> int:
+    n = len(text)
+    if text.startswith('"""', pos) or text.startswith("'''", pos):
+        delim = text[pos:pos + 3]
+        pos += 3
+        while pos < n:
+            if delim == '"""' and text[pos] == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if text.startswith(delim, pos):
+                return pos + 3
+            pos += 1
+        return n
+    quote = text[pos]
+    pos += 1
+    while pos < n:
+        ch = text[pos]
+        if quote == '"' and ch == "\\" and pos + 1 < n:
+            pos += 2
+            continue
+        if ch == quote:
+            return pos + 1
+        if ch in ("\r", "\n"):
+            return pos
+        pos += 1
+    return n
+
+
+def _scan_toml_value(text: str, pos: int) -> int:
+    n = len(text)
+    if pos >= n:
+        return pos
+    if text[pos] in ('"', "'"):
+        return _skip_toml_string(text, pos)
+    if text[pos] in ("[", "{"):
+        depth = 0
+        while pos < n:
+            ch = text[pos]
+            if ch in ('"', "'"):
+                pos = _skip_toml_string(text, pos)
+            elif ch == "#":
+                while pos < n and text[pos] not in ("\r", "\n"):
+                    pos += 1
+            elif ch in ("[", "{"):
+                depth += 1
+                pos += 1
+            elif ch in ("]", "}"):
+                depth -= 1
+                pos += 1
+                if depth == 0:
+                    return pos
+            else:
+                pos += 1
+        return pos
+    while pos < n and text[pos] not in (" ", "\t", "\r", "\n", "#"):
+        pos += 1
+    return pos
+
+
+def _find_front_key_value_span(front: str, target_key: str) -> tuple[int, int] | None:
+    pos, n = 0, len(front)
+    while pos < n:
+        while pos < n and front[pos] in (" ", "\t"):
+            pos += 1
+        if pos >= n:
+            break
+        if front[pos] in ("\r", "\n", "#"):
+            nl = front.find("\n", pos)
+            pos = nl + 1 if nl != -1 else n
+            continue
+        m = re.match(r"[A-Za-z0-9_-]+", front[pos:])
+        if not m:
+            nl = front.find("\n", pos)
+            pos = nl + 1 if nl != -1 else n
+            continue
+        key = m.group(0)
+        kp = pos + m.end()
+        while kp < n and front[kp] in (" ", "\t"):
+            kp += 1
+        if kp >= n or front[kp] != "=":
+            nl = front.find("\n", kp)
+            pos = nl + 1 if nl != -1 else n
+            continue
+        vp = kp + 1
+        while vp < n and front[vp] in (" ", "\t"):
+            vp += 1
+        val_start = vp
+        val_end = _scan_toml_value(front, val_start)
+        if key == target_key:
+            return val_start, val_end
+        nl = front.find("\n", val_end)
+        pos = nl + 1 if nl != -1 else n
+    return None
+
+
+def add_allowed_paths(task_path: Path, new_paths: list[str]) -> list[str]:
+    """Append `new_paths` to allowed_paths in `task_path` front matter, preserving formatting."""
+    raw = store.read_text(task_path)
+    meta, _ = config.parse_task(raw)
+    existing = list(meta.get("allowed_paths") or [])
+    to_add = [config._norm_path(p) for p in new_paths if config._norm_path(p) and config._norm_path(p) not in existing]
+    if not to_add:
+        return existing
+    updated = existing + to_add
+    rendered = "[" + ", ".join(config.toml_str(p) for p in updated) + "]"
+
+    bom = "\ufeff" if raw.startswith("\ufeff") else ""
+    body_text = raw.lstrip("\ufeff")
+    nl = "\r\n" if "\r\n" in body_text else "\n"
+    lines = body_text.splitlines(keepends=True)
+    close_idx = next(i for i in range(1, len(lines)) if lines[i].strip() == "+++")
+    front = "".join(lines[1:close_idx])
+    span = _find_front_key_value_span(front, "allowed_paths")
+    if span is not None:
+        new_front = front[:span[0]] + rendered + front[span[1]:]
+    else:
+        sep = "" if (not front or front.endswith("\n")) else nl
+        new_front = front + f"{sep}allowed_paths = {rendered}{nl}"
+    new_text = bom + lines[0] + new_front + "".join(lines[close_idx:])
+    config.parse_task(new_text)
+    store.atomic_write_text(task_path, new_text)
+    return updated
+
+
+def dispatch(room: Room, tid: str, allow_mentioned: bool = False, ignore_mentioned: bool = False) -> list[str]:
+    if allow_mentioned and ignore_mentioned:
+        raise UsageError("cannot use both --allow-mentioned and --ignore-mentioned")
     with lifecycle.locked(room, f"dispatch {tid}"):
-        ctx = _prepare(room, tid)
+        ctx = _prepare(room, tid, allow_mentioned=allow_mentioned, ignore_mentioned=ignore_mentioned)
         lines = _run_round(room, ctx)
     return lines + autoaccept.after_round(room, tid, ctx["n"])
 
 
-def _prepare(room: Room, tid: str) -> dict:
+def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mentioned: bool = False) -> dict:
     cfg, repo = room.config, room.repo
     if room.paused is not None:
         raise Refused("room is paused" + (f": {room.paused}" if room.paused else "") + " (run `unpause`)")
@@ -71,7 +331,30 @@ def _prepare(room: Room, tid: str) -> dict:
     elif gitops.current_branch(repo) != branch:
         raise Refused(f"HEAD must be on {branch} for round {n}")
 
-    verify_cmds = meta["verify"] if "verify" in meta else list(cfg["verify"]["default_commands"])
+    if not ignore_mentioned:
+        addable, not_addable = check_mentioned_paths(room, meta, body)
+        if addable or not_addable:
+            if not allow_mentioned:
+                listed = [f"  - {p}" for p in addable]
+                listed += [f"  - {p} (not addable: protected or sensitive)" for p in not_addable]
+                raise Refused(
+                    "task.md mentions repo file(s) outside allowed_paths:\n"
+                    + "\n".join(listed)
+                    + f"\nre-run with `dispatch {tid} --allow-mentioned` "
+                    + "(adds addable paths to task.md allowed_paths and dispatches) "
+                    + f"or `dispatch {tid} --ignore-mentioned` (dispatch unchanged)"
+                )
+            if addable:
+                meta["allowed_paths"] = add_allowed_paths(room.task_dir(tid) / "task.md", addable)
+                room.event(
+                    "mentioned_paths_allowed",
+                    tid,
+                    n,
+                    paths=addable,
+                    **({"not_addable": not_addable} if not_addable else {}),
+                )
+
+    verify_cmds = config.verify_commands(cfg, meta)
     model = cfg["agent"]["permission_model"]
     settings = agent.build_settings(store.read_text(room.dir / cfg["agent"]["settings_file"]), repo,
                                     verify_cmds, meta.get("extra_allow", []), model)
@@ -132,8 +415,9 @@ def _check_req_map(repo: Path, task: dict, req_ids: list[str], data: dict | None
         return {"ids": req_ids, "rows": [], "gaps": ["no valid result, so no map"]}, False
     base_sha, head_now = task.get("base_sha"), gitops.rev(repo)
     added = reqmap.added_lines(repo, base_sha, head_now) if base_sha else ""
-    changed = [f["path"] for f in gitops.changed_files(repo, base_sha)] if base_sha else []
-    checked = reqmap.check(req_ids, data.get("requirement_map"), changed, added)
+    changed = ([f["path"] for f in gitops.changed_files(repo, base_sha) if f.get("status") != "D"]
+               if base_sha else [])
+    checked = reqmap.check(req_ids, data.get("requirement_map"), changed, added, repo=repo, head=head_now)
     return checked, bool(checked["gaps"])
 
 

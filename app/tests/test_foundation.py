@@ -273,6 +273,22 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "room_run must be"):
             self.load(self.BASE + "[verify]\nroom_run = 'sometimes'\n")
 
+    def test_verify_always_commands_default_validation_and_template(self):
+        self.assertEqual(self.load(self.BASE)["verify"]["always_commands"], [])
+        cfg = self.load(self.BASE + "[verify]\nalways_commands = ['pytest -q', 'ruff check']\n")
+        self.assertEqual(cfg["verify"]["always_commands"], ["pytest -q", "ruff check"])
+        with self.assertRaisesRegex(ConfigError, "a list of strings"):
+            self.load(self.BASE + "[verify]\nalways_commands = 'pytest -q'\n")
+        tpl = (TOOL_HOME / "templates" / "room.toml").read_text(encoding="utf-8")
+        self.assertIn("always_commands", tpl)
+        rendered = (
+            tpl.replace("@@NAME@@", "'demo'")
+            .replace("@@REPO@@", "'D:\\demo'")
+            .replace("@@BASE@@", "'main'")
+            .replace("@@AGENT@@", "'C:\\agy.exe'")
+        )
+        self.assertEqual(self.load(rendered)["verify"]["always_commands"], [])
+
 
 class TaskFrontMatterTests(unittest.TestCase):
     def test_valid_with_arabic_title(self):

@@ -59,6 +59,7 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
     },
     "verify": {
         "default_commands": (list, []),
+        "always_commands": (list, []),
         "timeout_minutes": (_NUM, 15),
         "room_run": (str, "after_review"),
         "rerun_failed": (int, 1),
@@ -286,6 +287,21 @@ def _norm_path(p: str) -> str:
     while p.startswith("./"):
         p = p[2:]
     return p
+
+
+def verify_commands(room_cfg: dict, meta: dict) -> list[str]:
+    """Return effective verify commands: task verify (or room default_commands) plus always_commands, de-duplicated."""
+    verify_cfg = room_cfg.get("verify") or {}
+    base = meta["verify"] if "verify" in meta else list(verify_cfg.get("default_commands") or [])
+    always = list(verify_cfg.get("always_commands") or [])
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in [*base, *always]:
+        cmd = str(raw).strip()
+        if cmd and cmd not in seen:
+            seen.add(cmd)
+            out.append(cmd)
+    return out
 
 
 def toml_str(value: str) -> str:

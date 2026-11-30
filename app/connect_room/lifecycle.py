@@ -5,7 +5,7 @@ import contextlib
 import time
 from pathlib import Path
 
-from . import __version__, agent, checks, classify, gitops, lock, proc, queue, redcheck, render, review, rounds, store, verify
+from . import __version__, agent, checks, classify, config, gitops, lock, proc, queue, redcheck, render, review, rounds, store, verify
 from .config import toml_str
 from .errors import Refused, UsageError
 from .state import Room, transition
@@ -175,7 +175,7 @@ def rework(room: Room, tid: str, override_reason: str | None = None, cont: bool 
 
 def _verify_cmds(room: Room, tid: str) -> list[str]:
     meta, _ = room.task_meta(tid)
-    return meta["verify"] if "verify" in meta else list(room.config["verify"]["default_commands"])
+    return config.verify_commands(room.config, meta)
 
 
 def passing_verification(room: Room, task: dict, head: str) -> str | None:

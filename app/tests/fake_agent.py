@@ -196,6 +196,19 @@ def main(argv):
             {"id": "R1", "files": ["./src/greet.js", "src/greet.test.js"], "tests": ["greets the user by name"]},
             {"id": "r2", "files": ["src/other.js"], "tests": ["a test nobody wrote"]},
             {"id": "R9", "files": [], "tests": []}]))
+    elif scenario == "reqmap_python":
+        em.write("src/calc.py", "def add(a, b):\n    return a + b\n")
+        em.write("tests/test_calc.py", "class CalcTests:\n    def test_add(self):\n        assert True\n")
+        em.result(answer(commands=run_verify(em, cmds), requirement_map=[
+            {"id": "R1", "files": ["src/calc.py", "tests/test_calc.py"],
+             "tests": ["CalcTests.test_add", "tests/test_calc.py::CalcTests::test_add"]},
+            {"id": "R2", "files": ["src/existing.py"], "tests": ["LegacyTests.test_legacy"]},
+            {"id": "R3", "files": ["src/missing.py"], "tests": ["MissingClass.test_nowhere"]}]))
+    elif scenario == "reqmap_python_ok":
+        em.write("src/calc.py", "def add(a, b):\n    return a + b\n")
+        em.result(answer(commands=run_verify(em, cmds), requirement_map=[
+            {"id": "R1", "files": ["src/calc.py", "src/existing.py"],
+             "tests": ["LegacyTests.test_legacy", "tests/test_existing.py::LegacyTests::test_legacy", "test_legacy"]}]))
     elif scenario == "slow":
         em.write("src/greet.js", "// slow but fine\n")
         time.sleep(float(os.environ.get("FAKE_AGENT_SLEEP", "3")))

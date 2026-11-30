@@ -31,7 +31,7 @@ WARNING_TEXT = {
     "FLAKY_VERIFY": "a verify command passed only when run again",
     "CONTAINER_VERIFY_FAILED": "the inner loop ended without a passing container verify",
     "TESTS_CHANGED_IN_LOOP": "a fix iteration changed a test file: check it did not weaken the test",
-    "REQUIREMENT_MAP_GAPS": "the requirement map is incomplete or names tests the diff does not contain",
+    "REQUIREMENT_MAP_GAPS": "the requirement map is incomplete or names files or tests not found in the repo",
     "ELIDED_CODE": "placeholder text was written instead of code",
     "SHADOW_WRITE_LEAK": "the shadow self-review wrote files despite the deny rules; they were stashed and the branch reset",
     "INNER_LOOP_STUCK": "the loop stopped because consecutive fix iterations failed with the same line",
