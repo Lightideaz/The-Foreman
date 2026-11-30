@@ -272,8 +272,8 @@ class RequirementMapRound(RoomCase):
         rmap = run["requirement_map"]
         self.assertEqual([r["check"] for r in rmap["rows"]][0], "ok")
         gaps = "\n".join(rmap["gaps"])
-        self.assertIn("R2: files not changed in this task: src/other.js", gaps)
-        self.assertIn("R2: test names not found in the diff: a test nobody wrote", gaps)
+        self.assertIn("R2: files not found: src/other.js", gaps)
+        self.assertIn("R2: test names not found in diff or test files: a test nobody wrote", gaps)
         self.assertIn("R3: not mapped", gaps)
         self.assertIn("R9: mapped, but the task has no such requirement", gaps)
         self.assertIn("REQUIREMENT_MAP_GAPS", run["warnings"])
