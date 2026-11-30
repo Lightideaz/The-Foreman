@@ -44,6 +44,7 @@ WARNING_TEXT = {
     "PHANTOM_IMPORT": "a new import is not stdlib, declared in manifests, or a local repo module",
     "SECRET_IN_DIFF": "a potential secret or private key was found in added diff lines",
     "CANARY_TOUCHED": "the executor touched or leaked the round's canary environment variable",
+    "AUTH_REQUIRED": "agy needs you to sign in; open Antigravity or run `agy` and sign in",
 }
 
 # Generic risk signals in added lines (no project specifics: the tool is project-neutral).

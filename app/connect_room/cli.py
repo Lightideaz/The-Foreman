@@ -12,8 +12,8 @@ import traceback
 import urllib.parse
 from pathlib import Path
 
-from . import __version__, agent, config, container, dispatch, gitops, lessons, lifecycle, lock, proc, queue, receipt, render, rewind, store
-from .errors import RoomError, UsageError, Refused
+from . import __version__, agent, config, container, dispatch, gitops, lessons, lifecycle, lock, proc, queue, receipt, render, rewind, roomtoml_edit, store
+from .errors import ConfigError, RoomError, UsageError, Refused
 from .state import Room, new_room_state, resolve_room_dir
 
 TEMPLATES = store.TOOL_HOME / "templates"
@@ -33,8 +33,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help="every project's status and latest round evidence")
     s.add_argument("--projects-dir", "--rooms-dir", dest="rooms_dir", type=Path,
                    help="look for projects here instead of the projects/ folder next to app/")
-    s = sub.add_parser("check", help="check this machine (python, git, agent) without a project")
-    s.add_argument("--agent", default=DEFAULT_AGENT)
+    s = sub.add_parser("check", help="check this machine (python, git, agent); uses the project's tested_version when --project is given")
+    s.add_argument("--agent", default=None)
     s.add_argument("--json", action="store_true")
     s = sub.add_parser("init", help="create a project for a repository")
     s.add_argument("--repo", required=True)
@@ -100,6 +100,9 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help="queue state as JSON (with `list`)")
     s = sub.add_parser("doctor", help="check the project, repo, agent and environment")
     s.add_argument("--json", action="store_true", help="results with a fix hint each")
+    s = sub.add_parser("agent-version", help="show or accept the installed agy version for this project")
+    s.add_argument("--accept", action="store_true",
+                   help="write the installed agy version into room.toml agent.tested_version")
     sub.add_parser("migrate-layout", help="rename rooms/ to projects/ atomically")
     return p
 
@@ -124,7 +127,12 @@ def main(argv: list[str] | None = None) -> int:
               else "\n".join(cmd_list(args.rooms_dir)))
         return 0
     if args.command == "check":
-        results = machine_checks(args.agent)
+        try:
+            room = Room.open(resolve_room_dir(args.room)) if args.room else None
+            results = machine_checks(args.agent, room=room)
+        except RoomError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return exc.exit_code
         print(json.dumps(results, ensure_ascii=False, indent=2) if args.json else "\n".join(fmt_results(results)))
         return results_code(results)
     if args.command == "migrate-layout":
@@ -397,6 +405,23 @@ def show_data(room: Room, tid: str, round_no: int | None) -> dict:
     return out
 
 
+def _room_version_notice(room: Room) -> dict | None:
+    acfg = room.config["agent"]
+    tested = acfg["tested_version"]
+    if not tested:
+        return None
+    cmd = acfg["command"]
+    if not Path(cmd).exists() and not shutil.which(cmd):
+        return None
+    try:
+        installed = agent.agent_version(acfg, timeout=5)
+    except RoomError:
+        return None
+    if not installed or installed == tested:
+        return None
+    return {"installed": installed, "tested": tested}
+
+
 def status_data(room: Room) -> dict:
     st = room.load_state()
     lock_path = room.dir / lock.LOCK_NAME
@@ -425,9 +450,13 @@ def status_data(room: Room) -> dict:
         open_task = {"id": t["id"], "status": t["status"], "rounds": t["rounds"], "branch": t.get("branch")}
     repo = room.repo
     repo_branch = gitops.current_branch(repo) if repo.is_dir() and gitops.is_repo(repo) else None
+    version_info = _room_version_notice(room)
+    notices = ([f"AGENT_VERSION_CHANGED ({version_info['installed']}; tested {version_info['tested']})"]
+               if version_info else [])
     return {"room": room.config["project"]["name"], "dir": str(room.dir), "repo": str(repo),
             "repo_branch": repo_branch, "paused": room.paused, "open_task": open_task, "running": running,
-            "lock": lock_info, "tasks": counts, "next_task_number": st["next_task_number"], "problems": problems}
+            "lock": lock_info, "tasks": counts, "next_task_number": st["next_task_number"],
+            "agent_version": version_info, "notices": notices, "problems": problems}
 
 
 def cmd_status(room: Room, args: argparse.Namespace) -> list[str]:
@@ -453,6 +482,7 @@ def cmd_status(room: Room, args: argparse.Namespace) -> list[str]:
                  f"lock: pid {(lk['holder'] or {}).get('pid')} `{(lk['holder'] or {}).get('command')}` "
                  f"({'alive' if lk['alive'] else 'stale'})")
     lines.append("tasks: " + (", ".join(f"{k} {v}" for k, v in sorted(d["tasks"].items())) or "none"))
+    lines += [f"notice: {n} (run `agent-version --accept` to accept)" for n in d.get("notices") or []]
     lines += [f"PROBLEM: {p}" for p in d["problems"]]
     return lines
 
@@ -539,7 +569,7 @@ def _version_tuple(text: str) -> tuple[int, ...]:
 
 
 def _template_tested_version() -> str:
-    m = re.search(r'^tested_version\s*=\s*"([^"]*)"', store.read_text(TEMPLATES / "room.toml"), re.M)
+    m = re.search(r'^tested_version\s*=\s*["\']([^"\']*)["\']', store.read_text(TEMPLATES / "room.toml"), re.M)
     return m.group(1) if m else ""
 
 
@@ -599,12 +629,28 @@ def _check_docker(res: _Results, timeout: float = 8) -> None:
                 "Start Docker Desktop and wait until it says the engine is running", LINKS["docker"])
 
 
-def machine_checks(agent_command: str = DEFAULT_AGENT, docker: bool = True) -> list[dict]:
-    """Checks that need no room: Python, Git, the agent binary and its version, and Docker (optional)."""
+def machine_checks(agent_command: str | None = None, docker: bool = True, room: Room | None = None) -> list[dict]:
+    """Checks for Python, Git, the agent binary and its version, and Docker (optional).
+    When `room` is given, uses the room's agent config and tested_version; otherwise uses the template's."""
     res = _Results()
     _check_tools(res)
-    _check_agent(res, {"command": resolve_agent(agent_command), "args_prefix": [],
-                       "tested_version": _template_tested_version()})
+    if room is not None:
+        if agent_command is None:
+            agent_cfg = dict(room.config["agent"])
+        else:
+            agent_cfg = {
+                "command": resolve_agent(agent_command),
+                "args_prefix": [],
+                "tested_version": room.config["agent"]["tested_version"],
+            }
+    else:
+        cmd = DEFAULT_AGENT if agent_command is None else agent_command
+        agent_cfg = {
+            "command": resolve_agent(cmd),
+            "args_prefix": [],
+            "tested_version": _template_tested_version(),
+        }
+    _check_agent(res, agent_cfg)
     res.add("INFO", "agent_sign_in", "agy sign-in is not checked (every known check costs a model call)",
             "If agy has never run on this machine, run `agy` once in a terminal and sign in")
     if proc.antigravity_ide_running():
@@ -761,6 +807,33 @@ def _queue(room: Room, args: argparse.Namespace) -> list[str]:
             if moved else f"{target} is already last in queue"]
 
 
+def _agent_version(room: Room, args: argparse.Namespace) -> list[str]:
+    acfg = room.config["agent"]
+    if not Path(acfg["command"]).exists() and not shutil.which(acfg["command"]):
+        raise ConfigError(f"agent command not found: {acfg['command']}")
+    installed = agent.agent_version(acfg)
+    tested = acfg["tested_version"]
+    if not args.accept:
+        lines = [
+            f"installed: {installed or '-'}",
+            f"tested_version: {tested or '-'}",
+        ]
+        if tested and installed and installed != tested:
+            lines.append("status: changed (run `agent-version --accept` to accept)")
+        else:
+            lines.append("status: matches")
+        return lines
+    if not installed:
+        raise ConfigError("agent command reported an empty version")
+    with lifecycle.locked(room, "agent-version --accept"):
+        roomtoml_edit.set_values(room.dir / "room.toml", {"agent.tested_version": installed})
+        st = room.load_state()
+        st["notified_agent_version"] = None
+        room.save_state(st)
+        room.event("agent_version_accepted", version=installed, previous=tested)
+    return [f"accepted agent version {installed} (was {tested or 'unset'}); updated {room.dir / 'room.toml'}"]
+
+
 COMMANDS = {
     "status": cmd_status,
     "show": cmd_show,
@@ -777,4 +850,5 @@ COMMANDS = {
     "unpause": lambda room, a: lifecycle.unpause(room),
     "lesson": _lesson,
     "queue": _queue,
+    "agent-version": _agent_version,
 }

@@ -294,12 +294,16 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
     open_task = room.load_state().get("open_task")
     if open_task not in (None, tid):
         raise Refused(f"task {open_task} is open; accept or reject it first")
-    if task["status"] not in ("DRAFT", "REWORK_READY"):
+    last_run = (store.read_json(room.round_dir(tid, task["rounds"]) / "run.json", default=None)
+                if task["rounds"] >= 1 else None)
+    retry_empty = lifecycle.is_empty_round(last_run)
+    if task["status"] not in ("DRAFT", "REWORK_READY") and not (task["status"] == "AWAITING_REVIEW" and retry_empty):
         raise Refused(f"{tid} is {task['status']}; dispatch needs DRAFT or REWORK_READY")
     meta, body = room.task_meta(tid)
     n = task["rounds"] + 1
     max_rounds = meta.get("max_rounds", cfg["policy"]["max_rounds"])
-    if n > max_rounds and task.get("round_cap_override", 0) < n:
+    used = lifecycle.used_rounds(room, task)
+    if used + 1 > max_rounds and task.get("round_cap_override", 0) < used + 1:
         raise Refused(f"{tid} reached its {max_rounds}-round cap (see `rework --override-cap`)")
 
     if not repo.is_dir() or not gitops.is_repo(repo):
@@ -309,8 +313,11 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
     version = agent.agent_version(cfg["agent"])
     notices = []
     tested = cfg["agent"]["tested_version"]
-    if tested and version != tested:
+    st = room.load_state()
+    notify_version = None
+    if tested and version and version != tested and st.get("notified_agent_version") != version:
         notices.append(f"AGENT_VERSION_CHANGED ({version}; tested {tested})")
+        notify_version = version
     if proc.antigravity_ide_running():
         notices.append("ANTIGRAVITY_IDE_RUNNING")
 
@@ -361,9 +368,23 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
     rdir = room.round_dir(tid, n)
     feedback = previous = None
     if n > 1:
+        template_fb = store.read_text(lifecycle.FEEDBACK_TEMPLATE).strip()
         fb = rdir / "feedback.md"
-        feedback = store.read_text(fb) if fb.exists() else ""
-        if not feedback.strip() or feedback.strip() == store.read_text(lifecycle.FEEDBACK_TEMPLATE).strip():
+        raw_fb = store.read_text(fb) if fb.exists() else ""
+        if raw_fb.strip() and raw_fb.strip() != template_fb:
+            feedback = raw_fb
+        elif retry_empty:
+            for prev_r in range(n - 1, 1, -1):
+                prev_run = store.read_json(room.round_dir(tid, prev_r) / "run.json", default=None)
+                if not lifecycle.is_empty_round(prev_run):
+                    break
+                prev_fb_path = room.round_dir(tid, prev_r) / "feedback.md"
+                if prev_fb_path.exists():
+                    prev_raw = store.read_text(prev_fb_path)
+                    if prev_raw.strip() and prev_raw.strip() != template_fb:
+                        feedback = prev_raw
+                        break
+        else:
             raise Refused(f"write the feedback in {fb} before dispatching round {n}")
         previous = _previous_summary(room, tid, n - 1)
     known_pitfalls = lessons.read(room.dir)
@@ -388,7 +409,7 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
             "effort": meta.get("effort") or cfg["agent"]["effort"],
             "verify_cmds": verify_cmds, "settings": settings, "prompt": prompt, "rdir": rdir,
             "timeout_min": meta.get("timeout_minutes", cfg["agent"]["timeout_minutes"]),
-            "version": version, "notices": notices}
+            "version": version, "notices": notices, "notify_agent_version": notify_version}
 
 
 def _previous_summary(room: Room, tid: str, n: int) -> str:
@@ -488,6 +509,8 @@ def _run_round(room: Room, c: dict) -> list[str]:
     room.save_task(task)
     st = room.load_state()
     st["open_task"] = tid
+    if c.get("notify_agent_version"):
+        st["notified_agent_version"] = c["notify_agent_version"]
     st["running"] = {"task": tid, "round": n, "dispatcher_pid": os.getpid(),
                      "dispatcher_image": sys.executable, "agent_pid": None,
                      "agent_image": room.config["agent"]["command"], "started_at": store.now_iso(),
@@ -521,21 +544,27 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     model, effort = c["model"], c["effort"]
     prompt, attempts, fallback = c["prompt"], [], None
     attempt_streams, attempt_stderrs, attempt_results = [], [], []
+    auth_req = False
     while True:
         minutes = c["timeout_min"] if not attempts else max(1.0, round((deadline - time.monotonic()) / 60, 1))
         argv = agent.build_argv({**acfg, "model": model, "effort": effort}, prompt, SCHEMA_PATH, settings_path,
                                 minutes, conversation)
-        exit_code, timed_out = _attempt(room, tid, n, argv, env, out_path, err_path, marker, deadline, watch)
+        auth_out: dict[str, bool] = {}
+        exit_code, timed_out = _attempt(room, tid, n, argv, env, out_path, err_path, marker, deadline, watch,
+                                        auth_out=auth_out)
         out_text = out_path.read_bytes().decode("utf-8", "replace")
         parsed = agent.parse_stream(out_text, repo)
         stderr_text = err_path.read_bytes().decode("utf-8", "replace")
         attempt_streams.append(out_text)
         attempt_stderrs.append(stderr_text)
         attempt_results.append(parsed.get("result"))
-        quota = agent.quota_exhausted(parsed, stderr_text, exit_code)
+        auth_req = bool(auth_out.get("detected")) or agent.auth_required(stderr_text)
+        quota = None if auth_req else agent.quota_exhausted(parsed, stderr_text, exit_code)
         attempts.append({"model": model or None, "effort": effort or None, "exit_code": exit_code,
                          "timed_out": timed_out, "quota_exhausted": quota,
                          "conversation_id": parsed["conversation_id"], "files_written": parsed["files_written"]})
+        if auth_req:
+            break
         fallback_target = acfg["fallback_model"] or acfg["model"]
         if (quota and fallback is None and not timed_out and not marker.exists() and model != fallback_target
                 and deadline - time.monotonic() > 180):
@@ -562,6 +591,8 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         run_status = "TIMED_OUT"
     elif stop_reason is not None:
         run_status = "INTERRUPTED"
+    elif auth_req:
+        run_status = "AUTH_REQUIRED"
     elif exit_code != 0:
         run_status = "CRASHED"
     elif parsed["aborted_on"]:
@@ -571,6 +602,8 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
 
     warnings: list[str] = []
     notices = list(c["notices"])
+    if run_status == "AUTH_REQUIRED":
+        notices.append("AUTH_REQUIRED (open Antigravity or run `agy` and sign in)")
     if "--settings must be" in stderr_text:
         warnings.append("AGENT_SETTINGS_REJECTED")
     if quota:
@@ -592,7 +625,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         # workers' actions are missing from the stream (F20): only git shows what they changed
         (notices if acfg["fan_out"] else warnings).append("FAN_OUT_USED")
     data = res["data"] if res["status"] == "VALID" else None
-    agent_status = data.get("status") if data else None
+    agent_status = None if run_status == "AUTH_REQUIRED" else (data.get("status") if data else None)
 
     git_part = rounds.capture(room, task, n, head_before, c["meta"].get("allowed_paths") or [],
                               c["meta"]["title"], run_status)
@@ -783,11 +816,34 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     return render.summary(run, str(rdir))
 
 
+def _check_stderr_auth(err_path: Path, err_pos: int) -> tuple[bool, int]:
+    """Read newly appended stderr bytes (with a 256-byte overlap) and check for an auth prompt."""
+    chunk_start = max(0, err_pos - 256)
+    try:
+        with open(err_path, "rb") as fh:
+            fh.seek(chunk_start)
+            chunk = fh.read()
+    except OSError:
+        return False, err_pos
+    if not chunk:
+        return False, err_pos
+    new_pos = chunk_start + len(chunk)
+    return agent.auth_required(chunk.decode("utf-8", "replace")), new_pos
+
+
+def _kill_process_tree(p: subprocess.Popen) -> None:
+    """Kill the process tree via taskkill/kill; fall back to p.kill() if tree kill fails."""
+    if not proc.kill_tree(p.pid) and p.poll() is None:
+        p.kill()
+
+
 def _attempt(room: Room, tid: str, n: int, argv: list[str], env: dict, out_path: Path, err_path: Path,
-             marker: Path, deadline: float, watch: dict | None = None) -> tuple[int, bool]:
-    """Run agy once; returns (exit code, timed out). A stop request or the deadline kills its tree.
+             marker: Path, deadline: float, watch: dict | None = None,
+             auth_out: dict | None = None) -> tuple[int, bool]:
+    """Run agy once; returns (exit code, timed out). A stop request, auth prompt, or the deadline kills its tree.
     With `watch`, a round running past the room's usual time is flagged once as likely stuck (never killed)."""
     timed_out = False
+    err_pos = 0
     with open(out_path, "wb") as out, open(err_path, "wb") as err:
         p = subprocess.Popen(argv, cwd=room.repo, stdout=out, stderr=err, stdin=subprocess.DEVNULL, env=env,
                              **proc.popen_kwargs())
@@ -798,21 +854,27 @@ def _attempt(room: Room, tid: str, n: int, argv: list[str], env: dict, out_path:
             room.event("agent_started", tid, n, pid=p.pid)
             while p.poll() is None:
                 if marker.exists():
-                    proc.kill_tree(p.pid)
+                    _kill_process_tree(p)
+                    break
+                auth_seen, err_pos = _check_stderr_auth(err_path, err_pos)
+                if auth_seen:
+                    if auth_out is not None:
+                        auth_out["detected"] = True
+                    _kill_process_tree(p)
                     break
                 if time.monotonic() > deadline:
                     timed_out = True
-                    proc.kill_tree(p.pid)
+                    _kill_process_tree(p)
                     break
                 if watch and watch.get("threshold_s") and watch.get("flagged_at_s") is None:
                     elapsed = time.monotonic() - watch["t0"]
                     if elapsed > watch["threshold_s"]:
                         _flag_likely_stuck(room, tid, n, watch, elapsed)
-                time.sleep(0.5)
+                time.sleep(0.25)
             exit_code = p.wait()
         finally:
             if p.poll() is None:
-                proc.kill_tree(p.pid)
+                _kill_process_tree(p)
                 p.wait()
     return exit_code, timed_out
 

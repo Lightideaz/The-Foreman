@@ -90,7 +90,9 @@ def summary(run: dict, round_dir: str) -> list[str]:
         lines.append("gemini: " + " ".join(str(data).split())[:220])
     lines.append(f"open issues: {run.get('open_issues_count', 0)} | questions: {run.get('questions_count', 0)}")
     lines.append(f"details: {round_dir}" + (" | read review.md first" if run.get("review") else ""))
-    if git.get("branch"):
+    if run.get("run_status") == "AUTH_REQUIRED":
+        lines.append(f"next: open Antigravity (or run `agy`) and sign in, then dispatch {run['task_id']} again")
+    elif git.get("branch"):
         step = f", run `verify {run['task_id']}`" if awaiting else ""
         lines.append(f"next: review `git diff {run.get('base_branch', 'main')}...{git['branch']}`{step},"
                      " then accept / rework / reject")

@@ -25,6 +25,7 @@ OUTCOMES = ("passed", "failed", "denied", "not_run")
 REQUIRED_KEYS = ("status", "summary", "files_changed", "commands_run", "questions", "open_issues")
 
 _QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|\bquota\b|\b429\b|rate[ -]?limit|too many requests", re.I)
+_AUTH_RE = re.compile(r"Authentication required|Please visit the URL to log in|Waiting for authentication", re.I)
 _EXIT_RE = re.compile(r"Command exited with code (-?\d+)")
 _RE2_SPECIAL = set("\\.+*?()|[]{}^$")
 
@@ -395,6 +396,11 @@ def parse_stream(text: str, repo: Path) -> dict:
         "commands": commands, "files_written": written, "last_write_step": last_write_step,
         "refused": refused, "denied_actions": denied, "aborted_on": aborted_on, "fan_out": fan_out,
     }
+
+
+def auth_required(stderr_text: str) -> bool:
+    """Return True if agy stderr prints an interactive authentication prompt."""
+    return bool(stderr_text and _AUTH_RE.search(stderr_text))
 
 
 def quota_exhausted(parsed: dict, stderr_text: str, exit_code: int | None) -> str | None:

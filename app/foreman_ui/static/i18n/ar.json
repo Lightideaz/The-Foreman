@@ -962,5 +962,8 @@
   "act.inner_loop_verify": "تحقق الحاوية في الجولة {round} من {task}",
   "act.inner_loop_fix": "إصلاح الحاوية في الجولة {round} من {task}",
   "act.rebased": "أُعيد بناء {task} على الفرع الأساسي",
-  "act.rebase_refused": "توقفت إعادة بناء {task} بسبب تعارضات"
+  "act.rebase_refused": "توقفت إعادة بناء {task} بسبب تعارضات",
+  "act.agent_version_accepted": "تم اعتماد إصدار agy المثبّت",
+  "badge.auth_required": "يتطلب تسجيل الدخول",
+  "auth.required_msg": "سجّل الدخول إلى Antigravity، ثم أعد الإرسال مجددًا"
 }

@@ -653,6 +653,9 @@ function roomDetails(row) {
   } else {
     nodes.push(el("div", { class: "note", text: t("room.no_tasks") }));
   }
+  if (open && !s.running && latest && latest.task === open.id && latest.run && latest.run.run_status === "AUTH_REQUIRED") {
+    nodes.push(el("div", { class: "banner warn", text: t("auth.required_msg") }));
+  }
   if (s.paused !== null) {
     nodes.push(el("div", { class: "note", text: s.paused ? t("room.paused_reason", { reason: s.paused }) : t("room.paused_note") }));
   }
@@ -731,6 +734,9 @@ function renderEvidenceInto(row, body, chipSlot, withRoom) {
   if (!l.run) {
     parts.push(el("p", { class: "muted small", text: t("ev.in_progress") }));
   } else {
+    if (l.run.run_status === "AUTH_REQUIRED") {
+      parts.push(el("div", { class: "banner warn", text: t("auth.required_msg") }));
+    }
     const cmds = (l.run.verify || {}).commands || [];
     parts.push(el("div", { class: "ev-cmds ltr" }, cmds.length ? cmds.map((c) => {
       const [text, tone] = exitText(c);
@@ -745,7 +751,9 @@ function renderEvidenceInto(row, body, chipSlot, withRoom) {
   if (l.report) parts.push(button(t("room.report"), openReport, { room: row.name, task: l.task }, "small"));
   body.replaceChildren(...parts);
   const v = l.run ? (l.run.verify || {}).status : null;
-  chipSlot.replaceChildren(!l.run ? chip(t("ev.chip_running"), "warn") : v === "PASSED" ? chip(t("ev.chip_verified"), "good")
+  chipSlot.replaceChildren(!l.run ? chip(t("ev.chip_running"), "warn")
+    : l.run.run_status === "AUTH_REQUIRED" ? chip(t("badge.auth_required"), "warn")
+    : v === "PASSED" ? chip(t("ev.chip_verified"), "good")
     : v === "FAILED" ? chip(t("ev.chip_failed"), "crit") : v === "AWAITING_ROOM_RUN" ? chip(t("ev.chip_to_verify"), "warn")
     : chip(t("ev.chip_recorded"), "neutral"));
 }
@@ -777,10 +785,11 @@ const EVENTS = {
   inner_loop_fix: ["loop", null],
   rebased: ["loop", null],
   rebase_refused: ["cross", ["badge.failed", "crit"]],
+  agent_version_accepted: ["check", ["badge.passed", "good"]],
 };
 const RUN_STATUS_BADGE = { INTERRUPTED: "badge.interrupted", CRASHED: "badge.crashed", TIMED_OUT: "badge.timed_out",
                            AGENT_ERROR: "badge.agent_error", ROOM_ERROR: "badge.room_error",
-                           ABORTED_PERMISSION: "badge.aborted" };
+                           ABORTED_PERMISSION: "badge.aborted", AUTH_REQUIRED: "badge.auth_required" };
 
 function eventTitle(e) {
   const key = `act.${e.event}`;
@@ -805,7 +814,8 @@ function renderActivityInto(items, target, withRoom) {
     let badge = tag;
     if (e.event === "manual_verify") badge = e.status === "PASSED" ? ["badge.passed", "good"] : ["badge.failed", "crit"];
     if (e.event === "round_recorded" && e.run_status && e.run_status !== "COMPLETED") {
-      badge = [RUN_STATUS_BADGE[e.run_status] || "badge.failed", e.run_status === "INTERRUPTED" ? "warn" : "crit"];
+      badge = [RUN_STATUS_BADGE[e.run_status] || "badge.failed",
+        (e.run_status === "INTERRUPTED" || e.run_status === "AUTH_REQUIRED") ? "warn" : "crit"];
     }
     const meta = [withRoom ? e.room : null, ago(e.ts), e.reason].filter(Boolean).join(" · ");
     return el("div", { class: "act" }, tile(iconName),
@@ -934,6 +944,7 @@ function taskRowTone(status) {
 function roundStatusChip(status) {
   if (status === "COMPLETED") return chip(t("tl.status_completed"), "good");
   if (status === "INTERRUPTED") return chip(t("badge.interrupted"), "warn");
+  if (status === "AUTH_REQUIRED") return chip(t("badge.auth_required"), "warn");
   if (status && RUN_STATUS_BADGE[status]) return chip(t(RUN_STATUS_BADGE[status]), "crit");
   if (status) return chip(status, "neutral");
   return chip(t("tl.status_unknown"), "neutral");
@@ -959,7 +970,7 @@ function timelineEventText(ev) {
 function timelineEventTone(ev, tag) {
   if (ev.event === "manual_verify") return ev.status === "PASSED" ? "good" : "crit";
   if (ev.event === "round_recorded" && ev.run_status && ev.run_status !== "COMPLETED") {
-    return ev.run_status === "INTERRUPTED" ? "warn" : "crit";
+    return (ev.run_status === "INTERRUPTED" || ev.run_status === "AUTH_REQUIRED") ? "warn" : "crit";
   }
   return tag ? tag[1] : "neutral";
 }
@@ -3823,6 +3834,9 @@ function renderReview() {
   }
 
   const metaChips = [chip(t("rv.round_meta", { round: r.round || 0 }), "neutral")];
+  if (r.run_status === "AUTH_REQUIRED") {
+    metaChips.push(chip(t("badge.auth_required"), "warn"));
+  }
   if (r.verdict) {
     const vTone = r.verdict === "READY_FOR_REVIEW" ? "good" : "warn";
     metaChips.push(chip(t("rv.verdict", { verdict: r.verdict }), vTone));
@@ -3835,9 +3849,14 @@ function renderReview() {
   $("rv-meta-chips").replaceChildren(...metaChips);
 
   const warnings = r.warnings || [];
-  $("rv-warnings").replaceChildren(...(warnings.length
-    ? [el("div", { class: "banner warn", text: t("rv.warnings_label", { list: warnings.join(", ") }) })]
-    : []));
+  const warnBanners = [];
+  if (r.run_status === "AUTH_REQUIRED") {
+    warnBanners.push(el("div", { class: "banner warn", text: t("auth.required_msg") }));
+  }
+  if (warnings.length) {
+    warnBanners.push(el("div", { class: "banner warn", text: t("rv.warnings_label", { list: warnings.join(", ") }) }));
+  }
+  $("rv-warnings").replaceChildren(...warnBanners);
 
   const rounds = Array.isArray(r.rounds) ? r.rounds : [];
   const rewindBar = $("rv-rewind-bar");

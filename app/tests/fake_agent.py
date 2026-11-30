@@ -105,7 +105,7 @@ def run_verify(em, cmds, code=0):
 def main(argv):
     sys.stdout.reconfigure(encoding="utf-8")
     if "--version" in argv:
-        print("1.5.9")
+        print(os.environ.get("FAKE_AGENT_VERSION", "1.5.9"))
         return 0
     prompt = argv[argv.index("-p") + 1]
     settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text(encoding="utf-8")) if "--settings" in argv else {}
@@ -131,6 +131,19 @@ def main(argv):
         return 1
     if scenario == "bad_settings":
         sys.stderr.write("Error: --settings must be a JSON object of settings.json keys: invalid escape\n")
+        return 1
+    if scenario == "auth_required":
+        url = os.environ.get(
+            "FAKE_AGENT_AUTH_URL",
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=ONE_TIME_SECRET_STATE_XYZ",
+        )
+        prompt_line = os.environ.get(
+            "FAKE_AGENT_AUTH_PROMPT",
+            f"Authentication required\nPlease visit the URL to log in: {url}\nWaiting for authentication...\n",
+        )
+        sys.stderr.write(prompt_line)
+        sys.stderr.flush()
+        time.sleep(float(os.environ.get("FAKE_AGENT_SLEEP", "60")))
         return 1
 
     model = argv[argv.index("--model") + 1] if "--model" in argv else ""

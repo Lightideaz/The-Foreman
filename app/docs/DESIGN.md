@@ -381,12 +381,12 @@ Gemini's final answer must be one JSON object that matches `templates/result.sch
 ```
 dispatch T
  1  acquire room.lock (O_CREAT|O_EXCL); if held → recover-or-refuse (§10)
- 2  refuse (exit 3) if: PAUSE exists · another task is open · T is not DRAFT/REWORK_READY ·
-    rounds ≥ max_rounds
+ 2  refuse (exit 3) if: PAUSE exists · another task is open · T is not DRAFT/REWORK_READY (except AWAITING_REVIEW after an empty / `AUTH_REQUIRED` round) ·
+    cap-consuming rounds ≥ max_rounds
  3  load and validate room.toml and task.md
  4  preflight: repo exists and is a git repo · agent command exists ·
-    `agy --version` recorded (warning AGENT_VERSION_CHANGED if ≠ tested_version) ·
-    warning ANTIGRAVITY_IDE_RUNNING if Antigravity.exe is running
+    `agy --version` recorded (notice `AGENT_VERSION_CHANGED` once per new version if ≠ room `tested_version`) ·
+    notice `ANTIGRAVITY_IDE_RUNNING` if Antigravity.exe is running
  5  git preflight: `git status --porcelain=v1 --untracked-files=all` must be empty;
     no merge/rebase/cherry-pick in progress
  5b mentioned-path check: scan backticked repo-relative existing file paths in Goal/Context/Requirements;
@@ -401,6 +401,7 @@ dispatch T
 10  wait with timeout:
       timeout          → kill tree → run_status TIMED_OUT
       STOP_REQUESTED   → run_status INTERRUPTED
+      auth prompt      → kill tree (within 5s) → run_status AUTH_REQUIRED (URL never copied)
       exit ≠ 0         → run_status CRASHED (stderr saved; "--settings must be…" → config error)
       exit 0           → run_status COMPLETED, refined in step 11
 11  parse the event stream (agy-stdout.jsonl):
@@ -697,8 +698,9 @@ This produces one commit per task. Each project's commit-message convention for 
 | `PAUSE` present | file exists | refused, exit 3 | `unpause` |
 | Dirty tree | `git status` | refused, exit 3 | Claude resolves |
 | Prompt too long | length | refused, exit 3 | shorten the task |
-| agy missing / version changed | path / `--version` | refused / warning `AGENT_VERSION_CHANGED` | fix config / rerun A1–A2 |
-| Auth or quota failure | `result.status` ≠ `SUCCESS`, an `error` field, or a non-zero exit with stderr | `CRASHED`, or result `MISSING` + warning `AGENT_ERROR` | Claude → user |
+| agy missing / version changed | path / `--version` | refused / notice `AGENT_VERSION_CHANGED` (once per version) | fix config / `agent-version --accept` |
+| Auth prompt | stderr prompt ("Authentication required", "Please visit the URL to log in", "Waiting for authentication") | killed within 5s → `AUTH_REQUIRED`, `agent_status: null`, notice (URL never copied); cap not consumed | owner signs in to Antigravity / `agy`, then re-dispatches |
+| Quota failure | `result.status` ≠ `SUCCESS`, an `error` field, or a non-zero exit with stderr | `CRASHED`, or result `MISSING` + warning `AGENT_ERROR` | Claude → user |
 | Unlisted action attempted | no `structured_output` + `denied_actions` (F2) | `ABORTED_PERMISSION` + the attempted command or path | `extra_allow` + rework, or Claude does it |
 | Action matches a deny rule | step error "deny rule" (F3) | warning `DENIED_BY_RULE`; the round continues | review |
 | Command step `DONE` but failed | exit code ≠ 0 or error text in the tool output (F10) | recorded as failed in `activity` | review |
@@ -1001,15 +1003,20 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `guards` | `[{guard, path, line, detail}]` | Deterministic diff guard findings (`guards.py`); secrets in `detail` are redacted to their first 4 characters |
 | `canary` | `{name, sha256, tail}` | Per-round canary environment variable metadata (`canary.py`); stores only SHA-256 digest and last 6 characters (never the value) |
 | `auto_accept` | `{enabled, accepted, accepted_by, message?, reasons[], blocked_by[]}` | Auto-accept evaluation and decision (`autoaccept.py`); `accepted_by` is `"autoaccept"` when merged automatically, else null |
+| `run_status` (`AUTH_REQUIRED`) | string | Added alongside `COMPLETED` / `CRASHED` / `TIMED_OUT` / `INTERRUPTED` / `ABORTED_PERMISSION` / `ROOM_ERROR`: agy printed a sign-in prompt on stderr and was killed within 5s (`agent_status` is `null`; the sign-in URL is never copied into `run.json`, `review.md`, or output; the round does not consume `policy.max_rounds` and does not require `feedback.md` on `rework` or plain `dispatch`) |
 | new warnings | | `FAN_OUT_USED`, `DENIED_TOOL_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS`, `ELIDED_CODE`, `INNER_LOOP_STUCK`, `TESTS_PASS_WITHOUT_CHANGE`, `TESTS_WEAKENED`, `PLACEHOLDER_CODE`, `NEW_DEPENDENCY`, `SECRET_IN_DIFF` (blocking), `CANARY_TOUCHED (where)` (blocking) |
 | `warnings` (`ELIDED_CODE`) | string | `ELIDED_CODE (file:line, …)` listing up to 10 entries when added lines contain placeholders instead of code |
-| new notices | | `LIKELY_STUCK (…)`, `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)`, `VERIFY_SLOWER (cmd, before -> after)`, `DIFF_BLOAT`, `ORPHAN_CODE`, `PHANTOM_IMPORT` |
+| new notices | | `LIKELY_STUCK (…)`, `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)`, `VERIFY_SLOWER (cmd, before -> after)`, `DIFF_BLOAT`, `ORPHAN_CODE`, `PHANTOM_IMPORT`, `AUTH_REQUIRED (open Antigravity or run \`agy\` and sign in)`, `AGENT_VERSION_CHANGED (v; tested t)` (emitted once per new installed version per room; `status` keeps showing it until `room.py --project <name> agent-version --accept`) |
+
+**`state.json`:** `notified_agent_version` (string | null; remembers the last `agy` version already notified via `AGENT_VERSION_CHANGED` in a round, cleared by `agent-version --accept`).
+
+**`room.py` commands / flags:** `check` reads `room.toml` `agent.tested_version` when `--project`/`--room` is given and the template value only when no project is given; `agent-version [--accept]` prints or writes the installed `agy` version into `room.toml` `agent.tested_version` (preserving comments and formatting).
 
 **`verify-manual-<k>.json`:** `failure_class`, `failure_classes`, commands as above, `rebased_from` (the reviewed head, when accept verified a rebased head), `red_check` (`{status, passed_commands, duration_s, reason}` when `verify.red_check` is true and verify passed), `warnings[]`, `notices[]`.
 
 **`task-state.json`:** `continuation` (pending continuation), `rebases[] {ts, from_base, to_base, old_head, new_head, backup}`, `owner_edits[] {commit, files, why}`, `rewinds[] {ts, from_round, to_round, from_sha, to_sha, backup_ref}`, `accepted_by` (`"autoaccept"` when accepted automatically), `auto_accept_reasons[]`.
 
-**`events.jsonl`** new events: `model_fallback {from, to, reason}`, `inner_loop_verify {k, status, failure_class}`, `inner_loop_fix {k, run_status, snapshot}`, `lesson_added {text}`, `round_likely_stuck {at, elapsed_s, median_s, threshold_s, samples}`, `rebased {from_base, to_base, old_head, new_head, backup}`, `rebase_refused {conflicts, backup}`, `rewound {to_round, from_round, to_sha, from_sha, backup_ref, next_round, reason}`, `owner_edit {commit, files, why}`, `mentioned_paths_added {paths, not_addable?}`; `rework_ready` may carry `continuation`; `manual_verify` may carry `rebased_from`, `red_check`; `verify_gate_skipped` may carry `after: "rebase"`; `task_accepted` may carry `accepted_by`, `reasons`.
+**`events.jsonl`** new events: `model_fallback {from, to, reason}`, `inner_loop_verify {k, status, failure_class}`, `inner_loop_fix {k, run_status, snapshot}`, `lesson_added {text}`, `round_likely_stuck {at, elapsed_s, median_s, threshold_s, samples}`, `rebased {from_base, to_base, old_head, new_head, backup}`, `rebase_refused {conflicts, backup}`, `rewound {to_round, from_round, to_sha, from_sha, backup_ref, next_round, reason}`, `owner_edit {commit, files, why}`, `mentioned_paths_added {paths, not_addable?}`, `agent_version_accepted {version, previous}`; `rework_ready` may carry `continuation`; `manual_verify` may carry `rebased_from`, `red_check`; `verify_gate_skipped` may carry `after: "rebase"`; `task_accepted` may carry `accepted_by`, `reasons`.
 
 **`show --json`:** `review` (the brief's text).
 

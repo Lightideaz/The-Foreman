@@ -13,7 +13,7 @@ OPEN = ("RUNNING", "AWAITING_REVIEW", "REWORK_READY")
 TRANSITIONS = {
     "DRAFT": {"RUNNING"},
     "RUNNING": {"AWAITING_REVIEW"},
-    "AWAITING_REVIEW": {"REWORK_READY", "ACCEPTED", "REJECTED"},
+    "AWAITING_REVIEW": {"RUNNING", "REWORK_READY", "ACCEPTED", "REJECTED"},
     "REWORK_READY": {"RUNNING", "REWORK_READY", "REJECTED"},
 }
 TASK_ID = re.compile(r"^T-\d{4,}$")
@@ -39,7 +39,7 @@ resolve_project_dir = resolve_room_dir
 
 
 def new_room_state() -> dict:
-    return {"schema": 1, "next_task_number": 1, "open_task": None, "running": None}
+    return {"schema": 1, "next_task_number": 1, "open_task": None, "running": None, "notified_agent_version": None}
 
 
 @dataclass

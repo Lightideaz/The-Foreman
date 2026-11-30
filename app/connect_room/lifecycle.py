@@ -50,6 +50,42 @@ def new_task(room: Room, title: str) -> tuple[str, Path]:
 CONTINUABLE = ("TIMED_OUT", "INTERRUPTED")
 
 
+def is_empty_round(run: dict | None) -> bool:
+    """True when a round should not consume the round cap or require rework feedback:
+    AUTH_REQUIRED, or no executor activity, no git changes, and no valid agent result."""
+    if not isinstance(run, dict):
+        return False
+    if run.get("run_status") == "AUTH_REQUIRED":
+        return True
+    if run.get("agent_status") is not None or run.get("result_status") == "VALID":
+        return False
+    act = run.get("activity")
+    if isinstance(act, dict) and any(act.get(k) for k in ("commands", "files_written", "refused", "aborted_on", "fan_out")):
+        return False
+    git = run.get("git")
+    if isinstance(git, dict):
+        if git.get("files"):
+            return False
+        if git.get("snapshot") not in (None, "NO_CHANGES"):
+            return False
+        hb, ha = git.get("head_before"), git.get("head_after_agent")
+        if hb and ha and hb != ha:
+            return False
+    return True
+
+
+def used_rounds(room: Room, task: dict) -> int:
+    """Count rounds that consumed the task's round cap (excludes AUTH_REQUIRED and empty rounds)."""
+    tid = task["id"]
+    total = int(task.get("rounds") or 0)
+    used = 0
+    for r_no in range(1, total + 1):
+        run = store.read_json(room.round_dir(tid, r_no) / "run.json", default=None)
+        if not is_empty_round(run):
+            used += 1
+    return used
+
+
 def continuation_feedback(run_status: str, of_round: int) -> str:
     return (f"Continue from where round {of_round} stopped ({run_status}). Your partial work is in the working "
             "tree. Finish the task, then run the verification commands and return the result.\n")
@@ -149,11 +185,12 @@ def rework(room: Room, tid: str, override_reason: str | None = None, cont: bool 
         meta, _ = room.task_meta(tid)
         max_rounds = meta.get("max_rounds", room.config["policy"]["max_rounds"])
         nxt = task["rounds"] + 1
-        if nxt > max_rounds:
+        used = used_rounds(room, task)
+        if used + 1 > max_rounds and task.get("round_cap_override", 0) < used + 1:
             if not override_reason:
-                raise Refused(f"{tid} has used {task['rounds']} of {max_rounds} rounds; "
+                raise Refused(f"{tid} has used {used} of {max_rounds} rounds; "
                               "escalate, take it over, or use --override-cap \"<reason>\"")
-            task["round_cap_override"] = nxt
+            task["round_cap_override"] = used + 1
             room.event("cap_override", tid, nxt, reason=override_reason)
         rdir = room.round_dir(tid, nxt)
         rdir.mkdir(parents=True, exist_ok=True)

@@ -962,5 +962,8 @@
   "act.inner_loop_verify": "{task} round {round} container verify",
   "act.inner_loop_fix": "{task} round {round} container fix",
   "act.rebased": "{task} rebased onto base branch",
-  "act.rebase_refused": "{task} rebase stopped (conflicts)"
+  "act.rebase_refused": "{task} rebase stopped (conflicts)",
+  "act.agent_version_accepted": "Accepted installed agy version",
+  "badge.auth_required": "Sign-in required",
+  "auth.required_msg": "Sign in to Antigravity, then dispatch again"
 }
