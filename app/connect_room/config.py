@@ -45,6 +45,7 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "mode": (str, "accept-edits"),
         "model": (str, ""),
         "fallback_model": (str, ""),
+        "ladder": (list, []),
         "effort": (str, ""),
         "sandbox": (bool, True),
         "settings_file": (str, "agy-settings.base.json"),
@@ -179,6 +180,9 @@ def _check_values(cfg: dict, where: str) -> None:
         val = cfg["agent"][key]
         if val and not _MODEL.match(val):
             raise ConfigError(f"{where}: agent.{key} {val!r} is not a model id (see `agy models`)")
+    for item in cfg["agent"]["ladder"]:
+        if not isinstance(item, str) or not _MODEL.match(item):
+            raise ConfigError(f"{where}: agent.ladder must list model ids (see `agy models`), got {item!r}")
     if cfg["verify"]["room_run"] not in ROOM_RUN_MODES:
         raise ConfigError(f"{where}: verify.room_run must be one of {', '.join(ROOM_RUN_MODES)}")
     for key in ("name", "repo", "base_branch", "branch_prefix"):

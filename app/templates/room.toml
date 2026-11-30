@@ -15,7 +15,8 @@ permission_model = "sandbox"          # sandbox: every agent command stays in th
 mode             = "accept-edits"     # the only accepted value
 model            = ""                 # empty = agy default
 fallback_model   = ""                 # fallback when the round's model runs out of quota (empty = room model only)
-effort           = ""                 # empty = agy default
+effort           = ""                 # empty = agy default; not sent for models named <family>-<level> or for the claude and gpt families
+ladder           = []                 # models from weaker to stronger; `rework` steps up after a failed round (empty = off; fill the list with `models`)
 sandbox          = true
 settings_file    = "agy-settings.base.json"
 timeout_minutes  = 45

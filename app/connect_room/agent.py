@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import gitops, proc, reqmap, tools
+from .config import EFFORTS
 from .errors import ConfigError
 
 STREAM_FORMAT = "stream-json"
@@ -30,6 +31,15 @@ REQUIRED_KEYS = ("status", "summary", "files_changed", "commands_run", "question
 
 _QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|\bquota\b|\b429\b|rate[ -]?limit|too many requests", re.I)
 _AUTH_RE = re.compile(r"Authentication required|Please visit the URL to log in|Waiting for authentication", re.I)
+_FLAG_ERR_RE = re.compile(r"(--[a-z][a-z-]*)\s+(?:is\s+|are\s+)?not\s+supported|conflicts?\s+with\s+(--[a-z][a-z-]*)|"
+                          r"unknown\s+(?:flag|option)\W+(--[a-z][a-z-]*)", re.I)
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+_ANSI_RE = re.compile(r"\[[0-9;]*[A-Za-z]")
+_MODEL_HEADER_WORDS = frozenset({"id", "model", "models", "name", "description", "status", "available",
+                                 "default", "provider"})
+# agy rejects --effort for these model families (seen in real use); other families still get it
+NO_EFFORT_FAMILIES = ("claude", "gpt")
+MODELS_TIMEOUT_S = 30
 _EXIT_RE = re.compile(r"Command exited with code (-?\d+)")
 _RE2_SPECIAL = set("\\.+*?()|[]{}^$")
 
@@ -319,6 +329,22 @@ def _fmt_minutes(minutes: float) -> str:
     return str(int(minutes)) if float(minutes).is_integer() else f"{minutes:g}"
 
 
+def model_level(model: str) -> str:
+    """The effort level a `<family>-<level>` model name carries (empty when the name has none)."""
+    level = (model or "").rsplit("-", 1)[-1].lower()
+    return level if "-" in (model or "") and level in EFFORTS else ""
+
+
+def argv_effort(model: str, effort: str) -> str:
+    """The value to send as --effort, or empty to send none. A model named `<family>-<level>` takes its effort
+    from its name, and agy rejects the flag for the claude and gpt families."""
+    if not effort or not model:
+        return effort or ""
+    if model_level(model) or model.split("-", 1)[0].lower() in NO_EFFORT_FAMILIES:
+        return ""
+    return effort
+
+
 def build_argv(agent_cfg: dict, prompt: str, schema_path: Path, settings_path: Path,
                timeout_minutes: float, conversation: str | None = None) -> list[str]:
     argv = [agent_cfg["command"], *agent_cfg["args_prefix"], "-p", prompt,
@@ -329,8 +355,9 @@ def build_argv(agent_cfg: dict, prompt: str, schema_path: Path, settings_path: P
         argv.append("--sandbox")
     if agent_cfg["model"]:
         argv += ["--model", agent_cfg["model"]]
-    if agent_cfg["effort"]:
-        argv += ["--effort", agent_cfg["effort"]]
+    effort = argv_effort(agent_cfg["model"], agent_cfg["effort"])
+    if effort:
+        argv += ["--effort", effort]
     if not agent_cfg.get("slash_commands"):
         argv.append("--disable-slash-commands")  # /teamwork, /swarm and skills expand in print mode (F18)
     if conversation:
@@ -353,6 +380,36 @@ def agent_version(agent_cfg: dict, timeout: float = 60) -> str:
         raise ConfigError(f"agent command failed to report its version: {exc}") from None
     text = r.stdout.decode("utf-8", "replace").strip()
     return text.splitlines()[0].strip() if text else ""
+
+
+def parse_models(text: str) -> list[str]:
+    """Model ids from `agy models` output: one id per line, extra columns, bullets and a header are tolerated."""
+    out: list[str] = []
+    for raw in _ANSI_RE.sub("", text or "").splitlines():
+        line = re.sub(r"^(?:[-*•]|\d+[.)])\s+", "", raw.strip()).strip()
+        if not line or line.endswith(":") or set(line) <= set("-=_*|+"):
+            continue
+        token = re.split(r"[\s,|]+", line, maxsplit=1)[0].strip("`'\"")
+        if token and token.lower() not in _MODEL_HEADER_WORDS and _MODEL_ID_RE.match(token) and token not in out:
+            out.append(token)
+    return out
+
+
+def list_models(agent_cfg: dict, timeout: float = MODELS_TIMEOUT_S) -> list[str]:
+    """Run `agy models` (stdin closed) and return the available model ids."""
+    try:
+        r = subprocess.run([agent_cfg["command"], *agent_cfg["args_prefix"], "models"],
+                           capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, **proc.no_window())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ConfigError(f"`agy models` failed: {exc}") from None
+    text = r.stdout.decode("utf-8", "replace")
+    if r.returncode != 0:
+        detail = (r.stderr.decode("utf-8", "replace").strip() or text.strip())[:200]
+        raise ConfigError(f"`agy models` exited with code {r.returncode}: {detail}")
+    models = parse_models(text)
+    if not models:
+        raise ConfigError("`agy models` listed no models")
+    return models
 
 
 # ---------------------------------------------------------------- stream parsing
@@ -470,6 +527,19 @@ def parse_stream(text: str, repo: Path) -> dict:
 def auth_required(stderr_text: str) -> bool:
     """Return True if agy stderr prints an interactive authentication prompt."""
     return bool(stderr_text and _AUTH_RE.search(stderr_text))
+
+
+def flag_error(stderr_text: str, parsed: dict, exit_code: int | None) -> str | None:
+    """The flag (like `--effort`) that agy rejected in a failed launch, else None."""
+    if exit_code in (0, None):
+        return None
+    envelope = (parsed or {}).get("result") or {}
+    texts = [stderr_text[-4000:], json.dumps(envelope.get("error"), ensure_ascii=False) if envelope.get("error") else ""]
+    for text in texts:
+        m = _FLAG_ERR_RE.search(text or "")
+        if m:
+            return next(g for g in m.groups() if g).lower()
+    return None
 
 
 def quota_exhausted(parsed: dict, stderr_text: str, exit_code: int | None) -> str | None:

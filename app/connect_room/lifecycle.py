@@ -56,7 +56,7 @@ def is_empty_round(run: dict | None) -> bool:
     AUTH_REQUIRED, or no executor activity, no git changes, and no valid agent result."""
     if not isinstance(run, dict):
         return False
-    if run.get("run_status") == "AUTH_REQUIRED":
+    if run.get("run_status") in ("AUTH_REQUIRED", "CONFIG_ERROR"):
         return True
     if run.get("agent_status") is not None or run.get("result_status") == "VALID":
         return False
@@ -209,7 +209,56 @@ def rework_feedback(room: Room, tid: str, n: int) -> str:
     return f"{template}\n\n{evidence}"
 
 
-def rework(room: Room, tid: str, override_reason: str | None = None, cont: bool = False) -> Path:
+def refresh_models(room: Room) -> list[str]:
+    """Run `agy models` and cache the list, with a timestamp, in the room state."""
+    models = agent.list_models(room.config["agent"])
+    with locked(room, "models"):
+        st = room.load_state()
+        st["models"] = {"list": models, "at": store.now_iso()}
+        room.save_state(st)
+    room.event("models_refreshed", count=len(models))
+    return models
+
+
+def cached_models(room: Room) -> list[str]:
+    cache = room.load_state().get("models")
+    items = cache.get("list") if isinstance(cache, dict) else None
+    return [m for m in items if isinstance(m, str)] if isinstance(items, list) else []
+
+
+def ladder_step(ladder: list[str], available: list[str], current: str) -> str | None:
+    """The first ladder model above `current` that `agy models` lists, or None at the top."""
+    above = ladder[ladder.index(current) + 1:] if current in ladder else ladder
+    return next((m for m in above if m in available), None)
+
+
+def _failure_reason(run: dict) -> str | None:
+    if run.get("run_status") == "TIMED_OUT":
+        return "TIMEOUT"
+    if run.get("agent_status") in ("FAILED", "BLOCKED"):
+        return run["agent_status"]
+    if (run.get("verify") or {}).get("status") == "FAILED":
+        return "VERIFY_FAILED"
+    return None
+
+
+def _ladder_for_rework(room: Room, task: dict, prev: dict, nxt: int) -> dict | None:
+    """The ladder step the next round takes after a failed round, or None (ladder off, round fine, no model above)."""
+    ladder = room.config["agent"]["ladder"]
+    reason = _failure_reason(prev)
+    if not ladder or reason is None:
+        return None
+    available = cached_models(room)
+    agent_part = prev.get("agent") or {}
+    current = agent_part.get("model") or agent_part.get("model_requested") or ""
+    target = ladder_step(ladder, available, current)
+    if target is None or target == current:
+        return None
+    return {"from": current or None, "to": target, "reason": reason, "round": nxt}
+
+
+def rework(room: Room, tid: str, override_reason: str | None = None, cont: bool = False,
+           same_model: bool = False) -> Path:
     with locked(room, f"rework {tid}"):
         task = room.load_task(tid)
         if task["status"] != "AWAITING_REVIEW":
@@ -246,6 +295,11 @@ def rework(room: Room, tid: str, override_reason: str | None = None, cont: bool 
         elif not feedback.exists():
             store.atomic_write_text(feedback, rework_feedback(room, tid, task["rounds"]))
         task["continuation"] = continuation
+        prev_run = store.read_json(room.round_dir(tid, task["rounds"]) / "run.json", default={}) or {}
+        step = None if same_model else _ladder_for_rework(room, task, prev_run, nxt)
+        task["ladder"] = step
+        if step:
+            room.event("model_ladder", tid, nxt, **{k: step[k] for k in ("from", "to", "reason")})
         note = (f"round {nxt} prepared" + (" (continues the same conversation)" if continuation else "")
                 + (f" (cap override: {override_reason})" if override_reason else ""))
         transition(task, "REWORK_READY", note)

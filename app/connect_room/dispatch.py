@@ -528,10 +528,15 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "
                       "Shorten the task or point to repo files instead of pasting them")
     model_source = "task" if meta.get("model") else ("room" if cfg["agent"]["model"] else "default")
+    ladder = task.get("ladder") if (task.get("ladder") or {}).get("round") == n else None
+    round_model = meta.get("model") or cfg["agent"]["model"]
+    if ladder:
+        round_model, model_source = ladder["to"], "ladder"
+        notices.append(f"MODEL_LADDER ({ladder['from'] or 'agy default'} -> {ladder['to']}: {ladder['reason']})")
     return {"task": task, "meta": meta, "n": n, "branch": branch, "base_branch": base_branch, "base_sha": base_sha,
             "continuation": continuation, "questions_allowed": questions_left > 0, "lessons": known_pitfalls, "requirement_ids": req_ids,
             "conversation": continuation["conversation_id"] if continuation else None,
-            "model": meta.get("model") or cfg["agent"]["model"], "model_source": model_source,
+            "model": round_model, "model_source": model_source, "ladder": ladder,
             "effort": meta.get("effort") or cfg["agent"]["effort"],
             "verify_cmds": verify_cmds, "settings": settings, "prompt": prompt, "rdir": rdir,
             "timeout_min": timeout_min, "task_size": task_size,
@@ -735,6 +740,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     prompt, attempts, fallback = c["prompt"], [], None
     attempt_streams, attempt_stderrs, attempt_results = [], [], []
     auth_req = False
+    flag_errors: list[dict | None] = []
     while True:
         minutes = c["timeout_min"] if not attempts else max(1.0, round((deadline - time.monotonic()) / 60, 1))
         argv = agent.build_argv({**acfg, "model": model, "effort": effort}, prompt, SCHEMA_PATH, settings_path,
@@ -751,7 +757,10 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         auth_req = bool(auth_out.get("detected")) or agent.auth_required(stderr_text)
         quota = None if auth_req else agent.quota_exhausted(parsed, stderr_text, exit_code)
         att_usage = render.normalize_usage((parsed.get("result") or {}).get("usage"))
-        attempts.append({"model": model or None, "effort": effort or None, "exit_code": exit_code,
+        flag = None if auth_req else agent.flag_error(stderr_text, parsed, exit_code)
+        flag_errors.append({"flag": flag, "model": model or None} if flag else None)
+        attempts.append({"model": model or None, "effort": agent.argv_effort(model, effort) or None,
+                         "exit_code": exit_code,
                          "timed_out": timed_out, "quota_exhausted": quota,
                          "conversation_id": parsed["conversation_id"], "files_written": parsed["files_written"],
                          "usage": att_usage})
@@ -785,6 +794,8 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         run_status = "INTERRUPTED"
     elif auth_req:
         run_status = "AUTH_REQUIRED"
+    elif flag_errors and flag_errors[-1]:
+        run_status = "CONFIG_ERROR"
     elif exit_code != 0:
         run_status = "CRASHED"
     elif parsed["aborted_on"]:
@@ -796,6 +807,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     notices = list(c["notices"])
     if run_status == "AUTH_REQUIRED":
         notices.append("AUTH_REQUIRED (open Antigravity or run `agy` and sign in)")
+    if run_status == "CONFIG_ERROR":
+        notices.append(f"CONFIG_ERROR (agy rejected {flag_errors[-1]['flag']} for model "
+                       f"{flag_errors[-1]['model'] or 'agy default'}; change the model or effort, then dispatch again)")
     if "--settings must be" in stderr_text:
         warnings.append("AGENT_SETTINGS_REJECTED")
     if quota:
@@ -817,7 +831,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         # workers' actions are missing from the stream (F20): only git shows what they changed
         (notices if acfg["fan_out"] else warnings).append("FAN_OUT_USED")
     data = res["data"] if res["status"] == "VALID" else None
-    agent_status = None if run_status == "AUTH_REQUIRED" else (data.get("status") if data else None)
+    agent_status = None if run_status in ("AUTH_REQUIRED", "CONFIG_ERROR") else (data.get("status") if data else None)
     if agent_status == "NEEDS_INPUT" and not c["questions_allowed"]:
         agent_status = "BLOCKED"  # the room does not allow (more) question rounds: treat it as a blocked round
         warnings.append("QUESTIONS_NOT_ALLOWED")
@@ -928,7 +942,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
             "command": acfg["command"], "version": c["version"],
             "version_matches_tested": not acfg["tested_version"] or c["version"] == acfg["tested_version"],
             "mode": acfg["mode"], "sandbox": acfg["sandbox"], "permission_model": acfg["permission_model"],
-            "model": model or None, "effort": effort or None,
+            "model": model or None, "effort": agent.argv_effort(model, effort) or None,
             "model_requested": c["model"] or None, "model_source": c["model_source"],
             "model_fallback": fallback, "attempts": attempts,
             "exit_code": exit_code, "conversation_id": envelope.get("conversation_id") or parsed["conversation_id"],
@@ -945,7 +959,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         "guards": guard_findings, "verify": verify_part,
         "canary": canary_meta,
         "claim_mismatches": mismatches, "warnings": warnings, "notices": notices,
-        "continuation": c["continuation"], "inner_loop": inner, "lessons_count": len(c["lessons"]),
+        "continuation": c["continuation"], "ladder": ({k: c["ladder"][k] for k in ("from", "to", "reason")} if c.get("ladder") else None), "inner_loop": inner, "lessons_count": len(c["lessons"]),
         "lessons": {"candidates": candidates},
         "requirement_map": req_map, "tools": tools_part,
         "stuck_watch": {k: watch[k] for k in ("median_s", "samples", "threshold_s", "flagged_at_s")},

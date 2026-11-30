@@ -127,6 +127,24 @@ def _read_json_dict(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _cached_models(rooms_dir: Path | None) -> dict | None:
+    """The newest model list that `room.py models` cached in a project's state, if any."""
+    best: dict | None = None
+    try:
+        dirs = sorted(rooms_dir.iterdir()) if rooms_dir and rooms_dir.is_dir() else []
+    except OSError:
+        return None
+    for d in dirs:
+        cache = (_read_json_dict(d / "state.json") or {}).get("models")
+        if not isinstance(cache, dict) or not isinstance(cache.get("list"), list):
+            continue
+        items = [m for m in cache["list"] if isinstance(m, str) and m]
+        at = cache.get("at") if isinstance(cache.get("at"), str) else ""
+        if items and (best is None or at > best["at"]):
+            best = {"list": items, "at": at}
+    return best
+
+
 def _task_accepted_by(room_dir: Path, tid: str) -> str | None:
     if not isinstance(tid, str) or not tid:
         return None
@@ -906,6 +924,10 @@ class Handler(BaseHTTPRequestHandler):
         return {"status": settings_store.update_status(self._settings_home()), "current": __version__}
 
     def api_models(self, query: dict, body: dict) -> dict:
+        if (query.get("refresh") or [""])[0] != "1":
+            cached = _cached_models(self.server.commands.rooms_dir)
+            if cached:
+                return {"ok": True, "models": cached["list"], "error": "", "cached_at": cached["at"]}
         return agy_models(timeout=30)
 
     def _project_dir_checked(self, name: object) -> Path:

@@ -226,7 +226,8 @@ tested_version   = "1.5.12"
 permission_model = "sandbox" # sandbox (default) | allowlist — see §11
 mode             = "accept-edits"   # the only accepted value (F7)
 model            = ""        # empty = agy default
-effort           = ""        # empty = agy default
+effort           = ""        # empty = agy default; not sent for a model named <family>-<level> (the level comes from the name) or for the claude and gpt families
+ladder           = []        # models from weaker to stronger; `rework` steps up after a failed round (empty = off)
 sandbox          = true      # works on this host (F9)
 settings_file    = "agy-settings.base.json"   # {REPO} → absolute repo path, forward slashes (F9)
 timeout_minutes  = 45
@@ -549,11 +550,12 @@ This produces one commit per task. Each project's commit-message convention for 
 2. Refuses on a dirty tree unless `--stash-leftovers` is given, which runs `git stash push -u -m "foreman T-0007 leftovers"`. Stashing is reversible.
 3. Runs `git checkout <base>` and marks the task `REJECTED`. The branch is kept.
 
-**`rework T [--override-cap "<reason>"] [--continue]`**
+**`rework T [--override-cap "<reason>"] [--continue] [--same-model]`**
 1. Requires `AWAITING_REVIEW`.
 2. Requires rounds < `max_rounds`, unless the override is given (its reason is logged).
 3. Creates `rounds/<n+1>/feedback.md` from a template and marks the task `REWORK_READY`.
 4. Claude writes the feedback, then runs `dispatch T`.
+5. With `agent.ladder` set and a cached `models` list, a round that ended with failed verify, `TIMED_OUT`, `FAILED` or `BLOCKED` makes the next round use the next ladder model above the failed round's model that `agy models` lists (absent ones are skipped; none above = no change). `--same-model` keeps the model. The step is printed by `rework`, shown as notice `MODEL_LADDER` and recorded in `run.json` `ladder`. `room.py models` runs `agy models` (30 s timeout) and caches `{list, at}` in `state.json`; the UI model picker uses that list when present.
 
 **`rework T --continue`** (for a round that stopped before it finished)
 1. Requires the last round's `run_status` to be `TIMED_OUT` or `INTERRUPTED` (a recovered round counts) and a recorded executor `conversation_id` (from the result, or the stream's `init` event).
@@ -985,6 +987,7 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `agent.model` | string \| null | The model that actually ran the final attempt (null = agy default). Before 1.4: the room model |
 | `agent.effort` | string \| null | Effort of the final attempt |
 | `agent.model_requested`, `agent.model_source` | string \| null, `task`\|`room`\|`default` | What the task or room asked for |
+| `ladder` | `{from, to, reason}` \| null | Set when the round ran on a ladder step: the failed round's model (null = agy default), the stronger model, and why (`VERIFY_FAILED`, `TIMEOUT`, `FAILED`, `BLOCKED`). `agent.model_source` is then `ladder` |
 | `agent.model_fallback` | `{from, to, reason}` \| null | Set when the task model ran out of quota and the room model took over |
 | `agent.attempts[]` | `{model, effort, exit_code, timed_out, quota_exhausted, conversation_id, files_written, usage}` | One per agy launch of the main round; `usage` holds the five normalized counters (`input_tokens`, `output_tokens`, `thinking_tokens`, `cache_read_tokens`, `total_tokens`, missing -> `null`) or `null` when absent |
 | `agent.usage` | `{input_tokens, output_tokens, thinking_tokens, cache_read_tokens, total_tokens}` \| null | Summed usage across `agent.attempts[]` (main round launches only) |
@@ -1013,10 +1016,11 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `auto_accept` | `{enabled, accepted, accepted_by, message?, reasons[], blocked_by[]}` | Auto-accept evaluation and decision (`autoaccept.py`); `accepted_by` is `"autoaccept"` when merged automatically, else null |
 | `verify.acceptance` | `{status, commands[], failure_class?, failure_classes?}` | Present when the task has `acceptance` commands: `status` is `PASSED`, `FAILED`, `AWAITING_ROOM_RUN` or `NOT_RUN`; `commands[]` have the same fields as `verify.commands[]` (logs `acceptance-<i>.log`, or `verify-manual-<k>-acceptance-<i>.log` for a manual verify). A `FAILED` acceptance makes `verify.status` FAILED. The same block appears in `verify-manual-<k>.json` |
 | warning `LOCKED_FILE_CHANGED (path)` | string | Blocking. A path in the task's `locked` list differs from its state at the base commit (edit, delete, rename away, mode change). `accept` and `verify` refuse while it stands |
+| `run_status` (`CONFIG_ERROR`) | string | agy rejected a flag for the chosen model (for example `--effort is not supported`, `conflicts with --effort`); `agent_status` is `null`, the notice `CONFIG_ERROR (agy rejected <flag> for model <model>; ...)` names the flag and the model, and the round does not consume `policy.max_rounds` (like `AUTH_REQUIRED`) |
 | `run_status` (`AUTH_REQUIRED`) | string | Added alongside `COMPLETED` / `CRASHED` / `TIMED_OUT` / `INTERRUPTED` / `ABORTED_PERMISSION` / `ROOM_ERROR`: agy printed a sign-in prompt on stderr and was killed within 5s (`agent_status` is `null`; the sign-in URL is never copied into `run.json`, `review.md`, or output; the round does not consume `policy.max_rounds` and does not require `feedback.md` on `rework` or plain `dispatch`) |
 | new warnings | | `FAN_OUT_USED`, `DENIED_TOOL_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS`, `ELIDED_CODE`, `INNER_LOOP_STUCK`, `TESTS_PASS_WITHOUT_CHANGE`, `TESTS_WEAKENED`, `PLACEHOLDER_CODE`, `NEW_DEPENDENCY`, `SECRET_IN_DIFF` (blocking), `SECRET_IN_TEST_FIXTURE` (non-blocking), `DIRTY_AFTER_ROUND (files)`, `CONTEXT_FILE_CHANGED (path)`, `CANARY_TOUCHED (where)` (blocking) |
 | `warnings` (`ELIDED_CODE`) | string | `ELIDED_CODE (file:line, …)` listing up to 10 entries when added lines contain placeholders instead of code |
-| new notices | | `LIKELY_STUCK (…)`, `TASK_LOOKS_BIG (<reasons> — split it)`, `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)`, `VERIFY_SLOWER (cmd, before -> after)`, `DIFF_BLOAT`, `ORPHAN_CODE`, `PHANTOM_IMPORT`, `AUTH_REQUIRED (open Antigravity or run \`agy\` and sign in)`, `AGENT_VERSION_CHANGED (v; tested t)` (emitted once per new installed version per room; `status` keeps showing it until `room.py --project <name> agent-version --accept`) |
+| new notices | | `MODEL_LADDER (a -> b: reason)`, `LIKELY_STUCK (…)`, `TASK_LOOKS_BIG (<reasons> — split it)`, `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)`, `VERIFY_SLOWER (cmd, before -> after)`, `DIFF_BLOAT`, `ORPHAN_CODE`, `PHANTOM_IMPORT`, `AUTH_REQUIRED (open Antigravity or run \`agy\` and sign in)`, `AGENT_VERSION_CHANGED (v; tested t)` (emitted once per new installed version per room; `status` keeps showing it until `room.py --project <name> agent-version --accept`) |
 
 **`room.toml`:** `agent.self_verify_minutes` (int, default `10`, must be `>= 0`; `0` tells the executor not to run verify commands itself and report them as `not_run`; `> 0` tells it to run each verify command at most once and stop waiting after N minutes because the room re-runs verify on the host); `agent.context_files` (list of repo-relative paths without `..`, default `["AGENTS.md", "GEMINI.md"]`; read from the task's base commit `base_sha` rather than the working tree); `agent.max_question_rounds` (int, default `3`, must be `>= 0`; how many rounds per task may end with the executor asking questions (`NEEDS_INPUT`); `0` removes the question rule from the preamble and a `NEEDS_INPUT` result is then treated as `BLOCKED` with the warning `QUESTIONS_NOT_ALLOWED`; the same happens to a question beyond the limit).
 

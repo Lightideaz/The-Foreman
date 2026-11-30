@@ -73,6 +73,9 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--override-cap", metavar="REASON")
     s.add_argument("--continue", dest="cont", action="store_true",
                    help="resume the executor conversation of a TIMED_OUT or INTERRUPTED round")
+    s.add_argument("--same-model", action="store_true",
+                   help="keep the failed round's model instead of stepping up the agent.ladder")
+    s = sub.add_parser("models", help="list the models agy offers and cache the list in the project state")
     s = sub.add_parser("answer", help="answer the executor's questions (round ended NEEDS_INPUT) and prepare the next round")
     s.add_argument("task")
     s.add_argument("text", nargs="?", default=None, help="the answer; or use --file")
@@ -775,11 +778,19 @@ def _new(room: Room, args: argparse.Namespace) -> list[str]:
 
 
 def _rework(room: Room, args: argparse.Namespace) -> list[str]:
-    path = lifecycle.rework(room, args.task, args.override_cap, args.cont)
+    path = lifecycle.rework(room, args.task, args.override_cap, args.cont, args.same_model)
+    step = room.load_task(args.task).get("ladder")
+    ladder_line = ([f"model ladder: {step['from'] or 'agy default'} -> {step['to']} ({step['reason']})"]
+                   if step else [])
     if args.cont:
         return [f"{args.task} will continue the same executor conversation. {path} holds a default note "
-                f"(add to it if needed), then run: dispatch {args.task}"]
-    return [f"{args.task} is ready for rework: write {path}, then run: dispatch {args.task}"]
+                f"(add to it if needed), then run: dispatch {args.task}", *ladder_line]
+    return [f"{args.task} is ready for rework: write {path}, then run: dispatch {args.task}", *ladder_line]
+
+
+def _models(room: Room, args: argparse.Namespace) -> list[str]:
+    models = lifecycle.refresh_models(room)
+    return [f"{len(models)} models available (cached in the project state):", *[f"  {m}" for m in models]]
 
 
 def _answer(room: Room, args: argparse.Namespace) -> list[str]:
@@ -886,6 +897,7 @@ COMMANDS = {
     "dispatch": lambda room, a: dispatch.dispatch(room, a.task, a.allow_mentioned, a.ignore_mentioned),
     "verify": lambda room, a: lifecycle.manual_verify(room, a.task, a.owner_edit),
     "rework": _rework,
+    "models": _models,
     "answer": _answer,
     "rewind": lambda room, a: rewind.rewind(room, a.task, a.round, a.override_cap),
     "accept": lambda room, a: lifecycle.accept(room, a.task, a.message, a.skip_verify_gate),

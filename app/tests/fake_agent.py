@@ -107,6 +107,9 @@ def main(argv):
     if "--version" in argv:
         print(os.environ.get("FAKE_AGENT_VERSION", "1.5.9"))
         return 0
+    if argv and argv[0] == "models":
+        print((os.environ.get("FAKE_AGENT_MODELS") or "gemini-4-hydrogen-low,gemini-4-hydrogen-high").replace(",", chr(10)))
+        return 0
     prompt = argv[argv.index("-p") + 1]
     settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text(encoding="utf-8")) if "--settings" in argv else {}
     state_dir = os.environ.get("FAKE_AGENT_STATE_DIR")
@@ -147,6 +150,13 @@ def main(argv):
         return 1
 
     model = argv[argv.index("--model") + 1] if "--model" in argv else ""
+    if scenario == "effort_rejected" and "--effort" in argv:
+        sys.stderr.write(f"error: --effort is not supported for model {model or 'default'}" + chr(10))
+        return 2
+    if scenario == "fail_low_model" and model.endswith("-low"):
+        em.init()
+        em.result(answer(status="FAILED", summary="too hard for the small model"))
+        return 0
     if scenario == "quota_small_model" and model == "small-model":
         em.init()
         em.write("src/greet.js", "// half done by the small model\n")
@@ -164,7 +174,7 @@ def main(argv):
 
     em.init()
     skip_verify = "do not run verify commands yourself" in prompt
-    if scenario in ("done_ok", "done_tests_fail", "quota_small_model"):
+    if scenario in ("done_ok", "done_tests_fail", "quota_small_model", "fail_low_model"):
         em.write("src/greet.js", "// farewell added\n")
         cmd_results = [{"command": c, "outcome": "not_run"} for c in cmds] if skip_verify else run_verify(em, cmds)
         em.result(answer(files=[{"path": "src/greet.js", "change": "added a line"}], commands=cmd_results))

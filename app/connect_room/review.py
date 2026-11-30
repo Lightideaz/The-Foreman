@@ -49,6 +49,8 @@ WARNING_TEXT = {
     "LOCKED_FILE_CHANGED": "the executor changed, deleted or renamed a locked manager test; accept and verify refuse until it is restored",
     "CANARY_TOUCHED": "the executor touched or leaked the round's canary environment variable",
     "AUTH_REQUIRED": "agy needs you to sign in; open Antigravity or run `agy` and sign in",
+    "CONFIG_ERROR": "agy rejected a flag for the chosen model (for example --effort); the round did not count against the cap, so change the model or effort and dispatch again",
+    "MODEL_LADDER": "the round runs on a stronger model than the failed one, as the room's model ladder says",
     "TASK_LOOKS_BIG": "the task looks large for one round based on its size or similar past rounds, so consider splitting it",
     "MERGED_MANUALLY": "the task's work reached the base branch outside accept and was marked merged by hand",
     "NEEDS_INPUT": "the executor stopped to ask questions; answer them with `answer`",
