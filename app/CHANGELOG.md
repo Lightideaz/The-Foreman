@@ -2,6 +2,15 @@
 
 The highlights of each release. The About page in the local UI shows this file.
 
+## 1.5.3 — 2026-11-30
+
+- The UI opens in its own app window (Microsoft Edge app mode), with a setting to use the normal browser instead.
+- `check` shows Docker as optional unless the project uses the container loop.
+- README: "Start with your own agent", step by step with an instruction block for your manager agent, and an Antivirus section.
+- Token usage per round in the result line, review, PR receipt, reports and timeline.
+- `room.py mark-merged` and the MERGED_MANUALLY status for work merged outside accept.
+- Fewer false alarms: fixture secrets in tests, `...` inside strings; leftover files after a round are stashed and flagged; context files are read from the task's base.
+
 ## 1.5.2 — 2026-11-30
 
 - A round that hits an Antigravity sign-in prompt stops within seconds as AUTH_REQUIRED, keeps no sign-in link, and does not count against the round cap.
