@@ -12,7 +12,7 @@ from typing import Any
 from connect_room import config, reqmap
 from connect_room.errors import ConfigError
 
-DEFAULT_SMALL_MODEL = "gemini-3.8-flash-high"
+DEFAULT_SMALL_MODEL = "gemini-4-hydrogen-low"
 DEFAULT_LARGE_MODEL = "gemini-4-hydrogen-high"
 SMALL_MAX_PATHS = 3
 SMALL_MAX_REQUIREMENTS = 3

@@ -56,11 +56,11 @@ class ModelSuggestTests(unittest.TestCase):
             reqs=["R1. One (see R1).", "R2. Two.", "R3. Three."],
         )
         res_small = model_suggest.suggest(small_md, None)
-        self.assertEqual(res_small["model"], "gemini-3.8-flash-high")
+        self.assertEqual(res_small["model"], "gemini-4-hydrogen-low")
         self.assertIn("small", res_small["reason"].lower())
 
         empty_md = _make_task_md(allowed_paths=[], reqs=[])
-        self.assertEqual(model_suggest.suggest(empty_md, {})["model"], "gemini-3.8-flash-high")
+        self.assertEqual(model_suggest.suggest(empty_md, {})["model"], "gemini-4-hydrogen-low")
 
         many_paths_md = _make_task_md(
             allowed_paths=["a.py", "b.py", "c.py", "d.py"],
@@ -83,7 +83,7 @@ class ModelSuggestTests(unittest.TestCase):
         self.assertEqual(model_suggest.suggest(many_reqs_md, custom_settings)["model"], "custom-pro")
 
         blank_settings = {"models": {"small": "  ", "large": ""}}
-        self.assertEqual(model_suggest.suggest(small_md, blank_settings)["model"], "gemini-3.8-flash-high")
+        self.assertEqual(model_suggest.suggest(small_md, blank_settings)["model"], "gemini-4-hydrogen-low")
         self.assertEqual(model_suggest.suggest(many_paths_md, blank_settings)["model"], "gemini-4-hydrogen-high")
 
         explicit_md = _make_task_md(
@@ -107,7 +107,7 @@ class ModelSuggestTests(unittest.TestCase):
                 eol="\r\n",
             )
             p1.write_bytes(orig1.encode("utf-8"))
-            changed1 = model_suggest.set_task_model(p1, "gemini-3.8-flash-high")
+            changed1 = model_suggest.set_task_model(p1, "gemini-4-hydrogen-low")
             self.assertTrue(changed1)
             new1 = p1.read_bytes().decode("utf-8")
             self.assertIn("\r\n", new1)
@@ -117,10 +117,10 @@ class ModelSuggestTests(unittest.TestCase):
                 if ln.startswith(("+ ", "- "))
             ]
             self.assertEqual(len(diff1), 2)
-            self.assertEqual(config.parse_task(new1)[0]["model"], "gemini-3.8-flash-high")
+            self.assertEqual(config.parse_task(new1)[0]["model"], "gemini-4-hydrogen-low")
 
             # No-op when model already matches
-            self.assertFalse(model_suggest.set_task_model(p1, "gemini-3.8-flash-high"))
+            self.assertFalse(model_suggest.set_task_model(p1, "gemini-4-hydrogen-low"))
 
             # 2. Uncomment template `# model = ...` line in place (only one line touched)
             p2 = root / "task2.md"
@@ -144,14 +144,14 @@ class ModelSuggestTests(unittest.TestCase):
             p3 = root / "task3.md"
             orig3 = _make_task_md(allowed_paths=["a.py"], model_line="")
             p3.write_text(orig3, encoding="utf-8")
-            self.assertTrue(model_suggest.set_task_model(p3, "gemini-3.8-flash-high"))
+            self.assertTrue(model_suggest.set_task_model(p3, "gemini-4-hydrogen-low"))
             new3 = p3.read_text(encoding="utf-8")
             diff3 = [
                 ln for ln in difflib.ndiff(orig3.splitlines(), new3.splitlines())
                 if ln.startswith(("+ ", "- "))
             ]
-            self.assertEqual(diff3, ['+ model = "gemini-3.8-flash-high"'])
-            self.assertEqual(config.parse_task(new3)[0]["model"], "gemini-3.8-flash-high")
+            self.assertEqual(diff3, ['+ model = "gemini-4-hydrogen-low"'])
+            self.assertEqual(config.parse_task(new3)[0]["model"], "gemini-4-hydrogen-low")
 
     def test_settings_store_models_persistence_and_validation(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -262,7 +262,7 @@ class DispatchApiTests(unittest.TestCase):
         r, body = self.request("GET", "/api/suggest?project=demo&task=T-0001")
         self.assertEqual(r.status, 200, body)
         d = json.loads(body)
-        self.assertEqual((d["project"], d["task"], d["model"]), ("demo", "T-0001", "gemini-3.8-flash-high"))
+        self.assertEqual((d["project"], d["task"], d["model"]), ("demo", "T-0001", "gemini-4-hydrogen-low"))
         self.assertTrue(d["reason"])
 
         r_put, body_put = self.request(
@@ -295,21 +295,21 @@ class DispatchApiTests(unittest.TestCase):
             r, body = self.request(
                 "POST",
                 "/api/dispatch",
-                body={"project": "demo", "task": "T-0001", "model": "gemini-3.8-flash-high"},
+                body={"project": "demo", "task": "T-0001", "model": "gemini-4-hydrogen-low"},
             )
 
         self.assertEqual(r.status, 200, body)
         data = json.loads(body)
         self.assertTrue(data["ok"])
         self.assertEqual((data["project"], data["task"], data["model"], data["pid"]),
-                         ("demo", "T-0001", "gemini-3.8-flash-high", 43210))
+                         ("demo", "T-0001", "gemini-4-hydrogen-low", 43210))
         self.assertTrue(data["log"].endswith("ui-dispatch.log"))
         self.assertTrue((tdir / "ui-dispatch.log").is_file())
 
         after_lines = task_md.read_text(encoding="utf-8").splitlines()
         diff = [ln for ln in difflib.ndiff(before_lines, after_lines) if ln.startswith(("+ ", "- "))]
         self.assertEqual(len(diff), 2)
-        self.assertEqual(config.parse_task(task_md.read_text(encoding="utf-8"))[0]["model"], "gemini-3.8-flash-high")
+        self.assertEqual(config.parse_task(task_md.read_text(encoding="utf-8"))[0]["model"], "gemini-4-hydrogen-low")
 
         mpopen.assert_called_once()
         argv = mpopen.call_args[0][0]

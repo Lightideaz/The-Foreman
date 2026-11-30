@@ -26,7 +26,7 @@ class TaskWizardRenderTests(unittest.TestCase):
             "verify": ["python -m unittest discover -s tests -q"],
             "acceptance_criteria": ["Limit and offset work on edge pages.", "Unit tests pass."],
             "timeout_minutes": 30,
-            "model": "gemini-3.8-flash-high",
+            "model": "gemini-4-hydrogen-low",
             "effort": "high",
             "max_rounds": 4,
             "extra_allow": [],
@@ -42,7 +42,7 @@ class TaskWizardRenderTests(unittest.TestCase):
         self.assertEqual(meta["allowed_paths"], ["app/api.py", "app/tests/test_api.py"])
         self.assertEqual(meta["verify"], ["python -m unittest discover -s tests -q"])
         self.assertEqual(meta["timeout_minutes"], 30)
-        self.assertEqual(meta["model"], "gemini-3.8-flash-high")
+        self.assertEqual(meta["model"], "gemini-4-hydrogen-low")
         self.assertEqual(meta["effort"], "high")
         self.assertEqual(meta["max_rounds"], 4)
         self.assertEqual(meta["extra_allow"], [])
@@ -271,7 +271,7 @@ class TaskWizardApiTests(unittest.TestCase):
         r, body = self.request("POST", "/api/task/preview", body=small_body)
         self.assertEqual(r.status, 200, body)
         d_small = json.loads(body)
-        self.assertEqual(d_small["suggestion"]["model"], "gemini-3.8-flash-high")
+        self.assertEqual(d_small["suggestion"]["model"], "gemini-4-hydrogen-low")
         self.assertIn("Small task", d_small["suggestion"]["reason"])
         self.assertIn("R1. Export hello", d_small["markdown"])
 
@@ -302,7 +302,7 @@ class TaskWizardApiTests(unittest.TestCase):
             "allowed_paths": ["src/greet.js", "src/with spaces.py"],
             "requirements": ["Parse valid widgets.", "Reject empty widget input."],
             "verify": ["python -m unittest discover -s tests -q"],
-            "model": "gemini-3.8-flash-high",
+            "model": "gemini-4-hydrogen-low",
         }
 
         r, raw = self.request("POST", "/api/task", body=payload, token_header=False)
@@ -333,7 +333,7 @@ class TaskWizardApiTests(unittest.TestCase):
         self.assertEqual(meta["title"], payload["title"])
         self.assertEqual(meta["allowed_paths"], payload["allowed_paths"])
         self.assertEqual(meta["verify"], payload["verify"])
-        self.assertEqual(meta["model"], "gemini-3.8-flash-high")
+        self.assertEqual(meta["model"], "gemini-4-hydrogen-low")
         self.assertEqual(meta["timeout_minutes"], 25)
         self.assertEqual(reqmap.requirement_ids(md_body), ["R1", "R2"])
 

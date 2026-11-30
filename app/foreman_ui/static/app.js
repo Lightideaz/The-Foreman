@@ -4157,7 +4157,7 @@ function formatCheckTime(iso) {
   return rel ? `${formatted} (${rel})` : formatted;
 }
 
-const DEFAULT_SMALL_MODEL = "gemini-3.8-flash-high";
+const DEFAULT_SMALL_MODEL = "gemini-4-hydrogen-low";
 const DEFAULT_LARGE_MODEL = "gemini-4-hydrogen-high";
 
 function markSettingsDirty() {
