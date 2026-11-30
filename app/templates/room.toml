@@ -23,6 +23,7 @@ max_prompt_chars = 24000
 env_scrub        = ["*TOKEN*", "*SECRET*", "*PASSWORD*", "*API_KEY*", "*ACCESS_KEY*", "GITHUB_*", "GH_*",
                     "ANTHROPIC_*", "OPENAI_*", "AWS_*", "AZURE_*", "NPM_TOKEN"]
 env_passthrough  = []
+self_verify_minutes = 10              # 0 = do not run verify yourself; >0 = stop waiting after N minutes per verify command
 slash_commands   = false              # true lets /commands and skills in task text expand (DESIGN F18)
 fan_out          = false              # true accepts subagents/workflows; their actions are not in the
                                       # stream (F20), so using them is a warning unless this is true

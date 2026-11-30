@@ -163,9 +163,11 @@ def main(argv):
         em.conversation = "fake-conv-review-0001"
 
     em.init()
+    skip_verify = "do not run verify commands yourself" in prompt
     if scenario in ("done_ok", "done_tests_fail", "quota_small_model"):
         em.write("src/greet.js", "// farewell added\n")
-        em.result(answer(files=[{"path": "src/greet.js", "change": "added a line"}], commands=run_verify(em, cmds)))
+        cmd_results = [{"command": c, "outcome": "not_run"} for c in cmds] if skip_verify else run_verify(em, cmds)
+        em.result(answer(files=[{"path": "src/greet.js", "change": "added a line"}], commands=cmd_results))
     elif scenario == "self_review":
         if is_review:
             deny = (settings.get("permissions") or {}).get("deny") or []

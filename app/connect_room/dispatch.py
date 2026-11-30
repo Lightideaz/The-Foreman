@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import statistics
 import subprocess
 import sys
 import time
@@ -277,6 +278,108 @@ def add_allowed_paths(task_path: Path, new_paths: list[str]) -> list[str]:
     return updated
 
 
+_SIZE_MIN_SAMPLES = 5
+_SIZE_MAX_SAMPLES = 50
+_SIZE_TIMEOUT_RATIO = 0.70
+
+
+def _task_size_score(n_reqs: int, n_paths: int, body_len: int, n_verify: int) -> int:
+    """A rough scalar capturing task size, for comparing with historical rounds."""
+    return n_reqs * 100 + n_paths * 20 + body_len + n_verify * 30
+
+
+def _score_from_task_md(room, tid: str) -> int | None:
+    """Compute a historical task's size score from its task.md when run.json lacks task_size."""
+    if not (room.task_dir(tid) / "task.md").is_file():
+        return None
+    try:
+        meta, body = room.task_meta(tid)
+    except (ConfigError, OSError, ValueError):
+        return None
+    req_ids = reqmap.requirement_ids(body)
+    allowed_paths = meta.get("allowed_paths") or []
+    verify_cmds = config.verify_commands(room.config, meta)
+    return _task_size_score(len(req_ids), len(allowed_paths), len(body), len(verify_cmds))
+
+
+def _similar_durations(room, current_score: int, exclude_tid: str | None = None) -> list[float]:
+    """Collect durations of accepted rounds whose size score was within 50 % of *current_score*."""
+    low = current_score * 0.5
+    high = current_score * 1.5 if current_score > 0 else 1
+    durations: list[float] = []
+    for tid in reversed(room.task_ids()):
+        if exclude_tid and tid == exclude_tid:
+            continue
+        task_state = store.read_json(room.task_dir(tid) / "task-state.json", default={}) or {}
+        rounds_no = task_state.get("rounds")
+        if (task_state.get("status") != "ACCEPTED"
+                or not isinstance(rounds_no, int) or isinstance(rounds_no, bool) or rounds_no <= 0):
+            continue
+        run = store.read_json(room.round_dir(tid, rounds_no) / "run.json", default={}) or {}
+        dur = run.get("duration_s")
+        if run.get("run_status") != "COMPLETED" or not isinstance(dur, (int, float)) or isinstance(dur, bool) or dur < 0:
+            continue
+        ts = run.get("task_size")
+        score = ts.get("score") if isinstance(ts, dict) else None
+        if not isinstance(score, (int, float)) or isinstance(score, bool):
+            score = _score_from_task_md(room, tid)
+        if score is None:
+            continue
+        if low <= score <= high:
+            durations.append(float(dur))
+        if len(durations) >= _SIZE_MAX_SAMPLES:
+            break
+    return durations
+
+
+def estimate_task_size(room, req_ids: list[str] | None, allowed_paths: list[str] | None, body: str | None,
+                       verify_cmds: list[str] | None, timeout_min: float,
+                       exclude_tid: str | None = None) -> dict:
+    """Return a size estimation dict (always); notice is TASK_LOOKS_BIG (...) when the task looks big."""
+    req_ids = req_ids or []
+    allowed_paths = allowed_paths or []
+    verify_cmds = verify_cmds or []
+    body = body or ""
+    n_reqs = len(req_ids)
+    n_paths = len(allowed_paths)
+    n_verify = len(verify_cmds)
+    body_len = len(body)
+    score = _task_size_score(n_reqs, n_paths, body_len, n_verify)
+    reasons: list[str] = []
+    if n_reqs > 6:
+        reasons.append(f"{n_reqs} requirements (limit 6)")
+    if n_paths > 15:
+        reasons.append(f"{n_paths} allowed_paths (limit 15)")
+
+    # History-based estimate
+    median_s = None
+    samples = 0
+    durations = _similar_durations(room, score, exclude_tid=exclude_tid)
+    if len(durations) >= _SIZE_MIN_SAMPLES:
+        median_s = statistics.median(durations)
+        samples = len(durations)
+        if timeout_min and timeout_min > 0:
+            timeout_s = timeout_min * 60
+            if median_s > timeout_s * _SIZE_TIMEOUT_RATIO:
+                reasons.append(f"history median {median_s:.0f}s exceeds {_SIZE_TIMEOUT_RATIO:.0%} of timeout {timeout_s:.0f}s")
+
+    notice = None
+    advice = "split it"
+    if reasons:
+        notice = f"TASK_LOOKS_BIG ({'; '.join(reasons)} — {advice})"
+
+    return {
+        "score": score,
+        "n_requirements": n_reqs,
+        "n_allowed_paths": n_paths,
+        "body_length": body_len,
+        "n_verify_commands": n_verify,
+        "history_median_s": round(median_s, 1) if median_s is not None else None,
+        "history_samples": samples,
+        "notice": notice,
+    }
+
+
 def dispatch(room: Room, tid: str, allow_mentioned: bool = False, ignore_mentioned: bool = False) -> list[str]:
     if allow_mentioned and ignore_mentioned:
         raise UsageError("cannot use both --allow-mentioned and --ignore-mentioned")
@@ -390,13 +493,19 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
     known_pitfalls = lessons.read(room.dir)
     context_files = agent.read_context_files(repo, cfg["agent"]["context_files"])
     req_ids = reqmap.requirement_ids(body)
+    timeout_min = meta.get("timeout_minutes", cfg["agent"]["timeout_minutes"])
+    task_size = estimate_task_size(room, req_ids, meta.get("allowed_paths") or [],
+                                   body, verify_cmds, timeout_min, exclude_tid=tid)
+    if task_size["notice"]:
+        notices.append(task_size["notice"])
     continuation = task.get("continuation") if (task.get("continuation") or {}).get("round") == n else None
     prompt = agent.build_prompt(store.read_text(PREAMBLE_PATH), tid, n, branch, meta, body, verify_cmds,
                                 settings["permissions"]["allow"], feedback, previous, model,
                                 fan_out=cfg["agent"]["fan_out"], continuation=continuation,
                                 lessons=known_pitfalls, requirement_ids=req_ids,
                                 denied_tools=cfg["agent"]["denied_tools"],
-                                context_files=context_files)
+                                context_files=context_files,
+                                self_verify_minutes=cfg["agent"]["self_verify_minutes"])
     limit = cfg["agent"]["max_prompt_chars"]
     if len(prompt) > limit:
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "
@@ -408,7 +517,7 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
             "model": meta.get("model") or cfg["agent"]["model"], "model_source": model_source,
             "effort": meta.get("effort") or cfg["agent"]["effort"],
             "verify_cmds": verify_cmds, "settings": settings, "prompt": prompt, "rdir": rdir,
-            "timeout_min": meta.get("timeout_minutes", cfg["agent"]["timeout_minutes"]),
+            "timeout_min": timeout_min, "task_size": task_size,
             "version": version, "notices": notices, "notify_agent_version": notify_version}
 
 
@@ -728,6 +837,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         "lessons": {"candidates": candidates},
         "requirement_map": req_map, "tools": tools_part,
         "stuck_watch": {k: watch[k] for k in ("median_s", "samples", "threshold_s", "flagged_at_s")},
+        "task_size": c["task_size"],
         "result_summary": (data or {}).get("summary", ""),
         "open_issues_count": len((data or {}).get("open_issues", [])),
         "questions_count": len((data or {}).get("questions", [])),

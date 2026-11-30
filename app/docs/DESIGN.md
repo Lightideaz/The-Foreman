@@ -234,6 +234,7 @@ max_prompt_chars = 24000
 env_scrub        = ["*TOKEN*", "*SECRET*", "*PASSWORD*", "*API_KEY*", "*ACCESS_KEY*",
                     "GITHUB_*", "GH_*", "ANTHROPIC_*", "OPENAI_*", "AWS_*", "AZURE_*", "NPM_TOKEN"]
 env_passthrough  = []        # names exempt from env_scrub, e.g. "GEMINI_API_KEY" if agy auth needs it
+self_verify_minutes = 10     # max minutes per verify command in the sandbox (0 = do not run verify yourself)
 slash_commands   = false     # true: no --disable-slash-commands, so /commands and skills in task text expand (F18)
 fan_out          = false     # true: subagents and workflows are accepted (FAN_OUT_USED becomes a notice)
 
@@ -998,6 +999,7 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `lessons_count` | int | Lessons injected into the prompt |
 | `lessons.candidates` | list[str] | Candidate lessons proposed when a failure line recurs in 2+ rounds |
 | `stuck_watch` | `{median_s, samples, threshold_s, flagged_at_s}` | §8 likely stuck |
+| `task_size` | `{score, n_requirements, n_allowed_paths, body_length, n_verify_commands, history_median_s, history_samples, notice}` | Pre-launch size estimate and comparison with at least 5 similar-size accepted rounds (`TASK_LOOKS_BIG` when requirements > 6, `allowed_paths` > 15, or history median > 70% of `timeout_minutes`) |
 | `tools` | `{mode, enforcement, denied_patterns, offered, denied_offered[], used[], used_denied[]}` | §6 denied tools |
 | `requirement_map` | `{ids, rows: [{id, files, tests, check}], gaps}` \| null | §7 |
 | `guards` | `[{guard, path, line, detail}]` | Deterministic diff guard findings (`guards.py`); secrets in `detail` are redacted to their first 4 characters |
@@ -1006,7 +1008,9 @@ Every field below is **additive**: nothing existing was renamed or removed, and 
 | `run_status` (`AUTH_REQUIRED`) | string | Added alongside `COMPLETED` / `CRASHED` / `TIMED_OUT` / `INTERRUPTED` / `ABORTED_PERMISSION` / `ROOM_ERROR`: agy printed a sign-in prompt on stderr and was killed within 5s (`agent_status` is `null`; the sign-in URL is never copied into `run.json`, `review.md`, or output; the round does not consume `policy.max_rounds` and does not require `feedback.md` on `rework` or plain `dispatch`) |
 | new warnings | | `FAN_OUT_USED`, `DENIED_TOOL_USED`, `QUOTA_EXHAUSTED`, `FLAKY_VERIFY`, `CONTAINER_VERIFY_FAILED`, `TESTS_CHANGED_IN_LOOP`, `REQUIREMENT_MAP_GAPS`, `ELIDED_CODE`, `INNER_LOOP_STUCK`, `TESTS_PASS_WITHOUT_CHANGE`, `TESTS_WEAKENED`, `PLACEHOLDER_CODE`, `NEW_DEPENDENCY`, `SECRET_IN_DIFF` (blocking), `CANARY_TOUCHED (where)` (blocking) |
 | `warnings` (`ELIDED_CODE`) | string | `ELIDED_CODE (file:line, …)` listing up to 10 entries when added lines contain placeholders instead of code |
-| new notices | | `LIKELY_STUCK (…)`, `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)`, `VERIFY_SLOWER (cmd, before -> after)`, `DIFF_BLOAT`, `ORPHAN_CODE`, `PHANTOM_IMPORT`, `AUTH_REQUIRED (open Antigravity or run \`agy\` and sign in)`, `AGENT_VERSION_CHANGED (v; tested t)` (emitted once per new installed version per room; `status` keeps showing it until `room.py --project <name> agent-version --accept`) |
+| new notices | | `LIKELY_STUCK (…)`, `TASK_LOOKS_BIG (<reasons> — split it)`, `MODEL_FALLBACK (a -> b)`, `FAN_OUT_USED` (room opt-in), `REVIEW_BRIEF_FAILED (…)`, `VERIFY_SLOWER (cmd, before -> after)`, `DIFF_BLOAT`, `ORPHAN_CODE`, `PHANTOM_IMPORT`, `AUTH_REQUIRED (open Antigravity or run \`agy\` and sign in)`, `AGENT_VERSION_CHANGED (v; tested t)` (emitted once per new installed version per room; `status` keeps showing it until `room.py --project <name> agent-version --accept`) |
+
+**`room.toml`:** `agent.self_verify_minutes` (int, default `10`, must be `>= 0`; `0` tells the executor not to run verify commands itself and report them as `not_run`; `> 0` tells it to run each verify command at most once and stop waiting after N minutes because the room re-runs verify on the host).
 
 **`state.json`:** `notified_agent_version` (string | null; remembers the last `agy` version already notified via `AGENT_VERSION_CHANGED` in a round, cleared by `agent-version --accept`).
 

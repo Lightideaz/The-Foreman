@@ -200,7 +200,8 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
                  previous: str | None = None, model: str = "sandbox", fan_out: bool = False,
                  continuation: dict | None = None, lessons: list[str] | None = None,
                  requirement_ids: list[str] | None = None, denied_tools: list[str] | None = None,
-                 context_files: list[tuple[str, str]] | dict[str, str] | None = None) -> str:
+                 context_files: list[tuple[str, str]] | dict[str, str] | None = None,
+                 self_verify_minutes: int = 10) -> str:
     allowed = meta.get("allowed_paths") or []
     lines = [
         "## Task metadata",
@@ -211,6 +212,14 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
         "- Verification commands (run after your last edit):",
     ]
     lines += [f"  - {c}" for c in verify_cmds] if verify_cmds else ["  - (none)"]
+    if self_verify_minutes == 0:
+        lines.append("- Self-verify: do not run verify commands yourself; report them as not_run. "
+                     "The room re-runs verify on the host.")
+    elif self_verify_minutes > 0 and verify_cmds:
+        unit = "minute" if self_verify_minutes == 1 else "minutes"
+        lines.append(f"- Self-verify: run each verify command at most once; if one runs longer than "
+                     f"{self_verify_minutes} {unit}, stop waiting, list it under open_issues and "
+                     "finish, because the room re-runs verify on the host.")
     if denied_tools:
         lines.append(tools.prompt_line(denied_tools))
     if requirement_ids:

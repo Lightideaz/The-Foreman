@@ -19,8 +19,11 @@ Rules — not optional:
    repository root. Do not chain commands (&&, ;, |). Never try to run a command outside the sandbox,
    rephrase a refused command, or use other tools or scripts to get around a refusal: any such attempt
    ends your run without a result.
-9. Run the verification commands after your last edit. Report each command's real outcome. If a
-   command was refused or not run, say so. Never claim a result you did not observe.
+9. Follow the Self-verify rule in the task metadata: run each verification command at most once
+   after your last edit (unless told not to run them); if one exceeds the time limit, stop waiting,
+   list it under open_issues and finish, because the room re-runs verify on the host. Report each
+   command's real outcome; if a command was refused or not run, say so. Never claim a result you
+   did not observe.
 10. Do not write a report file. Your final answer is the JSON object defined by the provided schema,
     and nothing else.
 11. Write in English. Keep Arabic product text exactly as specified (UTF-8).

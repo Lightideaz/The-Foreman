@@ -45,6 +45,7 @@ WARNING_TEXT = {
     "SECRET_IN_DIFF": "a potential secret or private key was found in added diff lines",
     "CANARY_TOUCHED": "the executor touched or leaked the round's canary environment variable",
     "AUTH_REQUIRED": "agy needs you to sign in; open Antigravity or run `agy` and sign in",
+    "TASK_LOOKS_BIG": "the task looks large for one round based on its size or similar past rounds, so consider splitting it",
 }
 
 # Generic risk signals in added lines (no project specifics: the tool is project-neutral).
