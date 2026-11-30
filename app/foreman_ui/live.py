@@ -1,4 +1,4 @@
-"""Live stream tailing for a running round (`agy-stdout.jsonl`)."""
+"""Live stream tailing for a running round (`agy-stdout.jsonl`) and task timelines."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from connect_room import config
-from connect_room.errors import RoomError
+from connect_room.errors import RoomError, UsageError
 
 WRITE_TOOLS = frozenset({
     "write_file",
@@ -23,6 +23,8 @@ WRITE_TOOLS = frozenset({
 _INACTIVE_STATES = frozenset({"ACTIVE", "PENDING", "RUNNING", ""})
 _TASK_ID = re.compile(r"^T-\d{4,}$")
 _MAX_CMD_CHARS = 200
+TIMELINE_MAX_EVENTS = 500
+_TIMELINE_EVENT_FIELDS = ("title", "status", "reason", "verdict", "run_status", "accepted_by")
 
 
 def _rel_to_repo(path: str, repo: Path | None) -> str:
@@ -47,11 +49,8 @@ def _rel_to_repo(path: str, repo: Path | None) -> str:
     return path.replace("\\", "/")
 
 
-def _infer_repo(round_dir: Path) -> Path | None:
-    resolved = round_dir.resolve()
-    if len(resolved.parents) < 4:
-        return None
-    toml_path = resolved.parents[3] / "room.toml"
+def _room_repo(rdir: Path) -> Path | None:
+    toml_path = rdir / "room.toml"
     if not toml_path.is_file():
         return None
     try:
@@ -60,6 +59,13 @@ def _infer_repo(round_dir: Path) -> Path | None:
         return Path(raw) if raw else None
     except (RoomError, OSError, TypeError, ValueError):
         return None
+
+
+def _infer_repo(round_dir: Path) -> Path | None:
+    resolved = round_dir.resolve()
+    if len(resolved.parents) < 4:
+        return None
+    return _room_repo(resolved.parents[3])
 
 
 def _parse_iso(value: object) -> datetime | None:
@@ -72,17 +78,24 @@ def _parse_iso(value: object) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def _format_hhmmss(raw: object, default: str = "") -> str:
+    if isinstance(raw, str) and raw.strip():
+        s = raw.strip()
+        if re.fullmatch(r"\d{2}:\d{2}:\d{2}", s):
+            return s
+        dt = _parse_iso(s)
+        if dt is not None:
+            return dt.astimezone().strftime("%H:%M:%S")
+        return s[:19]
+    return default
+
+
 def _event_time(outer: dict, upd: dict) -> str:
     for raw in (upd.get("timestamp"), upd.get("ts"), upd.get("time"),
                 outer.get("timestamp"), outer.get("ts"), outer.get("time")):
-        if isinstance(raw, str) and raw.strip():
-            s = raw.strip()
-            if re.fullmatch(r"\d{2}:\d{2}:\d{2}", s):
-                return s
-            dt = _parse_iso(s)
-            if dt is not None:
-                return dt.astimezone().strftime("%H:%M:%S")
-            return s[:19]
+        formatted = _format_hhmmss(raw)
+        if formatted:
+            return formatted
     return datetime.now().astimezone().strftime("%H:%M:%S")
 
 
@@ -258,4 +271,163 @@ def live_status(room_dir: Path | str, after_offset: int = 0, now: datetime | Non
         "timeout_minutes": timeout_minutes,
         "offset": tailed["offset"],
         "events": tailed["events"],
+    }
+
+
+def _read_json_dict(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _round_files(run_data: dict[str, Any], repo: Path | None) -> list[str]:
+    files: list[str] = []
+    git_block = run_data.get("git") if isinstance(run_data.get("git"), dict) else {}
+    raw_files = git_block.get("files")
+    if isinstance(raw_files, list):
+        for item in raw_files:
+            raw_path = item.get("path") if isinstance(item, dict) else item
+            if isinstance(raw_path, str) and raw_path.strip():
+                rel = _rel_to_repo(raw_path.strip(), repo)
+                if rel and rel not in files:
+                    files.append(rel)
+    act_block = run_data.get("activity") if isinstance(run_data.get("activity"), dict) else {}
+    written = act_block.get("files_written")
+    if isinstance(written, list):
+        for item in written:
+            if isinstance(item, str) and item.strip():
+                rel = _rel_to_repo(item.strip(), repo)
+                if rel and rel not in files:
+                    files.append(rel)
+    return files
+
+
+def _round_summary(round_no: int, round_dir: Path, repo: Path | None) -> dict[str, Any]:
+    run_data = _read_json_dict(round_dir / "run.json") or {}
+    raw_dur = run_data.get("duration_s")
+    duration_s = round(float(raw_dur), 1) if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) else None
+    raw_warn = run_data.get("warnings")
+    warnings = [str(w) for w in raw_warn if isinstance(w, str) and w.strip()] if isinstance(raw_warn, list) else []
+    raw_verify = run_data.get("verify") if isinstance(run_data.get("verify"), dict) else {}
+    raw_cmds = raw_verify.get("commands")
+    commands: list[dict[str, Any]] = []
+    if isinstance(raw_cmds, list):
+        for cmd in raw_cmds:
+            if isinstance(cmd, dict):
+                commands.append({
+                    "command": str(cmd.get("command") or ""),
+                    "agent_exit_code": cmd.get("agent_exit_code"),
+                    "room_exit_code": cmd.get("room_exit_code"),
+                    "timed_out": bool(cmd.get("timed_out", False)),
+                })
+    return {
+        "round": round_no,
+        "status": run_data.get("run_status") if isinstance(run_data.get("run_status"), str) else None,
+        "agent_status": run_data.get("agent_status") if isinstance(run_data.get("agent_status"), str) else None,
+        "verdict": run_data.get("verdict_hint") if isinstance(run_data.get("verdict_hint"), str) else None,
+        "duration_s": duration_s,
+        "started_at": run_data.get("started_at") if isinstance(run_data.get("started_at"), str) else None,
+        "ended_at": run_data.get("ended_at") if isinstance(run_data.get("ended_at"), str) else None,
+        "files": _round_files(run_data, repo),
+        "warnings": warnings,
+        "verify": {
+            "status": raw_verify.get("status") if isinstance(raw_verify.get("status"), str) else None,
+            "source": raw_verify.get("source") if isinstance(raw_verify.get("source"), str) else None,
+            "commands": commands,
+        },
+    }
+
+
+def _task_events(events_path: Path, tid: str) -> tuple[list[dict[str, Any]], bool]:
+    try:
+        raw_bytes = events_path.read_bytes()
+    except OSError:
+        return [], False
+    events: list[dict[str, Any]] = []
+    for raw_line in raw_bytes.decode("utf-8", "replace").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or obj.get("task") != tid:
+            continue
+        ev_name = str(obj.get("event") or "").strip()
+        if not ev_name:
+            continue
+        raw_ts = obj.get("ts")
+        ts_str = raw_ts.strip() if isinstance(raw_ts, str) and raw_ts.strip() else None
+        raw_round = obj.get("round")
+        round_no = raw_round if isinstance(raw_round, int) and not isinstance(raw_round, bool) else None
+        data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+        entry: dict[str, Any] = {
+            "ts": ts_str,
+            "time": _format_hhmmss(ts_str),
+            "event": ev_name,
+            "task": tid,
+            "round": round_no,
+            "data": data,
+        }
+        for key in _TIMELINE_EVENT_FIELDS:
+            val = data.get(key)
+            if val not in (None, ""):
+                entry[key] = str(val)[:160]
+        events.append(entry)
+    truncated = len(events) > TIMELINE_MAX_EVENTS
+    if truncated:
+        events = events[-TIMELINE_MAX_EVENTS:]
+    return events, truncated
+
+
+def task_timeline(room_dir: Path | str, tid: str) -> dict[str, Any]:
+    """Read-only chronological timeline for `tid` from events.jsonl and rounds/<n>/run.json."""
+    if not isinstance(tid, str) or not _TASK_ID.match(tid):
+        raise UsageError(f"bad task id {tid!r} (expected something like T-0001)")
+    rdir = Path(room_dir)
+    tdir = rdir / "tasks" / tid
+    task_state = _read_json_dict(tdir / "task-state.json") or _read_json_dict(tdir / "state.json") or {}
+
+    title = task_state.get("title") if isinstance(task_state.get("title"), str) else ""
+    if not title:
+        task_md = tdir / "task.md"
+        if task_md.is_file():
+            try:
+                meta, _ = config.parse_task(task_md.read_text(encoding="utf-8-sig"))
+                if isinstance(meta.get("title"), str):
+                    title = meta["title"]
+            except (RoomError, OSError, ValueError):
+                pass
+
+    status = task_state.get("status") if isinstance(task_state.get("status"), str) else None
+    raw_rounds_count = task_state.get("rounds")
+    rounds_count = raw_rounds_count if isinstance(raw_rounds_count, int) and not isinstance(raw_rounds_count, bool) else None
+
+    repo = _room_repo(rdir)
+    rounds_dir = tdir / "rounds"
+    rounds: list[dict[str, Any]] = []
+    if rounds_dir.is_dir():
+        try:
+            rdirs = sorted(
+                (p for p in rounds_dir.iterdir() if p.is_dir() and p.name.isdigit()),
+                key=lambda p: int(p.name),
+            )
+        except OSError:
+            rdirs = []
+        for rd in rdirs:
+            rounds.append(_round_summary(int(rd.name), rd, repo))
+
+    events, truncated = _task_events(rdir / "events.jsonl", tid)
+    return {
+        "project": rdir.name,
+        "task": tid,
+        "title": title,
+        "status": status,
+        "rounds_count": rounds_count if rounds_count is not None else len(rounds),
+        "truncated": truncated,
+        "events": events,
+        "rounds": rounds,
     }

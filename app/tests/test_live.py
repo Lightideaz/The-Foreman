@@ -10,8 +10,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from helpers import TOOL_HOME, make_repo, make_room  # noqa: F401 - puts app/ on sys.path
+from helpers import TOOL_HOME, make_repo, make_room, write_task  # noqa: F401 - puts app/ on sys.path
 
+from connect_room.errors import UsageError
 from foreman_ui import commands, live, server
 
 
@@ -285,6 +286,194 @@ class LiveApiTests(unittest.TestCase):
         self.assertIn("--reason=stopped from the UI",
                       commands.Commands(self.rooms).stop("demo", "stopped from the UI"))
 
+    def test_task_timeline_api_guards_and_payload(self):
+        room_dir, repo = self.make_project("demo")
+        tdir = room_dir / "tasks" / "T-0001"
+        rdir = tdir / "rounds" / "1"
+        rdir.mkdir(parents=True)
+        write_task(room_dir, "T-0001", allowed=("src/",), title="Timeline task")
+        (tdir / "task-state.json").write_text(json.dumps({
+            "id": "T-0001", "title": "Timeline task", "status": "ACCEPTED", "rounds": 1,
+        }), encoding="utf-8")
+        (rdir / "run.json").write_text(json.dumps({
+            "run_status": "COMPLETED",
+            "duration_s": 14.2,
+            "warnings": ["SCOPE_VIOLATION"],
+            "git": {"files": [{"status": "M", "path": "src/a.py"}]},
+            "verify": {"status": "PASSED", "source": "room", "commands": []},
+        }), encoding="utf-8")
+        (room_dir / "events.jsonl").write_text(
+            json.dumps({"ts": "2026-11-30T09:00:00+00:00", "event": "task_created", "task": "T-0001", "round": None,
+                        "data": {"title": "Timeline task"}}) + "\n"
+            + json.dumps({"ts": "2026-11-30T09:01:00+00:00", "event": "task_accepted", "task": "T-0001", "round": 1,
+                          "data": {"commit": "abc1234"}}) + "\n",
+            encoding="utf-8",
+        )
+
+        r, payload = self.request("GET", "/api/task-timeline?project=demo&task=T-0001", token_header=False)
+        self.assertEqual((r.status, payload), (403, b""))
+
+        r, _ = self.request("GET", "/api/task-timeline?project=demo&task=T-0001",
+                            headers={"X-Foreman-Token": "wrong"}, token_header=False)
+        self.assertEqual(r.status, 403)
+
+        r, _ = self.request("POST", "/api/task-timeline", body={"project": "demo", "task": "T-0001"})
+        self.assertEqual(r.status, 404)
+
+        for bad_q in (
+            "",
+            "project=nope&task=T-0001",
+            "project=../x&task=T-0001",
+            "project=demo",
+            "project=demo&task=bad",
+            "project=demo&task=T-1",
+            "project=demo&task=../T-0001",
+            "project=demo&task=T-9999",
+        ):
+            r, _ = self.request("GET", f"/api/task-timeline?{bad_q}")
+            self.assertEqual(r.status, 400, bad_q)
+
+        r, body = self.request("GET", "/api/task-timeline?project=demo&task=T-0001")
+        self.assertEqual(r.status, 200, body)
+        data = json.loads(body)
+        self.assertEqual((data["project"], data["task"], data["title"], data["status"]),
+                         ("demo", "T-0001", "Timeline task", "ACCEPTED"))
+        self.assertEqual([e["event"] for e in data["events"]], ["task_created", "task_accepted"])
+        self.assertEqual(len(data["rounds"]), 1)
+        self.assertEqual(data["rounds"][0]["files"], ["src/a.py"])
+        self.assertEqual(data["rounds"][0]["warnings"], ["SCOPE_VIOLATION"])
+        self.assertEqual(data["rounds"][0]["verify"]["status"], "PASSED")
+
+    def test_rooms_api_includes_task_summaries(self):
+        room_dir, _ = self.make_project("demo")
+        tdir = room_dir / "tasks" / "T-0001"
+        tdir.mkdir(parents=True)
+        write_task(room_dir, "T-0001", title="Old task")
+        (tdir / "task-state.json").write_text(json.dumps({
+            "id": "T-0001", "title": "Old task", "status": "ACCEPTED", "rounds": 2,
+            "created_at": "2026-11-29T10:00:00+00:00",
+            "history": [{"ts": "2026-11-29T10:15:00+00:00", "status": "ACCEPTED"}],
+        }), encoding="utf-8")
+        r, body = self.request("GET", "/api/rooms")
+        self.assertEqual(r.status, 200, body)
+        rows = json.loads(body)["data"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["tasks"][0]["id"], "T-0001")
+        self.assertEqual(rows[0]["tasks"][0]["title"], "Old task")
+        self.assertEqual(rows[0]["tasks"][0]["rounds"], 2)
+
+
+class TaskTimelineTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = Path(self._tmp.name)
+        self.room = self.root / "demo"
+        self.room.mkdir()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_timeline_order_filtering_and_round_summaries(self):
+        tdir = self.room / "tasks" / "T-0001"
+        r1 = tdir / "rounds" / "1"
+        r2 = tdir / "rounds" / "2"
+        r1.mkdir(parents=True)
+        r2.mkdir(parents=True)
+        (tdir / "task-state.json").write_text(json.dumps({
+            "id": "T-0001", "title": "Fix bug", "status": "ACCEPTED", "rounds": 2,
+        }), encoding="utf-8")
+        (r1 / "run.json").write_text(json.dumps({
+            "run_status": "COMPLETED",
+            "duration_s": 25.4,
+            "git": {"files": [{"status": "M", "path": "app/a.py"}]},
+            "activity": {"files_written": ["app/a.py", "app/b.py"]},
+            "warnings": ["SCOPE_VIOLATION"],
+            "verify": {"status": "FAILED", "source": "room", "commands": [{"command": "pytest", "room_exit_code": 1}]},
+        }), encoding="utf-8")
+        (r2 / "run.json").write_text(json.dumps({
+            "run_status": "COMPLETED",
+            "duration_s": 12.0,
+            "git": {"files": [{"status": "M", "path": "app/a.py"}]},
+            "warnings": [],
+            "verify": {"status": "PASSED", "source": "room", "commands": [{"command": "pytest", "room_exit_code": 0}]},
+        }), encoding="utf-8")
+
+        events_lines = [
+            json.dumps({"ts": "2026-11-30T08:00:00+00:00", "event": "room_created", "task": None, "round": None, "data": {}}),
+            json.dumps({"ts": "2026-11-30T08:01:00+00:00", "event": "task_created", "task": "T-0001", "round": None, "data": {"title": "Fix bug"}}),
+            json.dumps({"ts": "2026-11-30T08:02:00+00:00", "event": "task_created", "task": "T-0002", "round": None, "data": {"title": "Other"}}),
+            "{not valid json",
+            json.dumps([1, 2, 3]),
+            json.dumps({"ts": "2026-11-30T08:03:00+00:00", "event": "dispatch_started", "task": "T-0001", "round": 1, "data": {}}),
+            json.dumps({"ts": "2026-11-30T08:04:00+00:00", "event": "round_recorded", "task": "T-0001", "round": 1, "data": {"run_status": "COMPLETED", "verdict": "NEEDS_ATTENTION"}}),
+            json.dumps({"ts": "2026-11-30T08:05:00+00:00", "event": "dispatch_started", "task": "T-0002", "round": 1, "data": {}}),
+            json.dumps({"ts": "2026-11-30T08:06:00+00:00", "event": "task_accepted", "task": "T-0001", "round": 2, "data": {"commit": "1112223"}}),
+        ]
+        (self.room / "events.jsonl").write_text("\n".join(events_lines) + "\n", encoding="utf-8")
+
+        tl = live.task_timeline(self.room, "T-0001")
+        self.assertEqual((tl["task"], tl["title"], tl["status"], tl["rounds_count"], tl["truncated"]),
+                         ("T-0001", "Fix bug", "ACCEPTED", 2, False))
+        self.assertEqual([e["event"] for e in tl["events"]],
+                         ["task_created", "dispatch_started", "round_recorded", "task_accepted"])
+        self.assertEqual(tl["events"][0]["title"], "Fix bug")
+        self.assertEqual([r["round"] for r in tl["rounds"]], [1, 2])
+        self.assertEqual(tl["rounds"][0]["duration_s"], 25.4)
+        self.assertEqual(tl["rounds"][0]["files"], ["app/a.py", "app/b.py"])
+        self.assertEqual(tl["rounds"][0]["warnings"], ["SCOPE_VIOLATION"])
+        self.assertEqual(tl["rounds"][0]["verify"]["status"], "FAILED")
+        self.assertEqual(tl["rounds"][1]["verify"]["status"], "PASSED")
+
+    def test_timeline_missing_and_partial_files(self):
+        tl_missing = live.task_timeline(self.root / "nonexistent", "T-0001")
+        self.assertEqual(tl_missing["task"], "T-0001")
+        self.assertEqual(tl_missing["events"], [])
+        self.assertEqual(tl_missing["rounds"], [])
+        self.assertFalse(tl_missing["truncated"])
+
+        r1 = self.room / "tasks" / "T-0003" / "rounds" / "1"
+        r1.mkdir(parents=True)
+        (r1 / "run.json").write_text("{broken json", encoding="utf-8")
+        (self.room / "events.jsonl").write_text(
+            json.dumps({"ts": "2026-11-30T09:00:00+00:00", "event": "task_created", "task": "T-0003", "round": None, "data": {}})
+            + "\n"
+            + '{"ts": "2026-11-30T09:01:00+00:00", "event": "partial',
+            encoding="utf-8",
+        )
+        tl = live.task_timeline(self.room, "T-0003")
+        self.assertEqual([e["event"] for e in tl["events"]], ["task_created"])
+        self.assertEqual(len(tl["rounds"]), 1)
+        self.assertIsNone(tl["rounds"][0]["status"])
+        self.assertEqual(tl["rounds"][0]["files"], [])
+
+        with self.assertRaises(UsageError):
+            live.task_timeline(self.room, "../T-0001")
+
+    def test_timeline_caps_at_500_events(self):
+        lines = []
+        for i in range(550):
+            lines.append(json.dumps({
+                "ts": f"2026-11-30T09:{i // 60:02d}:{i % 60:02d}+00:00",
+                "event": "manual_verify",
+                "task": "T-0001",
+                "round": 1,
+                "data": {"reason": f"ev-{i}"},
+            }))
+            if i < 20:
+                lines.append(json.dumps({
+                    "ts": "2026-11-30T09:00:00+00:00",
+                    "event": "task_created",
+                    "task": "T-0002",
+                    "round": None,
+                    "data": {},
+                }))
+        (self.room / "events.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        tl = live.task_timeline(self.room, "T-0001")
+        self.assertTrue(tl["truncated"])
+        self.assertEqual(len(tl["events"]), 500)
+        self.assertEqual(tl["events"][0]["reason"], "ev-50")
+        self.assertEqual(tl["events"][-1]["reason"], "ev-549")
+
 
 class LiveUiMarkupTests(unittest.TestCase):
     STATIC = TOOL_HOME / "foreman_ui" / "static"
@@ -333,6 +522,66 @@ class LiveUiMarkupTests(unittest.TestCase):
             "live.kind_tool",
             "live.kind_denied",
             "live.stop_confirm",
+        }
+        self.assertTrue(expected <= set(en))
+        self.assertEqual(set(en), set(ar))
+        for key in expected:
+            self.assertEqual(
+                set(re.findall(r"\{(\w+)\}", en[key])),
+                set(re.findall(r"\{(\w+)\}", ar[key])),
+                key,
+            )
+            self.assertTrue(ar[key].strip(), key)
+
+    def test_past_tasks_timeline_markup_script_and_i18n(self):
+        html = (self.STATIC / "index.html").read_text(encoding="utf-8")
+        js = (self.STATIC / "app.js").read_text(encoding="utf-8")
+        css = (self.STATIC / "app.css").read_text(encoding="utf-8")
+        en = json.loads((self.STATIC / "i18n" / "en.json").read_text(encoding="utf-8"))
+        ar = json.loads((self.STATIC / "i18n" / "ar.json").read_text(encoding="utf-8"))
+
+        for html_id in (
+            'id="room-past-tasks-panel"',
+            'id="room-past-tasks"',
+            'id="room-past-tasks-count"',
+        ):
+            self.assertIn(html_id, html)
+
+        self.assertNotIn("innerHTML", js)
+        for token in (
+            "/api/task-timeline?project=",
+            "togglePastTask",
+            "renderPastTasks",
+            "renderRoundSummaryChips",
+            "past-task-head",
+            "aria-expanded",
+            "reviewHref",
+        ):
+            self.assertIn(token, js)
+
+        for sel in (".past-task", ".past-task-head", ".tl-events", ".tl-ev"):
+            self.assertIn(sel, css)
+
+        expected = {
+            "tl.title",
+            "tl.empty",
+            "tl.loading",
+            "tl.no_events",
+            "tl.open_review",
+            "tl.round",
+            "tl.rounds_one",
+            "tl.rounds_n",
+            "tl.file_one",
+            "tl.files_n",
+            "tl.warning_one",
+            "tl.warnings_n",
+            "tl.no_warnings",
+            "tl.verify_none",
+            "tl.duration_s",
+            "tl.duration_ms",
+            "tl.truncated",
+            "tl.status_completed",
+            "tl.status_unknown",
         }
         self.assertTrue(expected <= set(en))
         self.assertEqual(set(en), set(ar))

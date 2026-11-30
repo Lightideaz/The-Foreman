@@ -71,6 +71,9 @@ const state = {
   queueBusy: false,
   tw: null,
   twProject: null,
+  pastTaskOpen: null,
+  pastTimelines: {},
+  pastTimelineLoading: null,
 };
 
 /* ------------------------------------------------------------------ strings */
@@ -682,6 +685,13 @@ const EVENTS = {
   recovered_interrupted: ["loop", ["badge.interrupted", "warn"]],
   cap_override: ["flag", ["badge.override", "warn"]],
   verify_gate_skipped: ["flag", ["badge.skipped", "crit"]],
+  agent_started: ["play", null],
+  model_fallback: ["loop", ["badge.override", "warn"]],
+  round_likely_stuck: ["flag", null],
+  inner_loop_verify: ["check", null],
+  inner_loop_fix: ["loop", null],
+  rebased: ["loop", null],
+  rebase_refused: ["cross", ["badge.failed", "crit"]],
 };
 const RUN_STATUS_BADGE = { INTERRUPTED: "badge.interrupted", CRASHED: "badge.crashed", TIMED_OUT: "badge.timed_out",
                            AGENT_ERROR: "badge.agent_error", ROOM_ERROR: "badge.room_error",
@@ -761,6 +771,10 @@ function renderRoomPage() {
     $("room-dispatch").replaceChildren();
     const qp = $("room-queue-panel");
     if (qp) qp.hidden = true;
+    const ptp = $("room-past-tasks-panel");
+    if (ptp) ptp.hidden = true;
+    const ptl = $("room-past-tasks");
+    if (ptl) ptl.replaceChildren();
     $("room-title-path").textContent = "";
     $("room-title-chip").replaceChildren();
     if (newTaskBtn) newTaskBtn.hidden = true;
@@ -781,6 +795,10 @@ function renderRoomPage() {
     $("room-dispatch").replaceChildren();
     const qp = $("room-queue-panel");
     if (qp) qp.hidden = true;
+    const ptp = $("room-past-tasks-panel");
+    if (ptp) ptp.hidden = true;
+    const ptl = $("room-past-tasks");
+    if (ptl) ptl.replaceChildren();
     for (const id of ["room-stats", "room-activity", "room-evidence", "room-settings", "room-task-chip", "room-evidence-chip"]) {
       $(id).replaceChildren();
     }
@@ -809,8 +827,232 @@ function renderRoomPage() {
     kv(t("set.paused"), s.paused === null ? t("set.no") : `${t("set.yes")}${s.paused ? ` · ${s.paused}` : ""}`),
     kv(t("set.folder"), row.dir));
   renderDispatchBox(row);
+  renderPastTasks(row);
   renderQueuePanel(row);
   syncRoomLive(row);
+}
+
+function fmtRoundDuration(seconds) {
+  if (seconds === null || seconds === undefined || Number.isNaN(Number(seconds))) return "";
+  const secs = Math.max(0, Math.round(Number(seconds)));
+  if (secs < 60) return t("tl.duration_s", { s: secs });
+  return t("tl.duration_ms", { m: Math.floor(secs / 60), s: secs % 60 });
+}
+
+function taskRowTone(status) {
+  if (status === "ACCEPTED") return "good";
+  if (status === "REJECTED") return "crit";
+  if (status === "AWAITING_REVIEW" || status === "REWORK_READY" || status === "RUNNING") return "warn";
+  return "neutral";
+}
+
+function roundStatusChip(status) {
+  if (status === "COMPLETED") return chip(t("tl.status_completed"), "good");
+  if (status === "INTERRUPTED") return chip(t("badge.interrupted"), "warn");
+  if (status && RUN_STATUS_BADGE[status]) return chip(t(RUN_STATUS_BADGE[status]), "crit");
+  if (status) return chip(status, "neutral");
+  return chip(t("tl.status_unknown"), "neutral");
+}
+
+function roundVerifyChip(verify) {
+  const v = verify && verify.status;
+  if (v === "PASSED") return chip(t("ev.verified"), "good");
+  if (v === "FAILED") return chip(t("ev.verify_failed"), "crit");
+  if (v === "AWAITING_ROOM_RUN") return chip(t("ev.awaiting"), "warn");
+  return chip(t("tl.verify_none"), "neutral");
+}
+
+function timelineEventText(ev) {
+  const base = eventTitle(ev);
+  const parts = [base];
+  if (ev.event === "round_recorded" && ev.verdict) parts.push(ev.verdict);
+  else if (ev.event === "manual_verify" && ev.status) parts.push(ev.status);
+  if (ev.reason) parts.push(ev.reason);
+  return parts.filter(Boolean).join(" · ");
+}
+
+function timelineEventTone(ev, tag) {
+  if (ev.event === "manual_verify") return ev.status === "PASSED" ? "good" : "crit";
+  if (ev.event === "round_recorded" && ev.run_status && ev.run_status !== "COMPLETED") {
+    return ev.run_status === "INTERRUPTED" ? "warn" : "crit";
+  }
+  return tag ? tag[1] : "neutral";
+}
+
+function renderRoundSummaryChips(r) {
+  const chips = [
+    chip(t("tl.round", { n: r.round }), "neutral"),
+    roundStatusChip(r.status),
+  ];
+  const durText = fmtRoundDuration(r.duration_s);
+  if (durText) chips.push(chip(durText, "neutral"));
+  const files = Array.isArray(r.files) ? r.files : [];
+  const fileChip = chip(t(files.length === 1 ? "tl.file_one" : "tl.files_n", { n: files.length }), "neutral");
+  if (files.length) fileChip.title = files.join("\n");
+  chips.push(fileChip);
+  const warnings = Array.isArray(r.warnings) ? r.warnings : [];
+  const warnChip = warnings.length
+    ? chip(t(warnings.length === 1 ? "tl.warning_one" : "tl.warnings_n", { n: warnings.length }), "warn")
+    : chip(t("tl.no_warnings"), "good");
+  if (warnings.length) warnChip.title = warnings.join(", ");
+  chips.push(warnChip);
+  chips.push(roundVerifyChip(r.verify));
+  return el("div", { class: "tl-round" }, chips);
+}
+
+function renderTimelineBody(roomName, item) {
+  const key = `${roomName}:${item.id}`;
+  const entry = state.pastTimelines[key];
+  const reviewLink = el("a", {
+    class: "btn small",
+    href: reviewHref(roomName, item.id),
+  }, el("span", { text: t("tl.open_review") }), icon(ICONS.arrow, "flip"));
+
+  if (!entry || entry.loading) {
+    return [
+      el("div", { class: "tl-toolbar" }, reviewLink),
+      el("p", { class: "muted small", text: t("tl.loading") }),
+    ];
+  }
+  if (entry.error) {
+    return [
+      el("div", { class: "tl-toolbar" }, reviewLink),
+      el("div", { class: "banner crit", text: entry.error }),
+    ];
+  }
+  const tl = entry.data || {};
+  const rounds = Array.isArray(tl.rounds) ? tl.rounds : [];
+  const events = Array.isArray(tl.events) ? tl.events : [];
+  const parts = [
+    el("div", { class: "tl-toolbar" },
+      reviewLink,
+      tl.truncated ? el("span", { class: "muted small", text: t("tl.truncated") }) : null),
+  ];
+  if (rounds.length) {
+    parts.push(el("div", { class: "tl-rounds" }, rounds.map(renderRoundSummaryChips)));
+  }
+  if (!events.length) {
+    parts.push(el("p", { class: "muted small", text: t("tl.no_events") }));
+  } else {
+    parts.push(el("div", { class: "live-events tl-events" }, events.map((ev) => {
+      const [iconName, tag] = EVENTS[ev.event] || ["flag", null];
+      const tone = timelineEventTone(ev, tag);
+      const lineText = timelineEventText(ev);
+      return el("div", { class: "live-ev tl-ev" },
+        el("span", { class: "live-ev-time mono ltr", text: ev.time || "—" }),
+        el("span", { class: `tl-ev-ico ${tone}`, "aria-hidden": "true" }, icon(ICONS[iconName] || ICONS.flag)),
+        el("span", { class: "live-ev-text tl-ev-text", dir: "auto", title: lineText, text: lineText }));
+    })));
+  }
+  return parts;
+}
+
+async function loadTaskTimeline(roomName, taskId) {
+  const key = `${roomName}:${taskId}`;
+  if (state.pastTimelineLoading === key) return;
+  state.pastTimelineLoading = key;
+  const existing = state.pastTimelines[key];
+  if (!existing || !existing.data) {
+    state.pastTimelines[key] = { loading: true, data: null, error: "" };
+    renderPastTasks();
+  }
+  try {
+    const data = await api(`/api/task-timeline?project=${encodeURIComponent(roomName)}&task=${encodeURIComponent(taskId)}`);
+    state.pastTimelines[key] = { loading: false, data, error: "" };
+  } catch (err) {
+    state.pastTimelines[key] = { loading: false, data: existing ? existing.data : null, error: err.message };
+  } finally {
+    if (state.pastTimelineLoading === key) state.pastTimelineLoading = null;
+    if (state.view === "room" && state.roomView === roomName
+        && state.pastTaskOpen && state.pastTaskOpen.room === roomName && state.pastTaskOpen.task === taskId) {
+      renderPastTasks();
+    }
+  }
+}
+
+function togglePastTask(roomName, taskId) {
+  const isSame = Boolean(state.pastTaskOpen && state.pastTaskOpen.room === roomName && state.pastTaskOpen.task === taskId);
+  state.pastTaskOpen = isSame ? null : { room: roomName, task: taskId };
+  renderPastTasks();
+  if (!isSame) loadTaskTimeline(roomName, taskId);
+}
+
+function renderPastTasks(row) {
+  const r = row || state.rooms.find((x) => x.name === state.roomView);
+  const panel = $("room-past-tasks-panel");
+  const listEl = $("room-past-tasks");
+  const countEl = $("room-past-tasks-count");
+  if (!panel || !listEl) return;
+  if (!r || r.error) {
+    panel.hidden = true;
+    listEl.replaceChildren();
+    if (countEl) countEl.textContent = "";
+    return;
+  }
+  if (state.pastTaskOpen && state.pastTaskOpen.room !== r.name) {
+    state.pastTaskOpen = null;
+  }
+  const s = r.status || {};
+  const openId = (s.open_task && s.open_task.id) || null;
+  const draftId = !openId && r.latest && r.latest.status === "DRAFT" ? r.latest.task : null;
+  const allTasks = Array.isArray(r.tasks) ? r.tasks : [];
+  const pastTasks = allTasks.filter((item) => item && item.id && item.id !== openId && item.id !== draftId);
+  if (state.pastTaskOpen && !pastTasks.some((item) => item.id === state.pastTaskOpen.task)) {
+    state.pastTaskOpen = null;
+  }
+
+  panel.hidden = false;
+  if (countEl) countEl.textContent = pastTasks.length ? String(pastTasks.length) : "";
+  if (!pastTasks.length) {
+    listEl.replaceChildren(el("p", { class: "muted small", text: t("tl.empty") }));
+    return;
+  }
+
+  const activeItem = document.activeElement && listEl.contains(document.activeElement)
+    ? document.activeElement.closest(".past-task")
+    : null;
+  const focusedTask = activeItem && document.activeElement.classList.contains("past-task-head")
+    ? activeItem.dataset.task
+    : null;
+
+  listEl.replaceChildren(...pastTasks.map((item) => {
+    const isOpen = Boolean(state.pastTaskOpen && state.pastTaskOpen.room === r.name && state.pastTaskOpen.task === item.id);
+    const bodyId = `past-task-body-${item.id}`;
+    const roundsNum = Number(item.rounds) || 0;
+    const roundsLabel = roundsNum > 0
+      ? t(roundsNum === 1 ? "tl.rounds_one" : "tl.rounds_n", { n: roundsNum })
+      : "";
+    const metaText = [roundsLabel, ago(item.updated_at || item.created_at)].filter(Boolean).join(" · ");
+    const head = el("button", {
+      type: "button",
+      class: "past-task-head",
+      "aria-expanded": String(isOpen),
+      "aria-controls": bodyId,
+      onclick: () => togglePastTask(r.name, item.id),
+    },
+      el("span", { class: "mono past-task-id ltr", text: item.id }),
+      el("span", { class: "past-task-title", dir: "auto", text: item.title || item.id }),
+      metaText ? el("span", { class: "past-task-meta muted small", text: metaText }) : null,
+      item.status ? chip(taskStatus(item.status), taskRowTone(item.status)) : null,
+      item.status === "ACCEPTED" && item.accepted_by === "autoaccept" ? chip(t("badge.autoaccept"), "info") : null,
+      icon(ICONS.chevron, "chev"));
+
+    const body = el("div", {
+      class: "past-task-body",
+      id: bodyId,
+      role: "region",
+      "aria-label": item.id,
+      hidden: !isOpen,
+    }, isOpen ? renderTimelineBody(r.name, item) : null);
+
+    return el("div", { class: `past-task${isOpen ? " open" : ""}`, "data-task": item.id }, head, body);
+  }));
+
+  if (focusedTask) {
+    const targetItem = [...listEl.children].find((node) => node.dataset && node.dataset.task === focusedTask);
+    const nextBtn = targetItem ? targetItem.querySelector(".past-task-head") : null;
+    if (nextBtn) nextBtn.focus({ preventScroll: true });
+  }
 }
 
 function isDispatchStarting(roomName, taskId) {
@@ -4395,6 +4637,17 @@ for (const id of ["ps-effort", "ps-room-run", "ps-timeout", "ps-max-rounds", "ps
 /* Get started: arrow keys move between step headers. */
 $("gs-steps").addEventListener("keydown", (event) => {
   const heads = [...document.querySelectorAll(".gs-head")];
+  const i = heads.indexOf(document.activeElement);
+  if (i < 0 || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  const j = event.key === "Home" ? 0 : event.key === "End" ? heads.length - 1
+    : (i + (event.key === "ArrowDown" ? 1 : -1) + heads.length) % heads.length;
+  heads[j].focus();
+});
+
+/* Past tasks: arrow keys move between past task headers. */
+$("room-past-tasks").addEventListener("keydown", (event) => {
+  const heads = [...$("room-past-tasks").querySelectorAll(".past-task-head")];
   const i = heads.indexOf(document.activeElement);
   if (i < 0 || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
   event.preventDefault();

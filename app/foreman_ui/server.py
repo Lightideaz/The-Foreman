@@ -135,6 +135,50 @@ def _task_accepted_by(room_dir: Path, tid: str) -> str | None:
     return ab if isinstance(ab, str) and ab else None
 
 
+def _room_tasks_summary(room_dir: Path) -> list[dict]:
+    tasks_dir = room_dir / "tasks"
+    if not tasks_dir.is_dir():
+        return []
+    try:
+        entries = sorted(
+            (p for p in tasks_dir.iterdir() if p.is_dir() and live._TASK_ID.match(p.name)),
+            key=lambda p: p.name,
+            reverse=True,
+        )
+    except OSError:
+        return []
+    out: list[dict] = []
+    for tdir in entries:
+        tid = tdir.name
+        data = _read_json_dict(tdir / "task-state.json") or _read_json_dict(tdir / "state.json") or {}
+        title = data.get("title") if isinstance(data.get("title"), str) else ""
+        if not title and (tdir / "task.md").is_file():
+            try:
+                meta, _ = config.parse_task((tdir / "task.md").read_text(encoding="utf-8-sig"))
+                if isinstance(meta.get("title"), str):
+                    title = meta["title"]
+            except (RoomError, OSError, ValueError):
+                pass
+        history = data.get("history") if isinstance(data.get("history"), list) else []
+        last_hist = history[-1] if history and isinstance(history[-1], dict) else {}
+        rounds = data.get("rounds")
+        if not isinstance(rounds, int) or isinstance(rounds, bool):
+            rounds = 0
+        item: dict[str, object] = {
+            "id": tid,
+            "title": title,
+            "status": data.get("status") if isinstance(data.get("status"), str) else "",
+            "rounds": rounds,
+            "created_at": data.get("created_at") if isinstance(data.get("created_at"), str) else None,
+            "updated_at": last_hist.get("ts") if isinstance(last_hist.get("ts"), str) else None,
+        }
+        ab = data.get("accepted_by")
+        if isinstance(ab, str) and ab:
+            item["accepted_by"] = ab
+        out.append(item)
+    return out
+
+
 def load_prefs(path: Path | None = None) -> dict:
     """UI preferences kept beside the app (a new port each launch means browser storage would forget them)."""
     path = path or PREFS
@@ -650,6 +694,7 @@ class Handler(BaseHTTPRequestHandler):
                         ab = _task_accepted_by(room_dir, str(ev["task"]))
                         if ab:
                             ev["accepted_by"] = ab
+                row["tasks"] = _room_tasks_summary(room_dir)
             self.server.refresh_checks_soon()
             res["attention"] = attention.collect(res["data"], self.server.checks)
         return res
@@ -727,6 +772,16 @@ class Handler(BaseHTTPRequestHandler):
             raise InvalidInput("offset must be a non-negative integer")
         try:
             return live.live_status(room_dir, offset)
+        except RoomError as exc:
+            raise InvalidInput(str(exc)) from None
+
+    def api_task_timeline(self, query: dict, body: dict) -> dict:
+        name = (query.get("project") or query.get("room") or [""])[0]
+        raw_tid = (query.get("task") or [""])[0]
+        room_dir = self._project_dir_checked(name)
+        tid, _, _ = self._task_dir_checked(room_dir, raw_tid)
+        try:
+            return live.task_timeline(room_dir, tid)
         except RoomError as exc:
             raise InvalidInput(str(exc)) from None
 
@@ -1287,6 +1342,7 @@ ROUTES = {
     ("POST", "/api/unpause"): Handler.api_unpause,
     ("POST", "/api/stop"): Handler.api_stop,
     ("GET", "/api/live"): Handler.api_live,
+    ("GET", "/api/task-timeline"): Handler.api_task_timeline,
     ("POST", "/api/open-folder"): Handler.api_open_folder,
     ("POST", "/api/prefs"): Handler.api_prefs,
     ("GET", "/api/report"): Handler.api_report,

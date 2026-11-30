@@ -383,6 +383,25 @@ class LiveServerTests(unittest.TestCase):
             r, _ = self.request("GET", f"/api/report?{query}")
             self.assertEqual(r.status, 400, query)
 
+    def test_task_timeline_route_rejects_bad_task_ids(self):
+        work = Path(self._tmp.name) / "tl-work"
+        work.mkdir()
+        room = make_room(work, make_repo(work / "repo"))
+        tdir = room / "tasks" / "T-0001"
+        tdir.mkdir(parents=True)
+        (tdir / "task.md").write_text("+++\ntitle = \"One\"\n+++\n\nBody\n", encoding="utf-8")
+        (tdir / "task-state.json").write_text(json.dumps({"id": "T-0001", "title": "One", "status": "ACCEPTED", "rounds": 0}),
+                                             encoding="utf-8")
+        shutil.move(str(room), str(self.rooms / "tldemo"))
+        r, _ = self.request("GET", "/api/task-timeline?project=tldemo&task=T-0001", token_header=False)
+        self.assertEqual(r.status, 403)
+        for bad in ("", "bad", "T-1", "../T-0001", "T-9999"):
+            r, _ = self.request("GET", f"/api/task-timeline?project=tldemo&task={bad}")
+            self.assertEqual(r.status, 400, bad)
+        r, body = self.request("GET", "/api/task-timeline?project=tldemo&task=T-0001")
+        self.assertEqual(r.status, 200, body)
+        self.assertEqual(json.loads(body)["task"], "T-0001")
+
     def test_detect_reads_a_repository(self):
         repo = make_repo(Path(self._tmp.name) / "detect")
         (repo / "go.mod").write_text("module x\n", encoding="utf-8")
@@ -837,6 +856,20 @@ class GuideViewTests(unittest.TestCase):
         js = (self.STATIC / "app.js").read_text(encoding="utf-8")
         for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
             self.assertNotIn(forbidden, js)
+
+    def test_past_tasks_expander_and_i18n(self):
+        html = (self.STATIC / "index.html").read_text(encoding="utf-8")
+        js = (self.STATIC / "app.js").read_text(encoding="utf-8")
+        en = json.loads((self.STATIC / "i18n" / "en.json").read_text(encoding="utf-8"))
+        ar = json.loads((self.STATIC / "i18n" / "ar.json").read_text(encoding="utf-8"))
+        self.assertIn('id="room-past-tasks-panel"', html)
+        self.assertIn('id="room-past-tasks"', html)
+        self.assertIn("past-task-head", js)
+        self.assertIn("/api/task-timeline?project=", js)
+        self.assertIn("aria-expanded", js)
+        for key in ("tl.title", "tl.empty", "tl.open_review", "tl.round"):
+            self.assertIn(key, en)
+            self.assertIn(key, ar)
 
 
 if __name__ == "__main__":
