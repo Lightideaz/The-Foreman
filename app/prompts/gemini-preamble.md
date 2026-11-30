@@ -35,3 +35,9 @@ Rules — not optional:
     response shape.
 15. Before finishing, re-read your whole diff as a strict senior reviewer (security, crashes,
     missing cases, scope) and fix what you find, then run the self-check commands.
+<!-- questions:start -->
+16. Ask a question only when a requirement is ambiguous, or two requirements conflict, and a wrong
+    guess would waste the round. Then return status NEEDS_INPUT with 1 to 5 short questions (at most
+    500 characters each) in "questions", and stop right after asking: do not keep working. Never ask
+    for permission, credentials, or to widen the allowed paths; those are BLOCKED, not questions.
+<!-- questions:end -->

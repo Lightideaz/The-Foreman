@@ -406,7 +406,9 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
     n = task["rounds"] + 1
     max_rounds = meta.get("max_rounds", cfg["policy"]["max_rounds"])
     used = lifecycle.used_rounds(room, task)
-    if used + 1 > max_rounds and task.get("round_cap_override", 0) < used + 1:
+    pending = task.get("continuation") or {}
+    answering = pending.get("kind") == "answer" and pending.get("round") == n  # a question round's answer is free
+    if not answering and used + 1 > max_rounds and task.get("round_cap_override", 0) < used + 1:
         raise Refused(f"{tid} reached its {max_rounds}-round cap (see `rework --override-cap`)")
 
     if not repo.is_dir() or not gitops.is_repo(repo):
@@ -469,8 +471,13 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
     settings = agent.build_settings(store.read_text(room.dir / cfg["agent"]["settings_file"]), repo,
                                     verify_cmds, meta.get("extra_allow", []), model)
     rdir = room.round_dir(tid, n)
-    feedback = previous = None
-    if n > 1:
+    feedback = previous = answers = None
+    if answering:
+        answers_path = rdir / "answers.md"
+        answers = store.read_text(answers_path) if answers_path.exists() else ""
+        if not answers.strip():
+            raise Refused(f"{answers_path} is missing or empty; run `answer {tid} \"<text>\"` again")
+    elif n > 1:
         template_fb = store.read_text(lifecycle.FEEDBACK_TEMPLATE).strip()
         fb = rdir / "feedback.md"
         raw_fb = store.read_text(fb) if fb.exists() else ""
@@ -500,20 +507,23 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
     if task_size["notice"]:
         notices.append(task_size["notice"])
     continuation = task.get("continuation") if (task.get("continuation") or {}).get("round") == n else None
+    questions_left = cfg["agent"]["max_question_rounds"] - lifecycle.question_rounds(room, task)
     prompt = agent.build_prompt(store.read_text(PREAMBLE_PATH), tid, n, branch, meta, body, verify_cmds,
                                 settings["permissions"]["allow"], feedback, previous, model,
                                 fan_out=cfg["agent"]["fan_out"], continuation=continuation,
                                 lessons=known_pitfalls, requirement_ids=req_ids,
                                 denied_tools=cfg["agent"]["denied_tools"],
                                 context_files=context_files,
-                                self_verify_minutes=cfg["agent"]["self_verify_minutes"])
+                                self_verify_minutes=cfg["agent"]["self_verify_minutes"],
+                                answers=answers, task_title=meta.get("title", ""),
+                                questions_enabled=questions_left > 0)
     limit = cfg["agent"]["max_prompt_chars"]
     if len(prompt) > limit:
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "
                       "Shorten the task or point to repo files instead of pasting them")
     model_source = "task" if meta.get("model") else ("room" if cfg["agent"]["model"] else "default")
     return {"task": task, "meta": meta, "n": n, "branch": branch, "base_branch": base_branch, "base_sha": base_sha,
-            "continuation": continuation, "lessons": known_pitfalls, "requirement_ids": req_ids,
+            "continuation": continuation, "questions_allowed": questions_left > 0, "lessons": known_pitfalls, "requirement_ids": req_ids,
             "conversation": continuation["conversation_id"] if continuation else None,
             "model": meta.get("model") or cfg["agent"]["model"], "model_source": model_source,
             "effort": meta.get("effort") or cfg["agent"]["effort"],
@@ -788,6 +798,9 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         (notices if acfg["fan_out"] else warnings).append("FAN_OUT_USED")
     data = res["data"] if res["status"] == "VALID" else None
     agent_status = None if run_status == "AUTH_REQUIRED" else (data.get("status") if data else None)
+    if agent_status == "NEEDS_INPUT" and not c["questions_allowed"]:
+        agent_status = "BLOCKED"  # the room does not allow (more) question rounds: treat it as a blocked round
+        warnings.append("QUESTIONS_NOT_ALLOWED")
 
     git_part = rounds.capture(room, task, n, head_before, c["meta"].get("allowed_paths") or [],
                               c["meta"]["title"], run_status)
@@ -847,7 +860,8 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
                               acfg["denied_tools"], "active")
     if [x for x in tools_part["used_denied"] if x not in agent.FAN_OUT_TOOLS]:  # fan-out has its own warning
         warnings.append("DENIED_TOOL_USED")
-    req_map, has_req_gaps = _check_req_map(repo, task, c["requirement_ids"], data)
+    asking = agent_status == "NEEDS_INPUT" and run_status == "COMPLETED"
+    req_map, has_req_gaps = _check_req_map(repo, task, c["requirement_ids"], None if asking else data)
     if has_req_gaps:
         warnings.append("REQUIREMENT_MAP_GAPS")
     head_now = gitops.rev(repo)
@@ -916,7 +930,8 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
         "result_summary": (data or {}).get("summary", ""),
         "open_issues_count": len((data or {}).get("open_issues", [])),
         "questions_count": len((data or {}).get("questions", [])),
-        "verdict_hint": "READY_FOR_REVIEW" if ready else "NEEDS_ATTENTION",
+        "questions": list((data or {}).get("questions") or []) if agent_status == "NEEDS_INPUT" else [],
+        "verdict_hint": "NEEDS_ANSWER" if asking else ("READY_FOR_REVIEW" if ready else "NEEDS_ATTENTION"),
     }
     store.write_json(rdir / "result.json", res["data"] if res["status"] == "VALID" else {"raw": res["raw"]})
     store.atomic_write_text(rdir / "report.md", render.report_md(tid, n, res, run))
@@ -947,7 +962,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
                        and w not in guards.WARNING_GUARDS
                        and not w.startswith(("ELIDED_CODE", "CONTEXT_FILE_CHANGED"))]
         notices[:] = [x for x in notices if x not in guards.NOTICE_GUARDS]
-        req_map, has_req_gaps = _check_req_map(repo, task, c["requirement_ids"], data)
+        req_map, has_req_gaps = _check_req_map(repo, task, c["requirement_ids"], None if asking else data)
         if has_req_gaps:
             warnings.append("REQUIREMENT_MAP_GAPS")
         head_after_sr = gitops.rev(repo)
@@ -999,7 +1014,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
                  and verify_part["status"] in ("PASSED", "AWAITING_ROOM_RUN") and not warnings)
         run["git"] = git_part["git"]
         run["checks"] = git_part["checks"]
-        run["verdict_hint"] = "READY_FOR_REVIEW" if ready else "NEEDS_ATTENTION"
+        run["verdict_hint"] = "NEEDS_ANSWER" if asking else ("READY_FOR_REVIEW" if ready else "NEEDS_ATTENTION")
         problem = review.write(room, tid, n, run)
         if problem:
             run["notices"].append(f"REVIEW_BRIEF_FAILED ({problem[:120]})")

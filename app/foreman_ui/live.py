@@ -342,6 +342,7 @@ def _round_summary(round_no: int, round_dir: Path, repo: Path | None) -> dict[st
         "status": run_data.get("run_status") if isinstance(run_data.get("run_status"), str) else None,
         "agent_status": run_data.get("agent_status") if isinstance(run_data.get("agent_status"), str) else None,
         "verdict": run_data.get("verdict_hint") if isinstance(run_data.get("verdict_hint"), str) else None,
+        "questions": [q for q in (run_data.get("questions") or []) if isinstance(q, str)][:5],
         "duration_s": duration_s,
         "started_at": run_data.get("started_at") if isinstance(run_data.get("started_at"), str) else None,
         "ended_at": run_data.get("ended_at") if isinstance(run_data.get("ended_at"), str) else None,

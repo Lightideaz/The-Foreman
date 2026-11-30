@@ -73,6 +73,10 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--override-cap", metavar="REASON")
     s.add_argument("--continue", dest="cont", action="store_true",
                    help="resume the executor conversation of a TIMED_OUT or INTERRUPTED round")
+    s = sub.add_parser("answer", help="answer the executor's questions (round ended NEEDS_INPUT) and prepare the next round")
+    s.add_argument("task")
+    s.add_argument("text", nargs="?", default=None, help="the answer; or use --file")
+    s.add_argument("--file", metavar="PATH", help="read the answer from a UTF-8 text file")
     s = sub.add_parser("rewind", help="move the task branch back to an earlier round's snapshot")
     s.add_argument("task")
     s.add_argument("--round", type=int, required=True, help="round number to return to")
@@ -778,6 +782,21 @@ def _rework(room: Room, args: argparse.Namespace) -> list[str]:
     return [f"{args.task} is ready for rework: write {path}, then run: dispatch {args.task}"]
 
 
+def _answer(room: Room, args: argparse.Namespace) -> list[str]:
+    if (args.text is None) == (args.file is None):
+        raise UsageError("answer needs the text or --file <path> (not both)")
+    if args.file is not None:
+        try:
+            text = Path(args.file).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise UsageError(f"cannot read {args.file}: {exc}") from None
+    else:
+        text = args.text
+    path = lifecycle.answer(room, args.task, text)
+    return [f"{args.task} answered ({path}); the next round continues the same executor conversation and does "
+            f"not use a round of the cap. Run: dispatch {args.task}"]
+
+
 def _lesson(room: Room, args: argparse.Namespace) -> list[str]:
     if args.action == "list":
         items = lessons.read(room.dir)
@@ -867,6 +886,7 @@ COMMANDS = {
     "dispatch": lambda room, a: dispatch.dispatch(room, a.task, a.allow_mentioned, a.ignore_mentioned),
     "verify": lambda room, a: lifecycle.manual_verify(room, a.task, a.owner_edit),
     "rework": _rework,
+    "answer": _answer,
     "rewind": lambda room, a: rewind.rewind(room, a.task, a.round, a.override_cap),
     "accept": lambda room, a: lifecycle.accept(room, a.task, a.message, a.skip_verify_gate),
     "reject": lambda room, a: lifecycle.reject(room, a.task, a.reason, a.stash_leftovers),

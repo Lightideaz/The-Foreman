@@ -55,6 +55,7 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "self_verify_minutes": (int, 10),
         "slash_commands": (bool, False),
         "fan_out": (bool, False),
+        "max_question_rounds": (int, 3),
         "denied_tools": (list, DEFAULT_DENIED_TOOLS),
         "context_files": (list, DEFAULT_CONTEXT_FILES),
     },
@@ -203,6 +204,8 @@ def _check_values(cfg: dict, where: str) -> None:
             raise ConfigError(f"{where}: {section}.{key} must be greater than zero")
     if cfg["agent"]["self_verify_minutes"] < 0:
         raise ConfigError(f"{where}: agent.self_verify_minutes must be 0 or greater")
+    if cfg["agent"]["max_question_rounds"] < 0:
+        raise ConfigError(f"{where}: agent.max_question_rounds must be 0 or greater")
 
 
 _ENV_ITEM = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$", re.S)

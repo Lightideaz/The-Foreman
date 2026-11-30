@@ -20,7 +20,11 @@ WRITE_TOOLS = {"write_file", "edit_file", "write_to_file", "replace_file_content
 # and agy has no permission rule kind that matches them by tool name (F27), so they are detected, not denied.
 FAN_OUT_TOOLS = {"subagent", "define_subagent", "invoke_subagent", "manage_subagents", "browser_subagent",
                  "run_workflow", "send_message", "manage_inbox", "schedule"}
-RESULT_STATUSES = ("DONE", "BLOCKED", "FAILED")
+RESULT_STATUSES = ("DONE", "BLOCKED", "FAILED", "NEEDS_INPUT")
+MAX_QUESTIONS = 5
+MAX_QUESTION_CHARS = 500
+QUESTIONS_START = "<!-- questions:start -->"
+QUESTIONS_END = "<!-- questions:end -->"
 OUTCOMES = ("passed", "failed", "denied", "not_run")
 REQUIRED_KEYS = ("status", "summary", "files_changed", "commands_run", "questions", "open_issues")
 
@@ -217,7 +221,9 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
                  continuation: dict | None = None, lessons: list[str] | None = None,
                  requirement_ids: list[str] | None = None, denied_tools: list[str] | None = None,
                  context_files: list[tuple[str, str]] | dict[str, str] | None = None,
-                 self_verify_minutes: int = 10) -> str:
+                 self_verify_minutes: int = 10, answers: str | None = None, task_title: str = "",
+                 questions_enabled: bool = True) -> str:
+    preamble = apply_questions_rule(preamble, questions_enabled)
     allowed = meta.get("allowed_paths") or []
     lines = [
         "## Task metadata",
@@ -248,7 +254,14 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
     else:
         lines.append("- Commands you may run (exactly as written, one at a time; anything else ends your run):")
         lines += [f"  - {describe_rule(r)}" for r in allow_rules] if allow_rules else ["  - (none)"]
-    if continuation:
+    if continuation and continuation.get("kind") == "answer" and answers is not None:
+        # The conversation already holds the preamble and the task: send the answers and a one-line reminder.
+        head = (f"## Answers to your questions\n\nThis is the same task ({tid}"
+                + (f": {task_title}" if task_title else "")
+                + f"). Your questions from round {continuation['of_round']} are answered in the data block below. "
+                "Continue the task from where you stopped; the rules from the start of this conversation still apply.")
+        parts = [head, fenced_answer(answers), "\n".join(lines)]
+    elif continuation:
         # The same conversation already holds the preamble and the task: send only what is new.
         head = (f"## Continue task {tid}\n\nRound {continuation['of_round']} stopped before you finished "
                 f"({continuation['reason']}). The Foreman saved your partial work; it is in the working tree "
@@ -269,6 +282,25 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
     if feedback:
         parts.append("## Feedback from Claude for this round\n\n" + feedback.strip())
     return "\n\n".join(parts) + "\n"
+
+
+def fenced_answer(text: str) -> str:
+    """The manager's answer inside a fenced block that its own content cannot close."""
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}text\n{text.strip()}\n{fence}"
+
+
+def apply_questions_rule(preamble: str, enabled: bool) -> str:
+    """Keep the optional NEEDS_INPUT rule (between the questions markers) or drop it; the markers never reach the prompt."""
+    start, end = preamble.find(QUESTIONS_START), preamble.find(QUESTIONS_END)
+    if start < 0 or end < start:
+        return preamble
+    tail = preamble[end + len(QUESTIONS_END):].lstrip("\n")
+    if not enabled:
+        return preamble[:start].rstrip() + "\n" + tail
+    inner = preamble[start + len(QUESTIONS_START):end].strip("\n")
+    return preamble[:start] + inner + "\n" + tail
 
 
 def _fmt_minutes(minutes: float) -> str:
@@ -456,7 +488,7 @@ def validate_result(obj: Any) -> list[str]:
                 if k not in REQUIRED_KEYS and k not in ("blocked_reason", "requirement_map")]
     problems += [f"missing key {k!r}" for k in REQUIRED_KEYS if k not in obj]
     if obj.get("status") not in RESULT_STATUSES:
-        problems.append("status must be DONE, BLOCKED or FAILED")
+        problems.append("status must be DONE, BLOCKED, FAILED or NEEDS_INPUT")
     if not isinstance(obj.get("summary", ""), str):
         problems.append("summary must be a string")
     for item in obj.get("files_changed", []) if isinstance(obj.get("files_changed"), list) else [None]:
@@ -478,6 +510,13 @@ def validate_result(obj: Any) -> list[str]:
             and all(isinstance(e.get(k), list) and all(isinstance(x, str) for x in e.get(k)) for k in ("files", "tests"))
             for e in rmap)):
         problems.append("requirement_map entries need an id and lists of files and tests")
+    if obj.get("status") == "NEEDS_INPUT":
+        qs = obj.get("questions")
+        if isinstance(qs, list) and all(isinstance(x, str) for x in qs):
+            if not 1 <= len(qs) <= MAX_QUESTIONS:
+                problems.append(f"status NEEDS_INPUT needs 1 to {MAX_QUESTIONS} questions")
+            elif any(not x.strip() or len(x) > MAX_QUESTION_CHARS for x in qs):
+                problems.append(f"each question must be 1 to {MAX_QUESTION_CHARS} characters")
     if obj.get("status") == "BLOCKED" and not str(obj.get("blocked_reason", "")).strip():
         problems.append("status BLOCKED needs blocked_reason")
     return problems

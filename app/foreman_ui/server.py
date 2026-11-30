@@ -453,7 +453,7 @@ class UIServer(ThreadingHTTPServer):
                     self._alerted_rounds.add(key)
 
                     hint = data.get("verdict_hint")
-                    if not hint or hint not in ("READY_FOR_REVIEW", "NEEDS_ATTENTION"):
+                    if not hint or hint not in ("READY_FOR_REVIEW", "NEEDS_ATTENTION", "NEEDS_ANSWER"):
                         hint = "READY_FOR_REVIEW" if data.get("run_status") == "COMPLETED" and not data.get("warnings") else "NEEDS_ATTENTION"
 
                     msg = f"{tdir.name} finished: {hint}"

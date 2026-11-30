@@ -239,6 +239,15 @@ def main(argv):
     elif scenario == "blocked":
         em.result(answer(status="BLOCKED", summary="cannot decide", blocked_reason="needs a product decision",
                          commands=[]))
+    elif scenario in ("needs_input", "ask_then_done"):
+        if scenario == "ask_then_done" and "## Answers to your questions" in prompt:
+            em.write("src/greet.js", "// farewell added after the answer\n")
+            em.result(answer(files=[{"path": "src/greet.js", "change": "added a line"}], commands=run_verify(em, cmds)))
+        else:
+            em.result(answer(status="NEEDS_INPUT", summary="two requirements conflict",
+                             questions=["Should greet() trim the name?", "Keep the old export name?"]))
+    elif scenario == "needs_input_invalid":
+        em.result(answer(status="NEEDS_INPUT", summary="asks nothing", questions=[]))
     elif scenario == "invalid_json":
         em.result(response="I did it, trust me.")
     elif scenario == "aborted_on_ask":

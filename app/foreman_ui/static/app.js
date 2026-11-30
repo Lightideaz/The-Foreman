@@ -745,6 +745,12 @@ function renderEvidenceInto(row, body, chipSlot, withRoom) {
     }) : el("span", { class: "muted", text: t("ev.no_verify") })));
     parts.push(el("div", { class: "chips" }, evidenceChips(l.run)));
     if (l.run.verdict_hint) parts.push(el("p", { class: "muted small", text: t("ev.hint", { hint: l.run.verdict_hint }) }));
+    if (l.run.verdict_hint === "NEEDS_ANSWER") {
+      parts.push(el("div", { class: "banner warn", text: t("ev.needs_answer", { task: l.task }) }));
+      (l.run.questions || []).forEach((q, i) => {
+        parts.push(el("p", { class: "small", text: t("ev.question_item", { n: i + 1, text: String(q) }) }));
+      });
+    }
     const warnings = l.run.warnings || [];
     if (warnings.length) parts.push(el("p", { class: "small", text: t("ev.warnings", { list: warnings.join(", ") }) }));
   }
@@ -3965,6 +3971,9 @@ function renderReview() {
   const warnBanners = [];
   if (r.run_status === "AUTH_REQUIRED") {
     warnBanners.push(el("div", { class: "banner warn", text: t("auth.required_msg") }));
+  }
+  if (r.verdict === "NEEDS_ANSWER") {
+    warnBanners.push(el("div", { class: "banner warn", text: t("rv.needs_answer", { task: r.task }) }));
   }
   if (warnings.length) {
     warnBanners.push(el("div", { class: "banner warn", text: t("rv.warnings_label", { list: warnings.join(", ") }) }));

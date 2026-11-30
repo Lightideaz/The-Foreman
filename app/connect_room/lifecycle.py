@@ -81,9 +81,52 @@ def used_rounds(room: Room, task: dict) -> int:
     used = 0
     for r_no in range(1, total + 1):
         run = store.read_json(room.round_dir(tid, r_no) / "run.json", default=None)
-        if not is_empty_round(run):
+        if not is_empty_round(run) and not is_answer_round(run):
             used += 1
     return used
+
+
+def is_answer_round(run: dict | None) -> bool:
+    """True for a round that only continues a conversation after the manager answered the executor's questions."""
+    return isinstance(run, dict) and (run.get("continuation") or {}).get("kind") == "answer"
+
+
+def question_rounds(room: Room, task: dict) -> int:
+    """How many rounds of this task ended with the executor asking questions (NEEDS_INPUT)."""
+    tid, count = task["id"], 0
+    for r_no in range(1, int(task.get("rounds") or 0) + 1):
+        run = store.read_json(room.round_dir(tid, r_no) / "run.json", default=None)
+        if isinstance(run, dict) and run.get("agent_status") == "NEEDS_INPUT":
+            count += 1
+    return count
+
+
+def answer(room: Room, tid: str, text: str) -> Path:
+    """Record the manager's answer to the executor's questions and prepare the next round as a continuation
+    of the same conversation. It does not count against the round cap."""
+    if not text.strip():
+        raise UsageError("the answer must not be empty")
+    with locked(room, f"answer {tid}"):
+        task = room.load_task(tid)
+        if task["status"] != "AWAITING_REVIEW":
+            raise Refused(f"{tid} is {task['status']}; answer needs AWAITING_REVIEW")
+        n = task["rounds"]
+        prev = store.read_json(room.round_dir(tid, n) / "run.json", default={}) or {}
+        if prev.get("agent_status") != "NEEDS_INPUT" or prev.get("verdict_hint") != "NEEDS_ANSWER":
+            raise Refused(f"round {n} of {tid} did not end with questions (NEEDS_INPUT); use rework instead")
+        conversation = (prev.get("agent") or {}).get("conversation_id") or task.get("last_conversation_id")
+        if not conversation:
+            raise Refused(f"round {n} recorded no executor conversation to continue; use a plain rework")
+        nxt = n + 1
+        rdir = room.round_dir(tid, nxt)
+        rdir.mkdir(parents=True, exist_ok=True)
+        store.atomic_write_text(rdir / "answers.md", text.strip() + "\n")
+        task["continuation"] = {"of_round": n, "conversation_id": conversation, "reason": "NEEDS_INPUT",
+                                "kind": "answer", "round": nxt}
+        transition(task, "REWORK_READY", f"round {nxt} prepared (answers the questions of round {n})")
+        room.save_task(task)
+        room.event("answer_recorded", tid, nxt, of_round=n)
+    return rdir / "answers.md"
 
 
 def continuation_feedback(run_status: str, of_round: int) -> str:

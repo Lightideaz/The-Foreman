@@ -50,6 +50,9 @@ WARNING_TEXT = {
     "AUTH_REQUIRED": "agy needs you to sign in; open Antigravity or run `agy` and sign in",
     "TASK_LOOKS_BIG": "the task looks large for one round based on its size or similar past rounds, so consider splitting it",
     "MERGED_MANUALLY": "the task's work reached the base branch outside accept and was marked merged by hand",
+    "NEEDS_INPUT": "the executor stopped to ask questions; answer them with `answer`",
+    "NEEDS_ANSWER": "the round ended with questions for the manager and waits for an answer",
+    "QUESTIONS_NOT_ALLOWED": "the executor asked questions but this room allows no (more) question rounds, so the round counts as blocked",
 }
 
 # Generic risk signals in added lines (no project specifics: the tool is project-neutral).
@@ -340,6 +343,11 @@ def build(tid: str, n: int, title: str, body: str, run: dict, repo: Path, protec
     summary = str(run.get("result_summary") or "").strip()
     if summary:
         lines += ["## Executor's summary (claim)", "", " ".join(summary.split())[:1200], ""]
+    asked = [str(q).strip() for q in run.get("questions") or [] if str(q).strip()]
+    if run.get("verdict_hint") == "NEEDS_ANSWER" and asked:
+        lines += ["## Questions from the executor", ""] + [f"{i}. {q}" for i, q in enumerate(asked, 1)]
+        lines += ["", f"Answer with `answer {tid} \"<text>\"` (or `--file <path>`); the next round continues "
+                  "the same conversation and does not use a round of the cap.", ""]
     if run.get("open_issues_count") or run.get("questions_count"):
         lines += [f"Open issues: {run.get('open_issues_count', 0)}, questions: {run.get('questions_count', 0)}"
                   " (see report.md)", ""]

@@ -217,6 +217,9 @@ def summary(run: dict, round_dir: str) -> list[str]:
     lines.append(f"details: {round_dir}" + (" | read review.md first" if run.get("review") else ""))
     if run.get("run_status") == "AUTH_REQUIRED":
         lines.append(f"next: open Antigravity (or run `agy`) and sign in, then dispatch {run['task_id']} again")
+    elif run.get("verdict_hint") == "NEEDS_ANSWER":
+        lines += [f"question: {' '.join(str(q).split())[:200]}" for q in (run.get("questions") or [])[:5]]
+        lines.append(f"next: answer with `answer {run['task_id']} \"<text>\"`, then dispatch {run['task_id']} again")
     elif git.get("branch"):
         step = f", run `verify {run['task_id']}`" if awaiting else ""
         lines.append(f"next: review `git diff {run.get('base_branch', 'main')}...{git['branch']}`{step},"

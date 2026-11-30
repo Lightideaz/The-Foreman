@@ -3,7 +3,7 @@
   "additionalProperties": false,
   "required": ["status", "summary", "files_changed", "commands_run", "questions", "open_issues"],
   "properties": {
-    "status": { "type": "string", "enum": ["DONE", "BLOCKED", "FAILED"] },
+    "status": { "type": "string", "enum": ["DONE", "BLOCKED", "FAILED", "NEEDS_INPUT"] },
     "summary": { "type": "string" },
     "files_changed": {
       "type": "array",
@@ -45,7 +45,7 @@
         }
       }
     },
-    "questions": { "type": "array", "items": { "type": "string" } },
+    "questions": { "type": "array", "maxItems": 5, "items": { "type": "string", "maxLength": 500 } },
     "open_issues": { "type": "array", "items": { "type": "string" } }
   }
 }
