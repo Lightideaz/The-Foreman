@@ -9,6 +9,11 @@ from . import proc
 from .errors import RoomError
 
 SNAPSHOT_IDENTITY = ["-c", "user.name=The Foreman", "-c", "user.email=foreman@localhost"]
+# The snapshot runs no repo hooks (owner decision 2026-12-02): it only records what the executor wrote.
+# A repo hook would run executor-editable config (linter, formatter) on the host before review, could
+# rewrite the executor's files, and a failing hook would lose the record. Repo checks belong to verify.
+# Pointing core.hooksPath at the null device turns off every hook, including a repo's own hooksPath.
+NO_HOOKS = ["-c", f"core.hooksPath={os.devnull}"]
 _BASE = ["-c", "core.quotepath=false"]
 
 
@@ -123,12 +128,12 @@ def changed_files(repo: Path, since: str) -> list[dict]:
 
 
 def snapshot(repo: Path, message: str, timeout: float = 300) -> dict:
-    """Stage everything and commit with the Foreman identity. Hooks run normally."""
+    """Stage everything and commit with the Foreman identity, with every repo hook off (NO_HOOKS)."""
     run(repo, "add", "-A")
     if run(repo, "diff", "--cached", "--quiet", check=False).returncode == 0:
         return {"outcome": "NO_CHANGES", "sha": None, "output": ""}
     try:
-        r = run(repo, "commit", "-m", message, extra=SNAPSHOT_IDENTITY, timeout=timeout, check=False)
+        r = run(repo, "commit", "-m", message, extra=SNAPSHOT_IDENTITY + NO_HOOKS, timeout=timeout, check=False)
     except GitError as exc:
         return {"outcome": "FAILED_HOOK", "sha": None, "output": str(exc)}
     if r.returncode != 0:

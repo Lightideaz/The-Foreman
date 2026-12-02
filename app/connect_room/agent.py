@@ -95,6 +95,25 @@ def build_settings(base_text: str, repo: Path, verify_cmds: list[str], extra_all
     return settings
 
 
+def denied_commands(deny_rules: list[str], commands: list[str]) -> list[tuple[str, str]]:
+    """(command, rule) for each command that a `command(regex:...)` deny rule refuses, so the
+    executor would be told to run a check it cannot run. Rules Python cannot compile are skipped."""
+    out: list[tuple[str, str]] = []
+    for cmd in commands:
+        for rule in deny_rules:
+            m = re.fullmatch(r"command\(regex:(.*)\)", str(rule), re.S)
+            if not m:
+                continue
+            try:
+                hit = re.search(m.group(1), cmd.strip())
+            except re.error:
+                continue
+            if hit:
+                out.append((cmd, rule))
+                break
+    return out
+
+
 def _unescape_exact(pattern: str) -> str | None:
     """The literal command behind ^escaped$, or None if the pattern is a real regex."""
     if len(pattern) < 2 or not (pattern.startswith("^") and pattern.endswith("$")):
@@ -241,7 +260,8 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
                  requirement_ids: list[str] | None = None, denied_tools: list[str] | None = None,
                  context_files: list[tuple[str, str]] | dict[str, str] | None = None,
                  self_verify_minutes: int = 10, answers: str | None = None, task_title: str = "",
-                 questions_enabled: bool = True, locked: list[str] | None = None) -> str:
+                 questions_enabled: bool = True, locked: list[str] | None = None,
+                 denied_checks: list[str] | None = None) -> str:
     preamble = apply_questions_rule(preamble, questions_enabled)
     allowed = meta.get("allowed_paths") or []
     lines = [
@@ -253,6 +273,9 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
         "- Verification commands (run after your last edit):",
     ]
     lines += [f"  - {c}" for c in verify_cmds] if verify_cmds else ["  - (none)"]
+    if denied_checks:
+        lines.append("- Checks the room rules deny you (do not try them; The Foreman runs them after your "
+                     "round and reports the result): " + "; ".join(denied_checks))
     if locked:
         lines.append("- Locked files (manager tests: read, do not edit; edits are denied and flagged): "
                      + ", ".join(locked))

@@ -476,6 +476,10 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
     model = cfg["agent"]["permission_model"]
     settings = agent.build_settings(store.read_text(room.dir / cfg["agent"]["settings_file"]), repo,
                                     verify_cmds, meta.get("extra_allow", []), model, locked=locked_files)
+    denied_checks = [cmd for cmd, _ in agent.denied_commands(
+        settings["permissions"]["deny"], config.acceptance_commands(meta) + verify_cmds)]
+    for cmd in denied_checks:
+        notices.append(f"CHECK_DENIED_TO_EXECUTOR ({cmd}: a deny rule refuses it; only The Foreman can run it)")
     rdir = room.round_dir(tid, n)
     feedback = previous = answers = None
     if answering:
@@ -522,7 +526,8 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
                                 context_files=context_files,
                                 self_verify_minutes=cfg["agent"]["self_verify_minutes"],
                                 answers=answers, task_title=meta.get("title", ""),
-                                questions_enabled=questions_left > 0, locked=locked_files)
+                                questions_enabled=questions_left > 0, locked=locked_files,
+                                denied_checks=denied_checks)
     limit = cfg["agent"]["max_prompt_chars"]
     if len(prompt) > limit:
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "
@@ -855,7 +860,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     eligible = (run_status == "COMPLETED" and agent_status == "DONE"
                 and git_part["git"]["snapshot"] in ("COMMITTED", "NO_CHANGES"))
     inner = None
-    if cfg["verify"]["inner_loop"] and c["verify_cmds"]:
+    if cfg["verify"]["inner_loop"] and innerloop.loop_commands(c["meta"], c["verify_cmds"]):
         last_conv = envelope.get("conversation_id") or parsed["conversation_id"] or conversation
 
         def launch(fix_prompt, conv, minutes, out_p, err_p):

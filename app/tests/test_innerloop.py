@@ -47,6 +47,23 @@ class InnerLoopCase(RoomCase):
         return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
 
+class AcceptanceInLoopTests(InnerLoopCase):
+    verify = ()
+
+    def test_loop_commands_put_acceptance_first_without_duplicates(self):
+        meta = {"acceptance": ["a", "b"]}
+        self.assertEqual(innerloop.loop_commands(meta, ["b", "c"]), ["a", "b", "c"])
+        self.assertEqual(innerloop.loop_commands({}, ["c"]), ["c"])
+
+    def test_acceptance_commands_alone_start_the_loop(self):
+        tid, run, out = self.run_loop("fix_loop", verify=[], extra=f"acceptance = [{q(CHECK)}]")
+        loop = run["inner_loop"]
+        self.assertEqual(loop["stopped_because"], "passed")
+        self.assertEqual(loop["iterations"][0]["verify"]["commands"][0]["command"], CHECK)
+        prompt = (self.room / "tasks" / tid / "rounds" / "1" / "inner" / "1" / "prompt.md").read_text(encoding="utf-8")
+        self.assertIn("FAIL greet: expected fixed", prompt)
+
+
 class InnerLoopTests(InnerLoopCase):
     def test_code_failure_is_fixed_in_the_same_conversation(self):
         tid, run, out = self.run_loop("fix_loop")

@@ -117,7 +117,7 @@ ROOM dispatch T-0007          # run as a BACKGROUND command; you are notified wh
 
 ## 6. Reviewing a round
 
-Review in this order, and never accept on the report alone:
+Review in this order, and never accept on the report alone. `ROOM report T-0007` gives each round's facts in at most 15 lines (model, minutes, tokens, run status, verdict, verify and acceptance results, commits made after the agent, denied actions, warnings); start there instead of raw run.json or logs.
 
 0. **`rounds\<n>\review.md` first.** One page: requirements, warnings with their meaning, checks with failure classes, diff stats, the hunks to read first, the requirement map and the inner loop's iterations. Then read the flagged hunks and the contracts; read generated tests and fixtures only when the brief gives a reason.
    - A verify failure of class `environment` or `timeout` is the machine, not the code: fix the environment or tell the user; do not rework.
@@ -133,7 +133,8 @@ Review in this order, and never accept on the report alone:
      - **Allowlist model:** the bypass is silent. Signs to look for: a command that failed with `EPERM` and then succeeded unchanged, or notes mentioning "BypassSandbox".
    - `SCOPE_VIOLATION`, `PROTECTED_PATH`, `AGENT_COMMITTED`.
    - `SENSITIVE_FILES`: escalate to the user.
-   - `SNAPSHOT_FAILED` (usually a project hook).
+   - `SNAPSHOT_FAILED` (the snapshot commit failed; repo hooks never run for it, so read the git error).
+   - Notice `CHECK_DENIED_TO_EXECUTOR`: a verify or acceptance command matches a deny rule, so only The Foreman (host gate or inner loop) can run it.
 3. **The actual change:** `git diff <base>...room/T-0007`. Read it at the depth the risk deserves.
 4. **Verification, only after you have read the diff:**
    - With `room_run = "after_review"` (the default), the summary shows `AWAITING_ROOM_RUN`. Run `ROOM verify T-0007`.
@@ -223,6 +224,7 @@ ROOM status [--json]
 ROOM new "<title>"
 ROOM dispatch T-NNNN                 # background
 ROOM show T-NNNN [--round N] [--diff]
+ROOM report T-NNNN [--round N]       # short facts per round; read this before run.json or logs
 ROOM verify T-NNNN
 ROOM rework T-NNNN [--override-cap "<reason>"] [--continue]
 ROOM accept T-NNNN -m "<commit message>" [--skip-verify-gate "<reason>"]

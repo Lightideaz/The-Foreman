@@ -22,7 +22,7 @@ WARNING_TEXT = {
     "SCOPE_VIOLATION": "files changed outside allowed_paths",
     "PROTECTED_PATH": "a protected path was touched",
     "SENSITIVE_FILES": "a file that looks like a secret was written; no snapshot was taken",
-    "SNAPSHOT_FAILED": "a git hook rejected the snapshot commit",
+    "SNAPSHOT_FAILED": "the snapshot commit failed (repo hooks do not run for it)",
     "VERIFY_SKIPPED": "the task has no verify commands",
     "RECOVERED": "the dispatcher died; this round was recovered",
     "ROOM_ERROR": "The Foreman itself failed during the round",

@@ -12,7 +12,7 @@ import traceback
 import urllib.parse
 from pathlib import Path
 
-from . import __version__, agent, config, container, dispatch, gitops, lessons, lifecycle, lock, proc, queue, receipt, render, rewind, roomtoml_edit, store
+from . import __version__, agent, config, container, dispatch, gitops, lessons, lifecycle, lock, proc, queue, receipt, render, report, rewind, roomtoml_edit, store
 from .errors import ConfigError, RoomError, UsageError, Refused
 from .state import Room, new_room_state, resolve_room_dir
 
@@ -62,6 +62,9 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--round", type=int)
     s.add_argument("--diff", action="store_true", help="append the task's diff stat")
     s.add_argument("--json", action="store_true", help="round evidence and report as JSON")
+    s = sub.add_parser("report", help="short facts per round (model, tokens, verify, denied, warnings)")
+    s.add_argument("task")
+    s.add_argument("--round", type=int)
     s = sub.add_parser("receipt", help="print a Markdown PR receipt for a task")
     s.add_argument("task")
     s = sub.add_parser("verify", help="re-run the verify commands on the current tree")
@@ -692,6 +695,34 @@ def machine_checks(agent_command: str | None = None, docker: bool = True, room: 
     return res
 
 
+SHIM_SUFFIXES = (".cmd", ".bat", ".ps1")
+
+
+def sandbox_unreadable(commands: list[str]) -> list[tuple[str, str]]:
+    """(program, path) for each verify program, or the `node` behind a script shim, that resolves under %APPDATA%
+    (Roaming). The agy sandbox cannot read there (DESIGN F9), so such a command cannot start inside it."""
+    roaming = os.environ.get("APPDATA", "")
+    if not roaming:
+        return []
+    root = os.path.join(os.path.normcase(os.path.abspath(roaming)), "")
+    names: list[str] = []
+    for cmd in commands:
+        text = cmd.strip()
+        quote = text[:1] if text[:1] in ('"', "'") else ""
+        first = text[1:].split(quote, 1)[0] if quote else text.split(" ", 1)[0]
+        name = Path(first).stem.lower() if first else ""
+        if name and name not in names:
+            names.append(name)
+    out = []
+    for name in names:
+        found = shutil.which(name)
+        if found and Path(found).suffix.lower() in SHIM_SUFFIXES and "node" not in names:
+            names.append("node")  # a script shim starts node, which must be readable too
+        if found and os.path.normcase(os.path.abspath(found)).startswith(root):
+            out.append((name, found))
+    return out
+
+
 def doctor_results(room_dir: Path) -> list[dict]:
     res = _Results()
     _check_tools(res)
@@ -757,6 +788,18 @@ def doctor_results(room_dir: Path) -> list[dict]:
         if not shutil.which(ct["engine"]) and not Path(ct["engine"]).exists():
             res.add("FAIL", "container_engine", f"container engine not found: {ct['engine']}",
                     "Install and start Docker Desktop, or set verify.inner_loop = 0", LINKS["docker"])
+    if model == "sandbox":
+        unreadable = sandbox_unreadable(cfg["verify"]["always_commands"] + cfg["verify"]["default_commands"])
+        if unreadable:
+            where = ", ".join(f"{name} ({path})" for name, path in unreadable)
+            if cfg["verify"]["inner_loop"]:
+                res.add("INFO", "sandbox_programs", f"the executor cannot run these in its sandbox (under %APPDATA%): "
+                        f"{where}; the inner loop runs the checks in the container")
+            else:
+                res.add("WARN", "sandbox_programs", f"the executor cannot run verify in its sandbox: {where} is "
+                        "under %APPDATA%, which the agy sandbox cannot read (F9)",
+                        "Turn on the inner loop (verify.inner_loop and [container]) or install Node outside "
+                        "%APPDATA% (for example FNM_DIR on another drive)")
     if not cfg["verify"]["default_commands"] and not cfg["verify"]["always_commands"]:
         res.add("WARN", "verify_commands",
                 "verify.default_commands is empty: tasks without `verify` get no verification",
@@ -893,6 +936,7 @@ COMMANDS = {
     "status": cmd_status,
     "show": cmd_show,
     "receipt": lambda room, a: receipt.build(room, a.task).rstrip("\n").splitlines(),
+    "report": lambda room, a: report.build(room, a.task, a.round),
     "new": _new,
     "dispatch": lambda room, a: dispatch.dispatch(room, a.task, a.allow_mentioned, a.ignore_mentioned),
     "verify": lambda room, a: lifecycle.manual_verify(room, a.task, a.owner_edit),

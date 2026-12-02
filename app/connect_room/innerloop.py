@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-from . import agent, canary, classify, container, gitops, review, rounds, store, verify
+from . import agent, canary, classify, config, container, gitops, review, rounds, store, verify
 
 # Warnings that need the manager: the loop never starts, or stops, when one of them is present.
 BLOCKING = ("SCOPE_VIOLATION", "PROTECTED_PATH", "SENSITIVE_FILES", "AGENT_COMMITTED", "FAN_OUT_USED",
@@ -59,6 +59,13 @@ def fix_prompt(tid: str, n: int, k: int, max_k: int, verify_cmds: list[str], fai
     return "\n".join(parts) + "\n"
 
 
+def loop_commands(meta: dict, verify_cmds: list[str]) -> list[str]:
+    """What the loop runs in the container: the task's acceptance commands first (like the host gate),
+    then the verify commands, de-duplicated."""
+    out = config.acceptance_commands(meta)
+    return out + [cmd for cmd in verify_cmds if cmd not in out]
+
+
 def _signature(result: dict) -> tuple:
     return tuple((r["command"], r.get("failure_evidence")) for r in result["commands"]
                  if r["room_exit_code"] != 0 or r["timed_out"])
@@ -90,11 +97,12 @@ def run(room, c: dict, launch: Launcher, conversation: str | None, start_warning
     deadline = time.monotonic() + cfg["verify"]["inner_loop_minutes"] * 60
     marker = room.dir / "STOP_REQUESTED"
     allowed, title = c["meta"].get("allowed_paths") or [], c["meta"]["title"]
+    cmds = loop_commands(c["meta"], c["verify_cmds"])
     last, previous_sig, k = None, None, 0
     while True:
         idir = rdir / "inner" / str(k)
         head = gitops.rev(repo)
-        result = container.verify(ct, cfg["project"]["name"], repo, head, c["verify_cmds"], idir,
+        result = container.verify(ct, cfg["project"]["name"], repo, head, cmds, idir,
                                   cfg["verify"]["timeout_minutes"])
         entry = record["iterations"][-1] if record["iterations"] and record["iterations"][-1]["k"] == k else None
         if entry is None:
@@ -147,7 +155,7 @@ def run(room, c: dict, launch: Launcher, conversation: str | None, start_warning
         failing = [r for r in result["commands"] if r["room_exit_code"] != 0 or r["timed_out"]]
         logs = {r["command"]: (rdir / "inner" / str(k - 1) / r["log"]).read_bytes().decode("utf-8", "replace")
                 for r in failing if (rdir / "inner" / str(k - 1) / r["log"]).exists()}
-        prompt = fix_prompt(task["id"], n, k, max_k, c["verify_cmds"], failing, logs)
+        prompt = fix_prompt(task["id"], n, k, max_k, cmds, failing, logs)
         store.atomic_write_text(idir / "prompt.md", prompt)
         out_path, err_path = idir / "agy-stdout.jsonl", idir / "agy-stderr.log"
         minutes = max(1.0, round((deadline - time.monotonic()) / 60, 1))

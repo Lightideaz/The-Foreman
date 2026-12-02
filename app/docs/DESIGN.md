@@ -425,8 +425,11 @@ dispatch T
 13  checks: scope (allowed_paths) · protected_paths · sensitive_patterns
 14  snapshot:
       sensitive file present → SKIPPED_SENSITIVE (tree left as is)
-      changes present        → `git add -A` + commit as "The Foreman" (hooks run normally,
-                               5-minute timeout) → COMMITTED, or FAILED_HOOK (hook output saved)
+      changes present        → `git add -A` + commit as "The Foreman" with every repo hook off
+                               (`core.hooksPath` = the null device: the snapshot only
+                               records what the executor wrote; repo hooks would run executor-editable
+                               config on the host before review), 5-minute timeout → COMMITTED, or
+                               FAILED_HOOK (git error output saved)
       no changes             → NO_CHANGES
 15  verify:
       agent evidence  for each verify command, its last sandboxed run after the last file edit,
@@ -722,7 +725,7 @@ This produces one commit per task. Each project's commit-message convention for 
 | Out-of-scope edits | `allowed_paths` | warning `SCOPE_VIOLATION` | review / reject |
 | Protected path touched | `protected_paths` | warning `PROTECTED_PATH` | review |
 | Sensitive file | patterns | snapshot `SKIPPED_SENSITIVE` | user decision |
-| Hook rejects snapshot | commit exit code | snapshot `FAILED_HOOK` | Claude |
+| Snapshot commit fails (repo hooks never run for it) | commit exit code | snapshot `FAILED_HOOK` | Claude |
 | Verification fails | exit codes | verify `FAILED` | rework / fix |
 | room.py killed mid-run | stale lock on the next command | `INTERRUPTED` + `recovered`, partial snapshot | Claude |
 | room.py internal error | exception | `ROOM_ERROR`, agent tree killed, exit 1 | Claude → user |
@@ -785,13 +788,14 @@ services   = []                 # e.g. [{ name = "db", image = "postgres@sha256:
 ### 15.4 Loop algorithm
 
 ```
-after step 15 of dispatch (§8), when inner_loop > 0:
+after step 15 of dispatch (§8), when inner_loop > 0 and the task has acceptance or verify commands:
  eligible only if: run COMPLETED · executor DONE · snapshot COMMITTED or NO_CHANGES ·
                    no SCOPE_VIOLATION, PROTECTED_PATH, SENSITIVE_FILES, AGENT_COMMITTED, FAN_OUT_USED,
                    CLAIM_MISMATCH (these need the manager)          else stopped_because = "not_eligible"
  k = 0
  loop:
-   container verify of the snapshot commit (§15.5) → rows with failure classes (§8)
+   container verify of the snapshot commit (§15.5): the task's acceptance commands first,
+   then its verify commands (de-duplicated) → rows with failure classes (§8)
    all passed                          → stopped_because = "passed"
    any environment or timeout class    → stopped_because = "environment"   (code cannot fix it)
    k == N                              → stopped_because = "max_iterations"

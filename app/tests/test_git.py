@@ -74,13 +74,31 @@ class SnapshotTests(GitCase):
     def test_snapshot_without_changes(self):
         self.assertEqual(gitops.snapshot(self.repo, "m")["outcome"], "NO_CHANGES")
 
-    def test_failing_hook_is_recorded_not_bypassed(self):
-        self.fail_hook()
+    def test_snapshot_runs_no_repo_hooks(self):
+        for name in ("pre-commit", "commit-msg", "prepare-commit-msg", "post-commit"):
+            self.fail_hook(name)
+        marker = self.repo.parent / "hook-ran.txt"
+        (self.repo / ".git" / "hooks" / "post-commit").write_text(
+            f"#!/bin/sh\necho ran > '{marker.as_posix()}'\n", encoding="utf-8", newline="\n")
         self.write("src/a.js")
         snap = gitops.snapshot(self.repo, "m")
-        self.assertEqual(snap["outcome"], "FAILED_HOOK")
-        self.assertIn("hook says no", snap["output"])
-        self.assertEqual(gitops.rev(self.repo), self.base)
+        self.assertEqual(snap["outcome"], "COMMITTED", snap["output"])
+        self.assertNotEqual(gitops.rev(self.repo), self.base)
+        self.assertFalse(marker.exists())
+        self.assertEqual(gitops.dirty_entries(self.repo), [])
+
+    def test_snapshot_ignores_a_husky_hooks_path(self):
+        hooks_dir = self.repo / ".husky"
+        hooks_dir.mkdir()
+        (hooks_dir / "pre-commit").write_text("#!/bin/sh\necho husky says no\nexit 1\n",
+                                              encoding="utf-8", newline="\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "husky", "--no-verify")
+        git(self.repo, "config", "core.hooksPath", ".husky")
+        self.write("src/a.js")
+        snap = gitops.snapshot(self.repo, "m")
+        self.assertEqual(snap["outcome"], "COMMITTED", snap["output"])
+        self.assertEqual(gitops.dirty_entries(self.repo), [])
 
     def test_squash_merge_and_its_failure_path(self):
         gitops.create_branch(self.repo, "room/T-0001", "main")
