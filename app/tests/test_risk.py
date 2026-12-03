@@ -32,13 +32,16 @@ class AssessRiskTests(unittest.TestCase):
         self.assertEqual(high["level"], "HIGH")
 
     def test_high_risk_path_is_high(self):
-        for path in ("src/auth/login.js", "db/migrations/001.sql", ".github/workflows/ci.yml", "package.json",
-                     "yarn.lock", "app/Crypto.py"):
+        for path in ("src/auth/login.js", "src/auth/login.py", "auth.py", "oauth_client.ts",
+                     "user_authentication.go", "middleware/authz.rs", "db/migrations/001.sql",
+                     ".github/workflows/ci.yml", "package.json", "yarn.lock", "app/Crypto.py"):
             with self.subTest(path=path):
                 risk = review.assess_risk([_file(path, 3)], [], PATTERNS)
                 self.assertEqual(risk["level"], "HIGH")
                 self.assertTrue(any("high-risk paths" in r for r in risk["reasons"]))
-        self.assertEqual(review.assess_risk([_file("src/greet.js", 3)], [], PATTERNS)["level"], "LOW")
+        for path in ("src/greet.js", "authors.md", "docs/author-guide.md"):
+            with self.subTest(non_high_risk=path):
+                self.assertEqual(review.assess_risk([_file(path, 3)], [], PATTERNS)["level"], "LOW")
         self.assertEqual(review.assess_risk([_file("src/auth/login.js", 3)], [], ["docs/*"])["level"], "LOW")
 
     def test_deleted_test_is_high(self):
@@ -67,7 +70,10 @@ class RiskConfigAndDocsTests(unittest.TestCase):
                         .replace("@@BASE@@", "'main'").replace("@@AGENT@@", f"'{PY}'"))
             path.write_text(rendered, encoding="utf-8")
             cfg = config.load_room_config(path)
-            self.assertIn("*auth*", cfg["policy"]["high_risk_patterns"])
+            self.assertNotIn("*auth*", cfg["policy"]["high_risk_patterns"])
+            for pat in ("auth", "auth.*", "auth_*", "auth-*", "auth/*", "*/auth/*", "*_auth.*",
+                        "*-auth.*", "*_auth_*", "*oauth*", "*authenticat*", "*authoriz*", "*authn*", "*authz*"):
+                self.assertIn(pat, cfg["policy"]["high_risk_patterns"])
             path.write_text("[project]\nname = 'x'\nrepo = 'D:\\r'\n[agent]\ncommand = 'a'\n"
                             "[policy]\nhigh_risk_patterns = ['docs/*']\n", encoding="utf-8")
             self.assertEqual(config.load_room_config(path)["policy"]["high_risk_patterns"], ["docs/*"])

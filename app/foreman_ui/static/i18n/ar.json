@@ -987,5 +987,14 @@
   "act.agent_version_accepted": "تم اعتماد إصدار agy المثبّت",
   "badge.auth_required": "يتطلب تسجيل الدخول",
   "auth.required_msg": "سجّل الدخول إلى Antigravity، ثم أعد الإرسال مجددًا",
-  "tl.tokens_model": "{tokens} ({model})"
+  "tl.tokens_model": "{tokens} ({model})",
+  "rv.answer_title": "أسئلة المنفّذ",
+  "rv.answer_label": "إجابتك",
+  "rv.answer_hint": "تُرسل في ملف answers.md لتكمل الجولة التالية المحادثة نفسها مع المنفّذ.",
+  "rv.answer_ph": "أجب عن كل سؤال بوضوح…",
+  "rv.btn_answer": "أجب وتابع",
+  "rv.answer_required": "أدخل إجابة قبل المتابعة.",
+  "ps.ladder": "سلسلة النماذج (agent.ladder)",
+  "ps.ladder_ph": "مثال: gemini-2.5-flash, gemini-2.5-pro",
+  "ps.ladder_hint": "معرّفات نماذج مفصولة بفواصل؛ يتدرج المشروع عبرها عند إعادة العمل أو الفشل (الأمر room.py models يعرض المتاح منها)."
 }

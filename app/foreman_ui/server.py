@@ -49,6 +49,7 @@ LANGS = ("en", "ar")
 PROJECT_SETTING_KEYS = (
     "agent.model",
     "agent.fallback_model",
+    "agent.ladder",
     "agent.effort",
     "agent.timeout_minutes",
     "policy.max_rounds",
@@ -75,6 +76,19 @@ def _validate_project_settings(raw: object) -> dict[str, object]:
     for key, val in raw.items():
         if key in ("agent.model", "agent.fallback_model"):
             out[key] = line(val, key, allow_empty=True)
+        elif key == "agent.ladder":
+            if not isinstance(val, list) or len(val) > 10:
+                raise InvalidInput("agent.ladder must be a list of at most 10 model IDs")
+            ladder: list[str] = []
+            for item in val:
+                if not isinstance(item, str) or not (1 <= len(item) <= 100):
+                    raise InvalidInput("each agent.ladder entry must be 1-100 characters")
+                if any(ch.isspace() or ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in item):
+                    raise InvalidInput("agent.ladder entries must not contain whitespace or control characters")
+                if item in ladder:
+                    raise InvalidInput(f"duplicate model id in agent.ladder: {item}")
+                ladder.append(item)
+            out[key] = ladder
         elif key == "agent.effort":
             v = line(val, key, allow_empty=True)
             if v and v not in config.EFFORTS:
@@ -1217,6 +1231,31 @@ class Handler(BaseHTTPRequestHandler):
         argv = self.server.commands.reject(room_dir.name, tid, raw_reason)
         return self._simple(argv)
 
+    def api_review_answer(self, query: dict, body: dict) -> dict:
+        name = body.get("project") if "project" in body else body.get("room", "")
+        room_dir = self._project_dir_checked(name)
+        tid, tdir, _ = self._task_dir_checked(room_dir, body.get("task"))
+        raw_answer = body.get("answer")
+        if not isinstance(raw_answer, str):
+            raise InvalidInput("answer must be text")
+        if "\x00" in raw_answer:
+            raise InvalidInput("answer must not contain NUL bytes")
+        answer_text = raw_answer.strip()
+        if not answer_text or len(answer_text) > 32768:
+            raise InvalidInput("answer must be 1-32768 characters")
+        draft_path = tdir / "answer-draft.txt"
+        if not inside(draft_path, tdir):
+            raise InvalidInput("invalid answer draft path")
+        argv = self.server.commands.answer(room_dir.name, tid, draft_path)
+        store.atomic_write_text(draft_path, answer_text)
+        try:
+            return self._simple(argv)
+        finally:
+            try:
+                draft_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def api_review_rewind(self, query: dict, body: dict) -> dict:
         name = body.get("project") if "project" in body else body.get("room", "")
         room_dir = self._project_dir_checked(name)
@@ -1392,6 +1431,7 @@ ROUTES = {
     ("POST", "/api/review/rework"): Handler.api_review_rework,
     ("POST", "/api/review/rewind"): Handler.api_review_rewind,
     ("POST", "/api/review/reject"): Handler.api_review_reject,
+    ("POST", "/api/review/answer"): Handler.api_review_answer,
     ("GET", "/api/queue"): Handler.api_queue_get,
     ("POST", "/api/queue"): Handler.api_queue_post,
     ("POST", "/api/heartbeat"): Handler.api_heartbeat,

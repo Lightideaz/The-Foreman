@@ -297,8 +297,48 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(d["verify"]["status"], "AWAITING_ROOM_RUN")
         self.assertFalse(d["verify_passed_on_head"])
         self.assertFalse(d["can_accept"])
+        self.assertFalse(d["can_answer"])
+        self.assertEqual(d["questions"], [])
+        self.assertIsNone(d["risk"])
         self.assertEqual([f["path"] for f in d["diff"]["files"]], ["src/feature.py"])
         self.assertFalse(d["diff"]["truncated"])
+
+    def test_review_data_questions_can_answer_and_risk(self):
+        room_dir, repo = self.make_project("demo")
+        base_sha, head_sha = _init_review_task(room_dir, repo, verdict="NEEDS_ANSWER")
+        run_path = room_dir / "tasks" / "T-0001" / "rounds" / "1" / "run.json"
+        run_data = store.read_json(run_path)
+        run_data["agent_status"] = "NEEDS_INPUT"
+        run_data["questions"] = ["Keep legacy format?", "Add migration?"]
+        run_data["risk"] = {"level": "MEDIUM", "reasons": ["350 changed lines (more than 300)"]}
+        store.write_json(run_path, run_data)
+
+        d = review_view.review_data(room_dir, "T-0001")
+        self.assertTrue(d["can_answer"])
+        self.assertEqual(d["questions"], ["Keep legacy format?", "Add migration?"])
+        self.assertEqual(d["risk"], {"level": "MEDIUM", "reasons": ["350 changed lines (more than 300)"]})
+
+        # Non-last round cannot be answered even if round 1 had NEEDS_INPUT
+        r2_dir = room_dir / "tasks" / "T-0001" / "rounds" / "2"
+        r2_dir.mkdir(parents=True, exist_ok=True)
+        store.write_json(r2_dir / "run.json", {
+            "schema": 1, "task_id": "T-0001", "round": 2, "run_status": "COMPLETED",
+            "agent_status": "DONE", "verdict_hint": "READY_FOR_REVIEW", "warnings": [],
+            "risk": {"level": "LOW", "reasons": []},
+            "git": {"branch": "room/T-0001", "base_sha": base_sha, "snapshot_sha": head_sha},
+        })
+        tstate = store.read_json(room_dir / "tasks" / "T-0001" / "task-state.json")
+        tstate["rounds"] = 2
+        store.write_json(room_dir / "tasks" / "T-0001" / "task-state.json", tstate)
+
+        r1_view = review_view.review_data(room_dir, "T-0001", round_no=1)
+        self.assertFalse(r1_view["can_answer"])
+        self.assertEqual(r1_view["questions"], ["Keep legacy format?", "Add migration?"])
+        self.assertEqual(r1_view["risk"], {"level": "MEDIUM", "reasons": ["350 changed lines (more than 300)"]})
+        r2_view = review_view.review_data(room_dir, "T-0001", round_no=2)
+        self.assertFalse(r2_view["can_answer"])
+        self.assertEqual(r2_view["questions"], [])
+        self.assertEqual(r2_view["risk"], {"level": "LOW", "reasons": []})
 
     def test_accept_refused_before_verify_and_allowed_after_verify(self):
         room_dir, repo = self.make_project("demo", room_run="after_review")
@@ -413,6 +453,10 @@ class ReviewCommandsAndUiTests(unittest.TestCase):
             'id="rv-accept-btn"',
             'id="rv-rework-btn"',
             'id="rv-reject-btn"',
+            'id="rv-answer-box"',
+            'id="rv-questions"',
+            'id="rv-answer-text"',
+            'id="rv-answer-btn"',
             'id="rv-cmd-output"',
         ):
             self.assertIn(marker, html)
@@ -422,7 +466,9 @@ class ReviewCommandsAndUiTests(unittest.TestCase):
             "/api/review/verify",
             "/api/review/accept",
             "/api/review/rework",
+            "/api/review/answer",
             "/api/review/reject",
+            "riskChip(r.risk)",
             "rv-add",
             "rv-del",
             "renderReviewBrief",

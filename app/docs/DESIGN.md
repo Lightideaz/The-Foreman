@@ -253,7 +253,7 @@ protected_paths      = ["specs/", ".github/", ".husky/", ".npmrc", "pnpm-workspa
 sensitive_patterns   = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*.ppk",
                         "*.keystore", "*.jks", "id_rsa*", "id_ed25519*", "credentials.json"]
 sensitive_exceptions = [".env.example"]
-high_risk_patterns   = ["*auth*", "*crypto*", "*migration*", "*schema*", ".github/*", "*.lock", "package.json"]  # abridged; see below
+high_risk_patterns   = ["auth/*", "*/auth/*", "*authenticat*", "*crypto*", "*migration*", "*schema*", ".github/*", "*.lock", "package.json"]  # abridged; see below
 shadow               = []        # mechanisms running in shadow mode: "inner_loop", "lessons_auto"
 ```
 
@@ -265,7 +265,7 @@ shadow               = []        # mechanisms running in shadow mode: "inner_loo
 **Matching rules:**
 - `sensitive_patterns` match file basenames, case-insensitively, using `fnmatch`.
 - `protected_paths` and `allowed_paths` are repo-relative prefixes written with forward slashes.
-- `high_risk_patterns` match the repo-relative path (forward slashes) or its basename, case-insensitively, using `fnmatch` (`*` also matches `/`). The default covers auth, crypto, migrations, schema, CI configuration, dependency manifests and lock files (`*auth*`, `*crypto*`, `*migration*`, `*schema*`, `.github/*`, `.gitlab-ci*`, `*.lock`, `*lock.json`, `*lock.yaml`, `*lock.yml`, `*lock.toml`, `package.json`, `requirements*.txt`, `pyproject.toml`, `setup.py`, `Pipfile`, `Cargo.toml`, `go.mod`, `go.sum`, `Gemfile`, `composer.json`, `pom.xml`, `build.gradle*`, `*.csproj`). Setting the key replaces the default list.
+- `high_risk_patterns` match the repo-relative path (forward slashes) or its basename, case-insensitively, using `fnmatch` (`*` also matches `/`). The default covers auth, crypto, migrations, schema, CI configuration, dependency manifests and lock files (`auth`, `auth.*`, `auth_*`, `auth-*`, `auth/*`, `*/auth/*`, `*_auth.*`, `*-auth.*`, `*_auth_*`, `*oauth*`, `*authenticat*`, `*authoriz*`, `*authn*`, `*authz*`, `*crypto*`, `*migration*`, `*schema*`, `.github/*`, `.gitlab-ci*`, `*.lock`, `*lock.json`, `*lock.yaml`, `*lock.yml`, `*lock.toml`, `package.json`, `requirements*.txt`, `pyproject.toml`, `setup.py`, `Pipfile`, `Cargo.toml`, `go.mod`, `go.sum`, `Gemfile`, `composer.json`, `pom.xml`, `build.gradle*`, `*.csproj`). Setting the key replaces the default list.
 - **Risk score** (`review.assess_risk`): every round gets LOW, MEDIUM or HIGH with reasons. HIGH when any of: more than 1000 changed lines (added + removed, base to head); a changed file matches `high_risk_patterns`; a test file deleted; a blocking warning (`SCOPE_VIOLATION`, `PROTECTED_PATH`, `SENSITIVE_FILES`, `SECRET_IN_DIFF`, `LOCKED_FILE_CHANGED`, `TESTS_WEAKENED`, `CANARY_TOUCHED`, `CLAIM_MISMATCH`, `SNAPSHOT_FAILED`, `SHADOW_WRITE_LEAK`, `CONTAINER_VERIFY_FAILED`, `PLACEHOLDER_CODE`, `ELIDED_CODE`, `TESTS_PASS_WITHOUT_CHANGE`). MEDIUM when none of those and any of: more than 300 changed lines; any other (non-blocking) warning; more than 50 added code lines with test lines below 20% of them. Otherwise LOW. Auto-accept (`policy.auto_accept`) requires LOW in addition to its other conditions.
 - `policy.shadow`: list of mechanisms running in "shadow" mode (compute and record decisions in `run.json`, but do not act; allowed values: `"inner_loop"`, `"lessons_auto"`).
 

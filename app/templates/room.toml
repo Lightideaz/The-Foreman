@@ -56,7 +56,9 @@ protected_paths      = []
 sensitive_patterns   = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*.ppk", "*.keystore", "*.jks",
                         "id_rsa*", "id_ed25519*", "credentials.json"]
 sensitive_exceptions = [".env.example"]
-high_risk_patterns   = ["*auth*", "*crypto*", "*migration*", "*schema*", ".github/*", ".gitlab-ci*", "*.lock",
+high_risk_patterns   = ["auth", "auth.*", "auth_*", "auth-*", "auth/*", "*/auth/*", "*_auth.*", "*-auth.*",
+                        "*_auth_*", "*oauth*", "*authenticat*", "*authoriz*", "*authn*", "*authz*",
+                        "*crypto*", "*migration*", "*schema*", ".github/*", ".gitlab-ci*", "*.lock",
                         "*lock.json", "*lock.yaml", "*lock.yml", "*lock.toml", "package.json", "requirements*.txt",
                         "pyproject.toml", "setup.py", "Pipfile", "Cargo.toml", "go.mod", "go.sum", "Gemfile",
                         "composer.json", "pom.xml", "build.gradle*", "*.csproj"]

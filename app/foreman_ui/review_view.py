@@ -538,6 +538,19 @@ def _latest_manual_verify(round_dir: Path) -> dict | None:
     return None
 
 
+def _round_risk(run_data: dict | None) -> dict[str, Any] | None:
+    if not isinstance(run_data, dict):
+        return None
+    risk = run_data.get("risk")
+    if not isinstance(risk, dict) or risk.get("level") not in ("LOW", "MEDIUM", "HIGH"):
+        return None
+    reasons = risk.get("reasons")
+    return {
+        "level": risk["level"],
+        "reasons": [str(x) for x in reasons if isinstance(x, str)][:10] if isinstance(reasons, list) else [],
+    }
+
+
 def review_data(project: Path | str | Room, task: str | dict, round_no: int | None = None) -> dict[str, Any]:
     """Assemble full review payload for GET /api/review."""
     room = _resolve_room(project)
@@ -590,6 +603,9 @@ def review_data(project: Path | str | Room, task: str | dict, round_no: int | No
     verdict = run_data.get("verdict_hint") if run_data else None
     run_status = run_data.get("run_status") if run_data else None
     agent_status = run_data.get("agent_status") if run_data else None
+    raw_questions = run_data.get("questions") if isinstance(run_data, dict) else None
+    questions = [q for q in raw_questions if isinstance(q, str)] if isinstance(raw_questions, list) else []
+    risk = _round_risk(run_data)
     warnings = list(run_data.get("warnings") or []) if run_data else []
     checks = dict(run_data.get("checks") or {}) if run_data else {}
 
@@ -632,6 +648,13 @@ def review_data(project: Path | str | Room, task: str | dict, round_no: int | No
         total_rounds > 0 and current_head and lifecycle.passing_verification(room, task_data, current_head) is not None
     )
     can_decide = task_data.get("status") == "AWAITING_REVIEW"
+    can_answer = bool(
+        can_decide
+        and total_rounds > 0
+        and n == total_rounds
+        and agent_status == "NEEDS_INPUT"
+        and verdict == "NEEDS_ANSWER"
+    )
     can_accept = bool(
         can_decide and current_head and task_data.get("base_sha") and (not verify_required or verify_passed_on_head)
     )
@@ -676,6 +699,8 @@ def review_data(project: Path | str | Room, task: str | dict, round_no: int | No
         "verdict": verdict,
         "run_status": run_status,
         "agent_status": agent_status,
+        "questions": questions,
+        "risk": risk,
         "warnings": warnings,
         "verify": verify_info,
         "checks": checks,
@@ -683,6 +708,7 @@ def review_data(project: Path | str | Room, task: str | dict, round_no: int | No
         "verify_required": verify_required,
         "verify_passed_on_head": verify_passed_on_head,
         "can_decide": can_decide,
+        "can_answer": can_answer,
         "can_accept": can_accept,
         "can_rewind_task": can_rewind_task,
         "diff": diff_payload,

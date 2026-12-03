@@ -948,6 +948,12 @@ body.focus-mode #room-live-panel {
 .rv-line.rv-del { background: var(--crit-bg); color: var(--crit); }
 .rv-line.rv-meta { color: var(--muted); font-style: italic; }
 .rv-diff-empty { padding: 16px; }
+.rv-answer-box { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 10px;
+  background: var(--sunken); border: 1px solid var(--line-strong); margin-bottom: 12px; }
+.rv-answer-head h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); }
+.rv-questions { margin: 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 6px;
+  font-size: 13.5px; color: var(--text); line-height: 1.55; }
+.rv-questions li { overflow-wrap: anywhere; white-space: pre-wrap; }
 .rv-actions { gap: 8px; }
 .rv-rewind-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding: 10px 12px;
   border-radius: 10px; background: var(--sunken); border: 1px solid var(--line); }

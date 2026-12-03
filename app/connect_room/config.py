@@ -31,7 +31,9 @@ DEFAULT_SENSITIVE = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*.pp
                      "*.jks", "id_rsa*", "id_ed25519*", "credentials.json"]
 
 # Paths whose change raises a round's risk to HIGH (fnmatch on the lower-case repo-relative path or its basename).
-DEFAULT_HIGH_RISK = ["*auth*", "*crypto*", "*migration*", "*schema*", ".github/*", ".gitlab-ci*", "*.lock",
+DEFAULT_HIGH_RISK = ["auth", "auth.*", "auth_*", "auth-*", "auth/*", "*/auth/*", "*_auth.*", "*-auth.*",
+                     "*_auth_*", "*oauth*", "*authenticat*", "*authoriz*", "*authn*", "*authz*",
+                     "*crypto*", "*migration*", "*schema*", ".github/*", ".gitlab-ci*", "*.lock",
                      "*lock.json", "*lock.yaml", "*lock.yml", "*lock.toml", "package.json", "requirements*.txt",
                      "pyproject.toml", "setup.py", "Pipfile", "Cargo.toml", "go.mod", "go.sum", "Gemfile",
                      "composer.json", "pom.xml", "build.gradle*", "*.csproj"]

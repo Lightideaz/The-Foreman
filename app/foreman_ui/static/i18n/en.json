@@ -987,5 +987,14 @@
   "act.agent_version_accepted": "Accepted installed agy version",
   "badge.auth_required": "Sign-in required",
   "auth.required_msg": "Sign in to Antigravity, then dispatch again",
-  "tl.tokens_model": "{tokens} ({model})"
+  "tl.tokens_model": "{tokens} ({model})",
+  "rv.answer_title": "Questions from the executor",
+  "rv.answer_label": "Your answer",
+  "rv.answer_hint": "Sent as answers.md so the next round continues the same executor conversation.",
+  "rv.answer_ph": "Answer each question clearly…",
+  "rv.btn_answer": "Answer and continue",
+  "rv.answer_required": "Enter an answer before continuing.",
+  "ps.ladder": "Model ladder (agent.ladder)",
+  "ps.ladder_ph": "e.g. gemini-2.5-flash, gemini-2.5-pro",
+  "ps.ladder_hint": "Comma-separated model IDs; the room escalates through them on rework or failure (room.py models lists available ones)."
 }

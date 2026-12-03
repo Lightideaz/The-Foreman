@@ -426,6 +426,7 @@ class SettingsApiTests(unittest.TestCase):
         self.assertEqual(data["settings"], {
             "agent.model": "",
             "agent.fallback_model": "",
+            "agent.ladder": [],
             "agent.effort": "",
             "agent.timeout_minutes": 1,
             "policy.max_rounds": 3,
@@ -442,6 +443,7 @@ class SettingsApiTests(unittest.TestCase):
             "settings": {
                 "agent.model": "gemini-2.5-pro",
                 "agent.fallback_model": "gemini-2.5-flash",
+                "agent.ladder": ["gemini-2.5-flash", "gemini-2.5-pro"],
                 "agent.effort": "high",
                 "agent.timeout_minutes": 30,
                 "policy.max_rounds": 5,

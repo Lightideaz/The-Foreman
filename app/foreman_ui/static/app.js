@@ -3972,6 +3972,8 @@ function renderReview() {
     const vTone = r.verdict === "READY_FOR_REVIEW" ? "good" : "warn";
     metaChips.push(chip(t("rv.verdict", { verdict: r.verdict }), vTone));
   }
+  const rvRisk = riskChip(r.risk);
+  if (rvRisk) metaChips.push(rvRisk);
   const verify = r.verify || {};
   const vStatus = verify.status || "NOT_RUN";
   const vTone = vStatus === "PASSED" ? "good" : vStatus === "FAILED" ? "crit"
@@ -4025,6 +4027,20 @@ function renderReview() {
 
   const busy = state.reviewBusy;
   const canDecide = Boolean(r.can_decide);
+  const canAnswer = Boolean(r.can_answer);
+  const answerBox = $("rv-answer-box");
+  const questionsEl = $("rv-questions");
+  const answerText = $("rv-answer-text");
+  const answerBtn = $("rv-answer-btn");
+  if (answerBox && questionsEl && answerText && answerBtn) {
+    const questions = Array.isArray(r.questions) ? r.questions : [];
+    answerBox.hidden = !canAnswer;
+    questionsEl.hidden = !canAnswer || !questions.length;
+    questionsEl.replaceChildren(...(canAnswer ? questions.map((q) => el("li", { dir: "auto", text: String(q) })) : []));
+    answerText.placeholder = t("rv.answer_ph");
+    answerText.disabled = !canAnswer || busy;
+    answerBtn.disabled = !canAnswer || busy;
+  }
   $("rv-rework-text").placeholder = t("rv.rework_ph");
   $("rv-rework-text").disabled = !canDecide || busy;
   $("rv-verify-btn").disabled = busy || !(r.round > 0);
@@ -4084,6 +4100,21 @@ function reviewRework() {
   const feedback = $("rv-rework-text").value;
   runReviewAction("rework", "/api/review/rework", { project: r.project, task: r.task, feedback }, () => {
     $("rv-rework-text").value = "";
+  });
+}
+
+function reviewAnswer() {
+  const r = state.review;
+  if (!r || !r.can_answer) return;
+  const box = $("rv-answer-text");
+  const answer = box ? box.value : "";
+  if (!answer.trim()) {
+    toast(t("rv.answer_required"), 4000);
+    if (box) box.focus();
+    return;
+  }
+  runReviewAction("answer", "/api/review/answer", { project: r.project, task: r.task, answer }, () => {
+    if (box) box.value = "";
   });
 }
 
@@ -4563,6 +4594,10 @@ function renderProjectSettings() {
   const shadow = new Set(Array.isArray(s["policy.shadow"]) ? s["policy.shadow"] : []);
   for (const m of SHADOW_MODES) $(`ps-shadow-${m}`).checked = shadow.has(m);
 
+  const ladder = Array.isArray(s["agent.ladder"]) ? s["agent.ladder"] : [];
+  $("ps-ladder").value = ladder.join(", ");
+  $("ps-ladder").placeholder = t("ps.ladder_ph");
+
   const prot = Array.isArray(s["policy.protected_paths"]) ? s["policy.protected_paths"] : [];
   $("ps-protected-paths").value = prot.join("\n");
 
@@ -4664,9 +4699,14 @@ async function saveProjectSettings() {
     }
     state.psAutoAcceptConfirmed = true;
   }
+  const ladder = ($("ps-ladder") ? $("ps-ladder").value : "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
   const payload = {
     "agent.model": ($("ps-model") ? $("ps-model").value : "").trim(),
     "agent.fallback_model": ($("ps-fallback-model") ? $("ps-fallback-model").value : "").trim(),
+    "agent.ladder": ladder,
     "agent.effort": $("ps-effort").value,
     "agent.timeout_minutes": timeout,
     "policy.max_rounds": maxRounds,
@@ -4792,6 +4832,7 @@ const ACTIONS = {
   "rv-verify": () => reviewVerify(),
   "rv-accept": () => reviewAccept(),
   "rv-rework": () => reviewRework(),
+  "rv-answer": () => reviewAnswer(),
   "rv-rewind": () => reviewRewind(),
   "rv-reject": () => reviewReject(),
   "rv-receipt": () => copyReviewReceipt(),
@@ -4872,7 +4913,7 @@ for (const id of ["settings-mode-auto", "settings-mode-manual", "settings-check-
 }
 $("ps-project").addEventListener("change", (event) => { state.psRoom = event.target.value; loadProjectSettings(); });
 $("ps-auto-accept").addEventListener("change", onAutoAcceptToggle);
-for (const id of ["ps-effort", "ps-room-run", "ps-timeout", "ps-max-rounds", "ps-inner-loop", "ps-review-pass",
+for (const id of ["ps-effort", "ps-ladder", "ps-room-run", "ps-timeout", "ps-max-rounds", "ps-inner-loop", "ps-review-pass",
                   "ps-shadow-inner_loop", "ps-shadow-lessons_auto", "ps-shadow-review_pass", "ps-protected-paths"]) {
   $(id).addEventListener("input", clearPsSaved);
 }

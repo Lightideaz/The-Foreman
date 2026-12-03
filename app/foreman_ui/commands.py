@@ -21,7 +21,7 @@ ROOM_PY = TOOL_HOME / "room.py"
 DEFAULT_ROOMS_DIR = TOOL_HOME.parent / "rooms"
 
 ALLOWED = frozenset({"check", "list", "status", "show", "receipt", "doctor", "init", "new", "pause", "unpause", "stop",
-                     "verify", "accept", "rework", "rewind", "reject", "queue"})
+                     "verify", "accept", "rework", "rewind", "reject", "answer", "queue"})
 ROOM_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 TASK_ID = re.compile(r"^T-\d{4,}$")
 BRANCH = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)[A-Za-z0-9._/-]{1,100}(?<![./])$")
@@ -179,6 +179,14 @@ class Commands:
 
     def reject(self, name: str, tid: str, reason: str = "") -> list[str]:
         return self._room(name, "reject") + [task_id(tid), f"--reason={line(reason, 'reason', allow_empty=True)}"]
+
+    def answer(self, name: str, tid: str, answer_file: Path | str) -> list[str]:
+        if not isinstance(answer_file, (str, Path)):
+            raise InvalidInput("answer file must be a path")
+        raw = line(str(answer_file), "answer file", 1000)
+        if raw.startswith("-"):
+            raise InvalidInput("answer file path must not start with '-'")
+        return self._room(name, "answer") + [task_id(tid), "--file", raw]
 
     def queue_list(self, name: str) -> list[str]:
         return self._room(name, "queue") + ["list", "--json"]

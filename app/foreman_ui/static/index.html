@@ -291,6 +291,20 @@
         <h2 id="rv-decide-title" data-t="rv.decide_title"></h2>
         <span class="muted small" id="rv-accept-hint"></span>
       </div>
+      <div id="rv-answer-box" class="rv-answer-box" hidden>
+        <div class="rv-answer-head">
+          <h3 data-t="rv.answer_title"></h3>
+        </div>
+        <ol id="rv-questions" class="rv-questions"></ol>
+        <label class="field" for="rv-answer-text">
+          <span data-t="rv.answer_label"></span>
+          <textarea id="rv-answer-text" class="input ps-textarea" rows="4"></textarea>
+          <small class="muted" data-t="rv.answer_hint"></small>
+        </label>
+        <div class="actions rv-actions">
+          <button type="button" class="btn primary" id="rv-answer-btn" data-action="rv-answer" data-t="rv.btn_answer"></button>
+        </div>
+      </div>
       <label class="field" for="rv-rework-text">
         <span data-t="rv.rework_label"></span>
         <textarea id="rv-rework-text" class="input ps-textarea" rows="3"></textarea>
@@ -488,6 +502,12 @@
           </div>
         </div>
       </div>
+
+      <label class="field" for="ps-ladder">
+        <span data-t="ps.ladder"></span>
+        <input id="ps-ladder" class="input mono ltr" type="text" autocomplete="off" spellcheck="false">
+        <small class="muted" data-t="ps.ladder_hint"></small>
+      </label>
 
       <label class="tick ps-review-pass">
         <input type="checkbox" id="ps-review-pass">
