@@ -2,13 +2,14 @@
 
 The highlights of each release. The About page in the local UI shows this file.
 
-## Unreleased
+## 1.7.0 — 2026-12-03
 
+- Fix: the control panel opened as a blank page (a script error in 1.6.0).
 - `room.py report T [--round N]`: at most 15 lines per round (model, minutes, tokens, run status, verdict, verify and acceptance results, commits made after the agent, denied actions, warnings), so managers stop reading raw run.json and logs.
 - The round snapshot commit runs no repo hooks (husky, lint-staged): a failing hook no longer loses the round's record and skips the inner loop, and no executor-editable config runs on the host before review. Repo checks belong to verify.
 - The inner loop runs the task's `acceptance` commands first, then verify; acceptance commands alone start it.
 - Dispatch notice `CHECK_DENIED_TO_EXECUTOR` (and a prompt line) when a verify or acceptance command matches a deny rule.
-- `doctor` flags verify programs (and their `node`) under `%APPDATA%`, which the agy sandbox cannot read.
+- `doctor` flags verify programs (and the `node` behind a script shim) under `%APPDATA%`, which the agy sandbox cannot read.
 
 ## 1.6.0 — 2026-11-30
 
