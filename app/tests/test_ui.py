@@ -965,3 +965,15 @@ class AboutViewTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StaticScriptTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_ui_scripts_parse(self):
+        """A syntax error in a UI script leaves the whole page blank."""
+        import subprocess
+        scripts = sorted((TOOL_HOME / "foreman_ui" / "static").rglob("*.js"))
+        self.assertTrue(scripts)
+        for path in scripts:
+            r = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, f"{path.name}: {r.stderr[-600:]}")
