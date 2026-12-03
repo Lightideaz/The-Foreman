@@ -395,6 +395,45 @@ def agent_env(base: dict[str, str], scrub: list[str], passthrough: list[str]) ->
             if k.upper() in keep or not any(fnmatch.fnmatchcase(k.upper(), p) for p in patterns)}
 
 
+# ---------------------------------------------------------------- executor home (isolation from global agy config)
+
+HOME_DIR = "agy-home"
+
+
+def executor_home(room_dir: Path) -> Path:
+    """The executor's own agy home: per project, stable across rounds so a conversation can continue."""
+    return Path(room_dir) / HOME_DIR
+
+
+def isolated_env(env: dict[str, str], home: Path) -> dict[str, str]:
+    """agy reads ~/.gemini from the user profile; point it at the executor home. Sign-in stays in the OS
+    credential store, so it still works, but the user's plugins, MCP servers and hooks are not loaded."""
+    home.mkdir(parents=True, exist_ok=True)
+    out = dict(env)
+    out["USERPROFILE"] = out["HOME"] = str(home.resolve())
+    return out
+
+
+def extensions(gemini_dir: Path) -> list[str]:
+    """Plugins, MCP servers and hook files agy would load from a `.gemini` folder (they can run code)."""
+    config = Path(gemini_dir) / "config"
+    found: list[str] = []
+    plugins = config / "plugins"
+    if plugins.is_dir():
+        found += [f"plugin {p.name}" for p in sorted(plugins.iterdir()) if p.is_dir()]
+    try:
+        servers = json.loads((config / "mcp_config.json").read_text(encoding="utf-8")).get("mcpServers") or {}
+    except (OSError, ValueError, AttributeError):
+        servers = {}
+    if isinstance(servers, dict):
+        found += [f"MCP server {name}" for name in sorted(servers)]
+    if config.is_dir():  # user-level hook files (a plugin's own hooks are covered by "plugin <name>")
+        hooks = [config / "hooks.json", *config.glob("*/hooks.json")]
+        found += [f"hooks {h.relative_to(config).as_posix()}" for h in sorted(set(hooks))
+                  if h.is_file() and h.parent.name not in ("plugins", "node_modules")]
+    return found
+
+
 def agent_version(agent_cfg: dict, timeout: float = 60) -> str:
     try:
         r = subprocess.run([agent_cfg["command"], *agent_cfg["args_prefix"], "--version"],

@@ -235,6 +235,7 @@ max_prompt_chars = 24000
 env_scrub        = ["*TOKEN*", "*SECRET*", "*PASSWORD*", "*API_KEY*", "*ACCESS_KEY*",
                     "GITHUB_*", "GH_*", "ANTHROPIC_*", "OPENAI_*", "AWS_*", "AZURE_*", "NPM_TOKEN"]
 env_passthrough  = []        # names exempt from env_scrub, e.g. "GEMINI_API_KEY" if agy auth needs it
+isolate_home     = true      # agy runs with its own home (<room>/agy-home): no user plugins, MCP servers or hooks
 self_verify_minutes = 10     # max minutes per verify command in the sandbox (0 = do not run verify yourself)
 max_question_rounds = 3      # rounds per task that may end with NEEDS_INPUT questions (0 = the executor may not ask)
 slash_commands   = false     # true: no --disable-slash-commands, so /commands and skills in task text expand (F18)
@@ -350,7 +351,7 @@ agy -p <prompt> --output-format stream-json --mode accept-edits
   - **allowlist model:** one anchored, regex-escaped exact allow rule per verify command, plus the task's `extra_allow`.
 
   The result is validated as JSON before launch.
-- **Environment:** the parent environment, minus variables whose names match `env_scrub` (case-insensitive), plus any listed in `env_passthrough`.
+- **Environment:** the parent environment, minus variables whose names match `env_scrub` (case-insensitive), plus any listed in `env_passthrough`. With `agent.isolate_home` (default true), `USERPROFILE` and `HOME` point at `<room>/agy-home`, so agy loads none of the user's global plugins, MCP servers or hooks (`~/.gemini/config`), which can run code on every tool call outside the round's rules; sign-in stays in the OS credential store and keeps working. The folder is stable per project, so a conversation can continue across rounds. Dispatch refuses, and `doctor` fails, when plugins, MCP servers or a `hooks.json` appear in that home; `doctor` warns when isolation is off and the user has any. Recorded as run.json `agent.home` (`isolated` or `user`).
 - **Process launch:** `subprocess.Popen` with an argv list, `creationflags=CREATE_NEW_PROCESS_GROUP`, and stdout/stderr redirected to files.
 
 ---

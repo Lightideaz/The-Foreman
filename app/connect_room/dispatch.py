@@ -425,6 +425,11 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
         notify_version = version
     if proc.antigravity_ide_running():
         notices.append("ANTIGRAVITY_IDE_RUNNING")
+    if cfg["agent"]["isolate_home"]:
+        found = agent.extensions(agent.executor_home(room.dir) / ".gemini")
+        if found:
+            raise Refused("the executor's agy home has extensions that would run in the round: "
+                          + ", ".join(found) + f". Remove them from {agent.executor_home(room.dir)} first")
 
     gitops.settle_stat_dirty(repo)
     dirty = gitops.dirty_entries(repo)
@@ -731,6 +736,8 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
     if conversation is None and n > 1:
         conversation = task.get("last_conversation_id")
     env = agent.agent_env(dict(os.environ), acfg["env_scrub"], acfg["env_passthrough"])
+    if acfg["isolate_home"]:
+        env = agent.isolated_env(env, agent.executor_home(room.dir))
     canary_name, canary_value = canary.make()
     env[canary_name] = canary_value
     canary_meta = canary.record(canary_name, canary_value)
@@ -947,6 +954,7 @@ def _launch_and_record(room: Room, c: dict, head_before: str, settings_path: Pat
             "command": acfg["command"], "version": c["version"],
             "version_matches_tested": not acfg["tested_version"] or c["version"] == acfg["tested_version"],
             "mode": acfg["mode"], "sandbox": acfg["sandbox"], "permission_model": acfg["permission_model"],
+            "home": "isolated" if acfg["isolate_home"] else "user",
             "model": model or None, "effort": agent.argv_effort(model, effort) or None,
             "model_requested": c["model"] or None, "model_source": c["model_source"],
             "model_fallback": fallback, "attempts": attempts,

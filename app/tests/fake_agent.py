@@ -119,6 +119,7 @@ def main(argv):
             "argv": argv[:argv.index("-p") + 1] + ["<prompt>"] + argv[argv.index("-p") + 2:],
             "env_has_secret": "CR_TEST_SECRET_TOKEN" in os.environ,
             "env_has_keep": "CR_TEST_KEEP" in os.environ,
+            "userprofile": os.environ.get("USERPROFILE"), "home": os.environ.get("HOME"),
             "settings": settings,
             "prompt": prompt}, ensure_ascii=False), encoding="utf-8")
         with open(Path(state_dir, "argv-log.jsonl"), "a", encoding="utf-8") as fh:

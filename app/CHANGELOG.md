@@ -2,6 +2,10 @@
 
 The highlights of each release. The About page in the local UI shows this file.
 
+## Unreleased
+
+- The executor runs with its own agy home per project (`agent.isolate_home`, on by default): your global agy plugins, MCP servers and hooks no longer load into rounds. Dispatch refuses and `doctor` fails if any appear in that home.
+
 ## 1.7.0 — 2026-12-03
 
 - Fix: the control panel opened as a blank page (a script error in 1.6.0).

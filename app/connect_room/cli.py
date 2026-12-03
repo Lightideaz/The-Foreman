@@ -525,9 +525,10 @@ def cmd_show(room: Room, args: argparse.Namespace) -> list[str]:
     return lines
 
 
-def _antigravity_grants(repo: Path) -> dict | None:
-    """Permission grants Antigravity saved for this repo (they merge into headless runs); None = no entry."""
-    projects = Path.home() / ".gemini" / "config" / "projects"
+def _antigravity_grants(repo: Path, home: Path | None = None) -> dict | None:
+    """Permission grants Antigravity saved for this repo (they merge into headless runs); None = no entry.
+    `home` is the home agy runs with (the executor home when isolated, else the user's)."""
+    projects = (home or Path.home()) / ".gemini" / "config" / "projects"
     if not projects.is_dir():
         return None
     target = os.path.normcase(str(repo.resolve()))
@@ -770,7 +771,22 @@ def doctor_results(room_dir: Path) -> list[dict]:
     res.add("OK" if room_run == "after_review" else "INFO", "room_run",
             f"verify.room_run: {room_run}" + (" (The Foreman runs agent code unsandboxed only after review)"
                                               if room_run == "after_review" else ""))
-    grants = _antigravity_grants(repo)
+    isolated = cfg["agent"]["isolate_home"]
+    exec_home = agent.executor_home(room.dir) if isolated else None
+    user_ext = agent.extensions(Path.home() / ".gemini")
+    if isolated:
+        own = agent.extensions(exec_home / ".gemini")
+        if own:
+            res.add("FAIL", "agent_extensions", "the executor's agy home has extensions that would run in rounds: "
+                    + ", ".join(own), f"Remove them from {exec_home} (dispatch refuses until then)")
+        else:
+            res.add("OK", "agent_extensions", f"executor runs with its own agy home ({exec_home}); "
+                    f"{len(user_ext)} of your global agy extensions are not loaded")
+    elif user_ext:
+        res.add("WARN", "agent_extensions", "the executor loads your global agy extensions (they can run code "
+                "outside the round's rules): " + ", ".join(user_ext[:8]) + (" ..." if len(user_ext) > 8 else ""),
+                "Set agent.isolate_home = true in room.toml")
+    grants = _antigravity_grants(repo, exec_home)
     if grants is None:
         res.add("OK", "grants", "no Antigravity project entry for this repo")
     elif grants:
