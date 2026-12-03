@@ -62,6 +62,7 @@ ROOM_SCHEMA: dict[str, dict[str, tuple[Any, Any]]] = {
         "env_scrub": (list, DEFAULT_ENV_SCRUB),
         "env_passthrough": (list, []),
         "isolate_home": (bool, True),
+        "startup_snapshot": (bool, True),
         "self_verify_minutes": (int, 10),
         "slash_commands": (bool, False),
         "fan_out": (bool, False),

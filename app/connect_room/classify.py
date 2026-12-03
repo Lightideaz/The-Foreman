@@ -82,6 +82,40 @@ def failure_excerpt(text: str, max_lines: int = 80, context: int = 2) -> str:
     return "\n".join(out)
 
 
+OUTPUT_CAP = 8000      # chars of one command's output sent to the executor (agy spills ~8.8 KB to a file)
+_TAIL_SHARE = 0.3
+_TAIL_LINES = 40
+
+
+def capped_output(text: str, max_chars: int = OUTPUT_CAP) -> str:
+    """Command output for the executor: whole when it fits; else the failing lines from the first root
+    cause on (with context), then the final lines (the summary), with the middle folded."""
+    text = text or ""
+    if len(text) <= max_chars:
+        return text
+    lines = [line[:400] for line in text.splitlines()]
+    tail: list[str] = []
+    size = 0
+    for line in reversed(lines):
+        if len(tail) >= _TAIL_LINES or size + len(line) + 1 > max_chars * _TAIL_SHARE:
+            break
+        tail.insert(0, line)
+        size += len(line) + 1
+    rest = lines[:len(lines) - len(tail)]
+    if any(_FAILURE_LINE.search(line) for line in rest):
+        head_lines = failure_excerpt("\n".join(rest), max_lines=len(rest)).splitlines()
+    else:
+        head_lines = rest
+    budget = max_chars - size - 80
+    head: list[str] = []
+    for line in head_lines:
+        if len("\n".join(head)) + len(line) + 1 > budget:
+            break
+        head.append(line)
+    folded = len(lines) - len(tail) - sum(1 for x in head if x != "...")
+    return "\n".join([*head, f"... ({max(folded, 0)} lines folded) ...", *tail])
+
+
 def dominant(classes: list[str | None]) -> str | None:
     present = [c for c in classes if c]
     return next((c for c in CLASSES if c in present), None)

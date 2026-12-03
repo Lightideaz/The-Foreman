@@ -28,6 +28,25 @@ class ClassifyTests(unittest.TestCase):
         self.assertLess(len(ex.splitlines()), 12)
         self.assertEqual(classify.failure_excerpt("a\nb"), "a\nb")  # nothing matched: the tail
 
+    def test_capped_output_keeps_root_cause_and_summary(self):
+        small = "ok 1\nok 2\n"
+        self.assertEqual(classify.capped_output(small), small)
+        log = "\n".join([f"pass {i} " + "x" * 60 for i in range(400)]
+                        + ["FAIL src/a.test.ts", "  expected 1 received 2"]
+                        + [f"later {i} " + "y" * 60 for i in range(400)]
+                        + ["Tests: 1 failed, 799 passed", "Time: 3.2s"])
+        out = classify.capped_output(log)
+        self.assertLessEqual(len(out), classify.OUTPUT_CAP)
+        self.assertIn("FAIL src/a.test.ts", out)
+        self.assertIn("expected 1 received 2", out)
+        self.assertTrue(out.endswith("Tests: 1 failed, 799 passed\nTime: 3.2s"))
+        self.assertIn("lines folded", out)
+        self.assertNotIn("pass 100 ", out)
+        plain = "\n".join(f"line {i} " + "z" * 60 for i in range(500))  # no failure lines: head and tail
+        out = classify.capped_output(plain, 2000)
+        self.assertLessEqual(len(out), 2000)
+        self.assertTrue(out.startswith("line 0 ") and "line 499 " in out)
+
     def test_dominant(self):
         self.assertEqual(classify.dominant(["code", None, "environment"]), "environment")
         self.assertIsNone(classify.dominant([None]))

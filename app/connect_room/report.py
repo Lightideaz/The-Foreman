@@ -2,6 +2,7 @@
 instead of run.json, verify records and logs. Read-only: it never takes the lock or changes state."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from . import gitops, render, store
@@ -49,7 +50,8 @@ def _rows(commands) -> str:
         if not isinstance(row, dict):
             continue
         tag = render.verify_tag(row)
-        name = _cut(row.get("command"), 40)
+        cmd = " ".join(str(row.get("command") or "").split())
+        name = cmd if len(cmd) <= 44 else "…" + cmd[-43:]  # the end tells commands apart
         evidence = row.get("failure_evidence")
         parts.append(f"{name} {tag}" + (f" ({_cut(evidence, 60)})" if evidence and tag != "ok" else ""))
     return "; ".join(parts) or "no commands"
@@ -100,6 +102,71 @@ def _denied(run: dict) -> str:
     return f"{len(items)}: " + "; ".join(items[:2]) + (" …" if len(items) > 2 else "")
 
 
+SEARCH_PROGRAMS = {"rg", "grep", "findstr", "select-string", "sls", "get-childitem", "gci", "ls", "dir", "cat",
+                   "type", "get-content", "gc", "find", "tree", "head", "tail", "wc", "where", "where-object"}
+SPILL_MARK = "output was truncated"
+
+
+def stream_metrics(texts: list[str]) -> dict | None:
+    """Efficiency facts from agy's step stream(s): turns, tool calls, duplicate reads, largest context,
+    outputs that spilled to a file, and run_command calls that only searched or listed."""
+    m = {"turns": 0, "tools": 0, "by_tool": {}, "dup_reads": 0, "max_context": 0, "spills": 0,
+         "run_commands": 0, "search_commands": 0}
+    seen_reads: set[str] = set()
+    found = False
+    for text in texts:
+        for raw in text.splitlines():
+            try:
+                step = (json.loads(raw) or {}).get("step_update") or {}
+            except (ValueError, AttributeError):
+                continue
+            if step.get("state") != "DONE":
+                continue
+            found = True
+            kind = step.get("step_type")
+            if kind == "agent_response":
+                m["turns"] += 1
+                tokens = (step.get("usage") or {}).get("input_tokens")
+                if isinstance(tokens, int):
+                    m["max_context"] = max(m["max_context"], tokens)
+            elif kind == "tool":
+                name = step.get("tool_name") or "?"
+                m["tools"] += 1
+                m["by_tool"][name] = m["by_tool"].get(name, 0) + 1
+                info = step.get("tool_info") or {}
+                params = info.get("parameters") or {}
+                if SPILL_MARK in str(info.get("output") or ""):
+                    m["spills"] += 1
+                if name == "read_file":
+                    path = str(params.get("Path") or params.get("AbsolutePath") or "").lower()
+                    if path in seen_reads:
+                        m["dup_reads"] += 1
+                    seen_reads.add(path)
+                elif name == "run_command":
+                    m["run_commands"] += 1
+                    words = str(params.get("CommandLine") or "").strip().split()
+                    if words and words[0].lower() in SEARCH_PROGRAMS:
+                        m["search_commands"] += 1
+    return m if found else None
+
+
+def _metrics_line(rdir: Path) -> str | None:
+    streams = [rdir / "agy-stdout.jsonl", *sorted(rdir.glob("inner/*/agy-stdout.jsonl"))]
+    texts = []
+    for p in streams:
+        try:
+            texts.append(p.read_bytes().decode("utf-8", "replace"))
+        except OSError:
+            continue
+    m = stream_metrics(texts)
+    if not m:
+        return None
+    top = ", ".join(f"{k} {v}" for k, v in sorted(m["by_tool"].items(), key=lambda kv: -kv[1])[:4])
+    return (f"agent turns {m['turns']} | tool calls {m['tools']} ({top}) | duplicate reads {m['dup_reads']} | "
+            f"max context {render.format_tokens(m['max_context'])} | spills {m['spills']} | "
+            f"run_command searches {m['search_commands']}/{m['run_commands']}")
+
+
 def round_lines(room: Room, tid: str, n: int, next_start: str | None) -> list[str]:
     rdir = room.round_dir(tid, n)
     run = _read(rdir / "run.json")
@@ -116,6 +183,9 @@ def round_lines(room: Room, tid: str, n: int, next_start: str | None) -> list[st
         f"run {run.get('run_status')} | result {run.get('result_status')} | agent {run.get('agent_status') or '-'} | "
         f"verdict {run.get('verdict_hint')} | risk {(run.get('risk') or {}).get('level', '-')}",
     ]
+    metrics = _metrics_line(rdir)
+    if metrics:
+        lines.append(metrics)
     g = run.get("git") or {}
     lines.append(f"snapshot {g.get('snapshot')} {_short(g.get('snapshot_sha'))} | files {len(g.get('files') or [])}"
                  f" | +{g.get('insertions', 0)}/-{g.get('deletions', 0)}")

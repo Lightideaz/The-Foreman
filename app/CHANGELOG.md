@@ -4,6 +4,9 @@ The highlights of each release. The About page in the local UI shows this file.
 
 ## Unreleased
 
+- Fewer executor turns: a preamble rule to batch reads and searches, never re-read a file and make one multi-part edit per file; a repository snapshot (at most 1.5 KB: layout, manifests, scripts, the task's files) in the first prompt (`agent.startup_snapshot`).
+- Inner-loop fix prompts keep at most 8 KB of command output: the failing lines from the first root cause and the final summary, with the middle folded.
+- `room report` adds a metrics line per round: agent turns, tool calls, duplicate reads, largest context, outputs that spilled to a file, and `run_command` calls that only searched.
 - The executor runs with its own agy home per project (`agent.isolate_home`, on by default): your global agy plugins, MCP servers and hooks no longer load into rounds. Dispatch refuses and `doctor` fails if any appear in that home.
 
 ## 1.7.0 — 2026-12-03

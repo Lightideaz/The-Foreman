@@ -35,8 +35,12 @@ Rules — not optional:
     response shape.
 15. Before finishing, re-read your whole diff as a strict senior reviewer (security, crashes,
     missing cases, scope) and fix what you find, then run the self-check commands.
+16. Work in few turns (each turn costs seconds): batch independent reads and searches in one turn;
+    search or outline before reading a whole file; never re-read a file you already read; make all
+    changes to one file in a single multi-part edit; search with the search and list tools, not with
+    run_command.
 <!-- questions:start -->
-16. Ask a question only when a requirement is ambiguous, or two requirements conflict, and a wrong
+17. Ask a question only when a requirement is ambiguous, or two requirements conflict, and a wrong
     guess would waste the round. Then return status NEEDS_INPUT with 1 to 5 short questions (at most
     500 characters each) in "questions", and stop right after asking: do not keep working. Never ask
     for permission, credentials, or to widen the allowed paths; those are BLOCKED, not questions.

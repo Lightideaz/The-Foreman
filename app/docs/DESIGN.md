@@ -236,6 +236,7 @@ env_scrub        = ["*TOKEN*", "*SECRET*", "*PASSWORD*", "*API_KEY*", "*ACCESS_K
                     "GITHUB_*", "GH_*", "ANTHROPIC_*", "OPENAI_*", "AWS_*", "AZURE_*", "NPM_TOKEN"]
 env_passthrough  = []        # names exempt from env_scrub, e.g. "GEMINI_API_KEY" if agy auth needs it
 isolate_home     = true      # agy runs with its own home (<room>/agy-home): no user plugins, MCP servers or hooks
+startup_snapshot = true      # first prompt gets a <=1.5 KB repo snapshot (layout, manifests, scripts, task files)
 self_verify_minutes = 10     # max minutes per verify command in the sandbox (0 = do not run verify yourself)
 max_question_rounds = 3      # rounds per task that may end with NEEDS_INPUT questions (0 = the executor may not ask)
 slash_commands   = false     # true: no --disable-slash-commands, so /commands and skills in task text expand (F18)

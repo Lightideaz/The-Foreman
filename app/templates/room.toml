@@ -26,6 +26,7 @@ env_scrub        = ["*TOKEN*", "*SECRET*", "*PASSWORD*", "*API_KEY*", "*ACCESS_K
 env_passthrough  = []
 isolate_home     = true               # agy runs with its own home (rooms/<project>/agy-home): your global
                                       # agy plugins, MCP servers and hooks are not loaded into rounds
+startup_snapshot = true               # first prompt gets a short repo snapshot (saves exploration turns)
 self_verify_minutes = 10              # 0 = do not run verify yourself; >0 = stop waiting after N minutes per verify command
 slash_commands   = false              # true lets /commands and skills in task text expand (DESIGN F18)
 fan_out          = false              # true accepts subagents/workflows; their actions are not in the

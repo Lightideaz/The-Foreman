@@ -13,7 +13,7 @@ import traceback
 from pathlib import Path
 
 from . import (__version__, agent, autoaccept, canary, checks, config, gitops, guards, history, innerloop, lessons,
-               lifecycle, proc, render, reqmap, review, rounds, selfreview, store, tools, verify)
+               lifecycle, proc, render, reqmap, review, rounds, selfreview, startup, store, tools, verify)
 from .errors import ConfigError, Refused, UsageError
 from .state import Room, transition
 
@@ -532,7 +532,9 @@ def _prepare(room: Room, tid: str, allow_mentioned: bool = False, ignore_mention
                                 self_verify_minutes=cfg["agent"]["self_verify_minutes"],
                                 answers=answers, task_title=meta.get("title", ""),
                                 questions_enabled=questions_left > 0, locked=locked_files,
-                                denied_checks=denied_checks)
+                                denied_checks=denied_checks,
+                                startup_snapshot=(startup.build(repo, base_sha, meta.get("allowed_paths") or [])
+                                                  if cfg["agent"]["startup_snapshot"] and not continuation else ""))
     limit = cfg["agent"]["max_prompt_chars"]
     if len(prompt) > limit:
         raise Refused(f"the prompt is {len(prompt)} characters; the limit is {limit}. "

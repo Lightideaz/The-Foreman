@@ -261,7 +261,7 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
                  context_files: list[tuple[str, str]] | dict[str, str] | None = None,
                  self_verify_minutes: int = 10, answers: str | None = None, task_title: str = "",
                  questions_enabled: bool = True, locked: list[str] | None = None,
-                 denied_checks: list[str] | None = None) -> str:
+                 denied_checks: list[str] | None = None, startup_snapshot: str = "") -> str:
     preamble = apply_questions_rule(preamble, questions_enabled)
     allowed = meta.get("allowed_paths") or []
     lines = [
@@ -318,6 +318,8 @@ def build_prompt(preamble: str, tid: str, round_no: int, branch: str, meta: dict
     if lessons:  # also on a continuation: a lesson may have been added since the round started
         parts.append("## Known pitfalls in this project (from earlier tasks; avoid them)\n\n"
                      + "\n".join(f"- {x}" for x in lessons))
+    if startup_snapshot and not continuation:
+        parts.append("## Repository snapshot (by The Foreman; use it instead of exploring)\n\n" + startup_snapshot)
     if context_files and not continuation:
         ctx_block = format_context_files(context_files)
         if ctx_block:

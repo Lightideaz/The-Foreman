@@ -15,8 +15,8 @@ from . import agent, canary, classify, config, container, gitops, review, rounds
 BLOCKING = ("SCOPE_VIOLATION", "PROTECTED_PATH", "SENSITIVE_FILES", "AGENT_COMMITTED", "FAN_OUT_USED",
             "CLAIM_MISMATCH", "SNAPSHOT_FAILED", "SECRET_IN_DIFF", "CANARY_TOUCHED",
             "LOCKED_FILE_CHANGED")
-EXCERPT_LINES = 80
-EXCERPT_TOTAL = 6000
+EXCERPT_TOTAL = classify.OUTPUT_CAP   # all failing commands together; each keeps its head and tail
+EXCERPT_MIN = 2000
 MIN_SECONDS_FOR_A_FIX = 120
 STUCK = "stuck"
 VERDICT_STUCK = "STUCK"
@@ -40,10 +40,10 @@ def fix_prompt(tid: str, n: int, k: int, max_k: int, verify_cmds: list[str], fai
     parts = [f"## Fix iteration {k} of {max_k} (task {tid}, round {n})", "",
              "The Foreman ran the verification commands on your last snapshot inside an isolated container. "
              "These failed:", ""]
+    per_command = max(EXCERPT_MIN, EXCERPT_TOTAL // max(1, len(failing)))
     budget = EXCERPT_TOTAL
     for row in failing:
-        excerpt = classify.failure_excerpt(logs.get(row["command"], ""), EXCERPT_LINES)
-        excerpt = excerpt[:max(0, budget)]
+        excerpt = classify.capped_output(logs.get(row["command"], ""), min(per_command, max(budget, 0)))
         budget -= len(excerpt)
         parts += [f"### `{row['command']}` (exit {row['room_exit_code']})", "", "```text",
                   excerpt.replace("```", "'''") or "(no output)", "```", ""]

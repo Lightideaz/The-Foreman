@@ -117,7 +117,7 @@ ROOM dispatch T-0007          # run as a BACKGROUND command; you are notified wh
 
 ## 6. Reviewing a round
 
-Review in this order, and never accept on the report alone. `ROOM report T-0007` gives each round's facts in at most 15 lines (model, minutes, tokens, run status, verdict, verify and acceptance results, commits made after the agent, denied actions, warnings); start there instead of raw run.json or logs.
+Review in this order, and never accept on the report alone. `ROOM report T-0007` gives each round's facts in at most 15 lines (model, minutes, tokens, run status, verdict, verify and acceptance results, commits made after the agent, denied actions, warnings, and a metrics line: agent turns, tool calls, duplicate reads, largest context, spilled outputs, search-only `run_command` calls); start there instead of raw run.json or logs.
 
 0. **`rounds\<n>\review.md` first.** One page: requirements, warnings with their meaning, checks with failure classes, diff stats, the hunks to read first, the requirement map and the inner loop's iterations. Then read the flagged hunks and the contracts; read generated tests and fixtures only when the brief gives a reason.
    - A verify failure of class `environment` or `timeout` is the machine, not the code: fix the environment or tell the user; do not rework.
